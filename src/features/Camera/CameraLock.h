@@ -30,6 +30,7 @@ namespace CB::feature::camera::lock {
         float      zeroWeightAt    = 1500.0f;        ///< fFramingZeroWeight: and this far at none (the primary always full)
         input::Key keyboardKey{};                    ///< iLockKey: scan code, or 256 + mouse button
         input::Key gamepadKey{ input::Device::Gamepad, 0 };   ///< iLockGamepadKey
+        bool       markers         = true;           ///< bTargetMarkers: TrueHUD markers over the framed targets (TargetMarkers.h)
     };
 
     /// @brief The settings now. Thread-safe; read from settings.ini once.

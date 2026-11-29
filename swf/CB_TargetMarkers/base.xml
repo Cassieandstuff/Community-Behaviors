@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- CB_TargetMarkers.swf, the library TrueHUD loads for CB's target markers (LoadCustomWidgets), built by BUILDER's
+     builder_stage_swf. Sprite 1 is the marker TrueHUD attaches ("CB_TargetMarker"); sprite 2 carries the AS2 class
+     CB.TargetMarker. The two DoInitActions are placeholders (End) that scripts/ replaces: the class first
+     (__Packages/CB/TargetMarker.as), then the registerClass that binds it to the marker (CB_TargetMarker.as). -->
+<swf _xmlExportMajor="2" _xmlExportMinor="2" type="SWF" charset="UTF-8" compression="ZLIB" encrypted="false" frameCount="1" frameRate="60.0" gfx="false" hasEndTag="true" version="10">
+  <displayRect type="RECT" Xmax="25600" Xmin="0" Ymax="14400" Ymin="0" nbits="16"/>
+  <tags>
+    <item type="FileAttributesTag" actionScript3="false" forceWriteAsLong="false" hasMetadata="false" noCrossDomainCache="false" reservedA="false" reservedB="0" swfRelativeUrls="false" useDirectBlit="false" useGPU="false" useNetwork="false"/>
+    <item type="DefineSpriteTag" forceWriteAsLong="true" frameCount="1" hasEndTag="true" spriteId="1">
+      <subTags>
+        <item type="ShowFrameTag" forceWriteAsLong="false"/>
+      </subTags>
+    </item>
+    <item type="ExportAssetsTag" forceWriteAsLong="true">
+      <tags>
+        <item>1</item>
+      </tags>
+      <names>
+        <item>CB_TargetMarker</item>
+      </names>
+    </item>
+    <item type="DefineSpriteTag" forceWriteAsLong="true" frameCount="0" hasEndTag="true" spriteId="2">
+      <subTags/>
+    </item>
+    <item type="ExportAssetsTag" forceWriteAsLong="true">
+      <tags>
+        <item>2</item>
+      </tags>
+      <names>
+        <item>__Packages.CB.TargetMarker</item>
+      </names>
+    </item>
+    <item type="DoInitActionTag" actionBytes="00" forceWriteAsLong="true" spriteId="2"/>
+    <item type="DoInitActionTag" actionBytes="00" forceWriteAsLong="true" spriteId="1"/>
+    <item type="ShowFrameTag" forceWriteAsLong="false"/>
+  </tags>
+</swf>

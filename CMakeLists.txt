@@ -59,7 +59,7 @@ if(CB_STANDALONE)
 endif()
 FetchContent_Declare(HKY-SDK
     GIT_REPOSITORY https://github.com/Cassieandstuff/HKY-SDK.git
-    GIT_TAG        8bc8af69d106eed210fdbeb449d10f4f801b255a)
+    GIT_TAG        d740e2cfd8fa3778bdc3c46519daf7999469dbe8)
 FetchContent_MakeAvailable(HKY-SDK)
 get_property(HKY_SCHEMA_DIR GLOBAL PROPERTY HKY_SCHEMA_SOURCE_DIR)
 
@@ -100,7 +100,7 @@ include(CommonLibSSE)   # add_commonlibsse_plugin() — SHARED lib + generated v
 include(FetchContent)
 FetchContent_Declare(BUILDER
     GIT_REPOSITORY https://github.com/Cassieandstuff/libs-BUILDER.git
-    GIT_TAG        36e7f41bffff51ca88705fbc5efbf42b8cefe4ef)
+    GIT_TAG        910d8e0e2aad46b02084859d9936a9b563c7b748)
 FetchContent_MakeAvailable(BUILDER)
 
 # common/: what features build against — the feature SDK and the config scanner. Top-level only.
@@ -266,6 +266,9 @@ builder_stage_plugin(CommunityBehaviors MOD "Community Behaviors")
 hky_builder_probes(MOD "Community Behaviors" TO community_behaviors/probes)
 builder_stage_generated(MOD "Community Behaviors" DIR "${CB_HKY_STAGE}"
     DEPENDS CommunityBehaviors ${CB_FEATURE_BUNDLES_TARGET})
+# The TrueHUD target markers' widget library (src/features/Camera/TargetMarkers.cpp), compiled from swf/ by FFDec.
+builder_stage_swf(MOD "Community Behaviors" SRC swf/CB_TargetMarkers
+    TO "Interface/CommunityBehaviors/CB_TargetMarkers.swf")
 builder_package(MOD "Community Behaviors" VERSION ${PROJECT_VERSION})
 
 # Cross-build diff root (SCT_BASE_MASTER_DIR): unpack this build's Skyrim.hky to <dir>/current, rotating the last one

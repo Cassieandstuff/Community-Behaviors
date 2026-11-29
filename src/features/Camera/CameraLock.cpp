@@ -79,6 +79,9 @@ namespace CB::feature::camera::lock {
                                     ? input::Key{ input::Device::Mouse, static_cast<std::uint32_t>(key) - kMouseBase }
                                     : input::Key{ input::Device::Keyboard, static_cast<std::uint32_t>(key) };
             v.gamepadKey      = { input::Device::Gamepad, static_cast<std::uint32_t>((std::max)(0L, ReadInt("iLockGamepadKey", 0))) };
+            const std::string markers = Text("bTargetMarkers");
+            if (markers == "true" || markers == "1") v.markers = true;
+            else if (markers == "false" || markers == "0") v.markers = false;
             LOG_INFO("camera lock: mode {}, {} targets, break {:.2f} s, first person hold {:.2f} s, framing up to {:.0f}, range {:.0f}",
                      static_cast<int>(v.mode), v.maxTargets, v.breakTime, v.firstPersonHold, v.maxDistance, v.range);
         }
@@ -243,6 +246,7 @@ namespace CB::feature::camera::lock {
         ok = set("fFramingZeroWeight", std::format("{:g}", now.zeroWeightAt)) && ok;
         ok = set("iLockKey", std::to_string(key)) && ok;
         ok = set("iLockGamepadKey", std::format("0x{:X}", now.gamepadKey.code)) && ok;
+        ok = set("bTargetMarkers", now.markers ? "true" : "false") && ok;
         LOG_INFO("camera lock: saved to settings.ini [Camera]{}", ok ? "" : " (with errors)");
         return ok;
     }
