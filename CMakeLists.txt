@@ -266,6 +266,9 @@ builder_stage_plugin(CommunityBehaviors MOD "Community Behaviors")
 hky_builder_probes(MOD "Community Behaviors" TO community_behaviors/probes)
 builder_stage_generated(MOD "Community Behaviors" DIR "${CB_HKY_STAGE}"
     DEPENDS CommunityBehaviors ${CB_FEATURE_BUNDLES_TARGET})
+# The TrueHUD target markers' widget library (src/features/Camera/TargetMarkers.cpp), compiled from swf/ by FFDec.
+builder_stage_swf(MOD "Community Behaviors" SRC swf/CB_TargetMarkers
+    TO "Interface/CommunityBehaviors/CB_TargetMarkers.swf")
 builder_package(MOD "Community Behaviors" VERSION ${PROJECT_VERSION})
 
 # Cross-build diff root (SCT_BASE_MASTER_DIR): unpack this build's Skyrim.hky to <dir>/current, rotating the last one
