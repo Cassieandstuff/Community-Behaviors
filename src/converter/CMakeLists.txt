@@ -63,23 +63,21 @@ builder_package(APP "Behavior Converter" VERSION ${PROJECT_VERSION})
 
 # ── Derived-bundle regeneration (CB_REGEN_SOURCE) ───────────────────────────────
 # The converter regenerates every derived bundle (Skyrim.hky, XPMSSE.hky, ...) from its $CB_REGEN_SOURCE
-# source folder and packs it into the plugin's .hky stage, so BUILDER's bundle merge-copy carries them
-# into the mod. Gated on CB_REGEN_SOURCE: unset -> skipped, the already-deployed bundles stay. See the
-# helper. Short-path root for the unpacked trees (each regen's kept-unpacked <Name>.hky/ + the plugin's
-# cross-build diff unpack both land here). Honors the SCT_BASE_MASTER_DIR env var when set (the one
-# knob), else defaults.
-if(DEFINED ENV{SCT_BASE_MASTER_DIR})
-    set(_base_master_default "$ENV{SCT_BASE_MASTER_DIR}")
-else()
-    set(_base_master_default "D:/sct-base-master")
+# source folder, once per converter and source: each is a BUILDER asset (builder_asset), shared by every build tree
+# that points BUILDER_ASSET_CACHE at the same place, and linked into the plugin's .hky stage so BUILDER's bundle
+# merge-copy carries it into the mod. Gated on CB_REGEN_SOURCE: unset -> skipped, the already-deployed bundles stay.
+# SCT_BASE_MASTER_DIR (environment), when set, holds <dir>/<Bundle>/current and previous: links to this build's
+# regenerated entry and the one before it, each with its unpacked <Name>.hky/ tree, for a cross-build diff.
+set(_regen_history "")
+if(DEFINED ENV{SCT_BASE_MASTER_DIR} AND NOT "$ENV{SCT_BASE_MASTER_DIR}" STREQUAL "")
+    file(TO_CMAKE_PATH "$ENV{SCT_BASE_MASTER_DIR}" _regen_history)
 endif()
-set(SCT_BASE_MASTER_DIR "${_base_master_default}" CACHE PATH
-    "Short-path root where each regenerated bundle's unpacked <Name>.hky/ tree is kept (env SCT_BASE_MASTER_DIR)")
 include(GenerateBaseMaster)
 cb_regen_bundles(
     CONVERTER_TARGET behavior-converter
     PACKED_DIR       "${CB_HKY_STAGE}/community_behaviors/plugins"
-    UNPACKED_DIR     "${SCT_BASE_MASTER_DIR}")
+    HISTORY_DIR      "${_regen_history}"
+    CODE             "${CMAKE_CURRENT_SOURCE_DIR}/templates")
 
 # HKY-SDK's prelude (src/hky/Prelude.h) — the converter includes engine headers that
 # reference hky::common / hky::codec unqualified; make them ambient in every TU.

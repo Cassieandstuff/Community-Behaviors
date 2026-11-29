@@ -76,7 +76,8 @@ in `build/<preset>/stage/<config>/<Name>` and deploys it to `SKYRIM_MODS_FOLDER`
 `SKYRIM_TOOLS_FOLDER` (the converter); `-DBUILDER_DEPLOY=OFF` stages only, `--target package` zips (BUILDER's README
 has the env-var table). Other env vars:
 `CB_REGEN_SOURCE` (per-bundle `<Name>.hky` source folders; arms the derived-bundle regen),
-`SCT_BASE_MASTER_DIR` (short path for the cross-build master-diff tree).
+`SCT_BASE_MASTER_DIR` (where each bundle's `current` / `previous` diff links go) and BUILDER's `BUILDER_ASSET_CACHE`
+(where the regenerated bundles are cached, shared across build trees).
 
 ## Using the API (`cb::CB-API`)
 
