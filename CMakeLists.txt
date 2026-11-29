@@ -59,7 +59,7 @@ if(CB_STANDALONE)
 endif()
 FetchContent_Declare(HKY-SDK
     GIT_REPOSITORY https://github.com/Cassieandstuff/HKY-SDK.git
-    GIT_TAG        74c4b634e0192e35fdae64fb4032abb330703292)
+    GIT_TAG        ad0692e5b498155d6de12ab8ba83f0b7d3874605)
 FetchContent_MakeAvailable(HKY-SDK)
 get_property(HKY_SCHEMA_DIR GLOBAL PROPERTY HKY_SCHEMA_SOURCE_DIR)
 
@@ -100,7 +100,7 @@ include(CommonLibSSE)   # add_commonlibsse_plugin() — SHARED lib + generated v
 include(FetchContent)
 FetchContent_Declare(BUILDER
     GIT_REPOSITORY https://github.com/Cassieandstuff/libs-BUILDER.git
-    GIT_TAG        426635863ba70634ee5e260e55512fc55a1ab09e)
+    GIT_TAG        e8c015a7031c486b4192afb7851a61d3f89e5ad3)
 FetchContent_MakeAvailable(BUILDER)
 
 # ── MASHER: the input layer (github.com/Cassieandstuff/libs-MASHER, README there) ──
@@ -239,7 +239,7 @@ target_link_libraries(tracy_client PUBLIC ws2_32 dbghelp)
 target_link_libraries(CommunityBehaviors PRIVATE tracy_client)
 
 # ── Dev tools ────────────────────────────────────────────────────────────────────
-add_subdirectory(tools/hky)      # hky-tool: .hky pack/unpack (also unpacks the deployed master for diffing)
+# hky-tool (.hky pack/unpack/assemble, also unpacks the deployed master for diffing) comes with HKY-SDK.
 add_subdirectory(tools/cbdiff)   # cbdiff: semantic diff of CB output vs a proven reference (Pandora)
 enable_testing()
 add_subdirectory(tools/cb-tests)       # cb-tests: unit tests over CB's own libraries (ctest; engine-tests comes with HKY-SDK)
@@ -257,12 +257,11 @@ configure_file("${CMAKE_CURRENT_SOURCE_DIR}/data/Camera/CB_Examples.json"
                "${CB_HKY_STAGE}/SKSE/Plugins/Community Behaviors/Camera/CB_Examples.json" COPYONLY)
 
 # Authored feature bundles (features/<Name>.hky: partitions in Git LFS + inject configs) assemble into the same
-# stage; the plugin depends on them so a plugin build deploys them (cmake/FeatureBundles.cmake).
-include(FeatureBundles)
-cb_feature_bundles(
-    PACKER_TARGET hky-tool
-    PACKED_DIR    "${CB_HKY_STAGE}/community_behaviors/plugins"
-    OUT_TARGET    CB_FEATURE_BUNDLES_TARGET)
+# stage; the plugin depends on them so a plugin build deploys them (HKY-SDK's hky_bundles, cmake/HkyBundle.cmake there).
+hky_bundles(
+    ROOT       "${CMAKE_SOURCE_DIR}/features"
+    OUT_DIR    "${CB_HKY_STAGE}/community_behaviors/plugins"
+    OUT_TARGET CB_FEATURE_BUNDLES_TARGET)
 if(CB_FEATURE_BUNDLES_TARGET)
     add_dependencies(CommunityBehaviors ${CB_FEATURE_BUNDLES_TARGET})
 endif()
