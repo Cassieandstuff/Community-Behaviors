@@ -5,6 +5,7 @@
 #include "CameraLock.h"
 #include "CameraRules.h"
 #include "CameraZoom.h"
+#include "TargetMarkers.h"
 
 #include "features/Advanced Controller/CharLoad.h"
 #include "features/Advanced Controller/CharSweep.h"
@@ -370,6 +371,7 @@ namespace CB::feature::camera {
                 const ctl::LoadScope t(ctl::LoadCounter::CameraLockMicros);
                 return lock::Step(*player, dt, look.x, look.y, l.view.yaw);
             }();
+            markers::Show(locked);
             const bool        facingFight = locked.engaged && l.fightWeight > 0.05f;
             if (facingFight) {
                 constexpr float kMaxNudge = 1.0f, kNudgeReturn = 0.3f, kFaceHalflife = 0.35f;
