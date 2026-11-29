@@ -25,9 +25,9 @@ cmake_minimum_required(VERSION 3.25)
 project(CommunityBehaviors VERSION 0.5.2 LANGUAGES CXX C
         DESCRIPTION "Community Behaviors — runtime Havok behavior-graph compiler")
 
-set(CMAKE_CXX_STANDARD 23)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
+# The language level, the directory-wide definitions and CommonLibSSE-NG's options: everything CommonLib compiles
+# under, in one file a prebuilt CommonLib is built with too (see the CommonLibSSE-NG section below).
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/CommonLibConfig.cmake")
 
 # CMAKE_CURRENT_SOURCE_DIR (not CMAKE_SOURCE_DIR) so the CB cmake/ modules resolve even when CB is
 # add_subdirectory'd into another project (consumed mode — CMAKE_SOURCE_DIR would be the consumer's root).
@@ -43,8 +43,6 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CB_API_ONLY)
 else()
     set(CB_STANDALONE OFF)
 endif()
-
-add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 
 # ── HKY-SDK: the engine (built in BOTH modes) ───────────────────────────────────
 # HKY-SDK (github.com/Cassieandstuff/HKY-SDK, private) is the shared engine CB used to carry as src/engine: codecs,
@@ -79,19 +77,24 @@ endif()
 # ════════════════════════════════════════════════════════════════════════════════
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
-# CommonLibSSE-NG (alandtse fork) build options — set BEFORE it configures. Full NG: one DLL for
-# SE + AE + VR, addressed at runtime via REL::VariantID. xbyak enables trampoline hooks; the fork's
-# unit tests are off (we don't build them). SKSE_SUPPORT_PATCH_SAFETY stays at its ON default.
-set(ENABLE_SKYRIM_SE   ON  CACHE BOOL "" FORCE)
-set(ENABLE_SKYRIM_AE   ON  CACHE BOOL "" FORCE)
-set(ENABLE_SKYRIM_VR   ON  CACHE BOOL "" FORCE)
-set(SKSE_SUPPORT_XBYAK ON  CACHE BOOL "" FORCE)
-set(BUILD_TESTS        OFF CACHE BOOL "" FORCE)
-
 # ── CommonLibSSE-NG: vendored as a git submodule (lib/commonlibsse-ng, alandtse `ng` branch) ──
-# Single source of truth — no env var, no network fetch. `git submodule update --init --recursive`.
-message(STATUS "CommonLibSSE-NG: submodule at lib/commonlibsse-ng")
-add_subdirectory(lib/commonlibsse-ng "${CMAKE_BINARY_DIR}/CommonLibSSE")
+# Single source of truth — no env var, no network fetch. `git submodule update --init --recursive`. Its options are in
+# cmake/CommonLibConfig.cmake.
+# CB_COMMONLIB_PREFIX names a prebuilt CommonLib instead: the install tree of this same submodule commit, compiled under
+# cmake/CommonLibConfig.cmake with this toolchain, triplet and configuration (Home's shared prebuilt store makes one per
+# such key and sets this). Empty, the default: compile the submodule here.
+set(CB_COMMONLIB_PREFIX "" CACHE PATH "A prebuilt CommonLibSSE-NG install tree (empty: compile lib/commonlibsse-ng)")
+if(CB_COMMONLIB_PREFIX)
+    message(STATUS "CommonLibSSE-NG: prebuilt at ${CB_COMMONLIB_PREFIX}")
+    # The exported target links Microsoft::DirectXTK, which CommonLib's package config doesn't find itself.
+    find_package(directxtk CONFIG REQUIRED)
+    # find_package caches the folder it found and never searches again, so a new prefix would keep loading the old one.
+    unset(CommonLibSSE_DIR CACHE)
+    find_package(CommonLibSSE CONFIG REQUIRED PATHS "${CB_COMMONLIB_PREFIX}" NO_DEFAULT_PATH)
+else()
+    message(STATUS "CommonLibSSE-NG: submodule at lib/commonlibsse-ng")
+    add_subdirectory(lib/commonlibsse-ng "${CMAKE_BINARY_DIR}/CommonLibSSE")
+endif()
 
 include(CommonLibSSE)   # add_commonlibsse_plugin() — SHARED lib + generated version-data TU
 
@@ -101,7 +104,7 @@ include(CommonLibSSE)   # add_commonlibsse_plugin() — SHARED lib + generated v
 include(FetchContent)
 FetchContent_Declare(BUILDER
     GIT_REPOSITORY https://github.com/Cassieandstuff/libs-BUILDER.git
-    GIT_TAG        382474ec02fcd6c3b4457d2977513e3dd7495ed6)
+    GIT_TAG        5910fa7f280daf2c0f6148b7adbdc068d9b9ab89)
 FetchContent_MakeAvailable(BUILDER)
 
 # ── MASHER: the input layer (github.com/Cassieandstuff/libs-MASHER, README there) ──
