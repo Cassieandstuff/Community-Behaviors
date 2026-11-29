@@ -103,6 +103,15 @@ FetchContent_Declare(BUILDER
     GIT_TAG        426635863ba70634ee5e260e55512fc55a1ab09e)
 FetchContent_MakeAvailable(BUILDER)
 
+# ── MASHER: the input layer (github.com/Cassieandstuff/libs-MASHER, README there) ──
+# The query buffer (Advanced Input), the UI host's taking of input and the input context, over the game's one input
+# dispatch. Shared with other plugins at runtime: the first copy loaded owns the hook. Compiles against CommonLibSSE,
+# so it is made available after it.
+FetchContent_Declare(MASHER
+    GIT_REPOSITORY https://github.com/Cassieandstuff/libs-MASHER.git
+    GIT_TAG        f98171370eea6a29a3245b91b9a9e2330f3f41c7)
+FetchContent_MakeAvailable(MASHER)
+
 # common/: what features build against — the feature SDK and the config scanner. Top-level only.
 add_subdirectory(common/feature-sdk)
 add_subdirectory(common/config)
@@ -180,8 +189,8 @@ target_include_directories(CommunityBehaviors PRIVATE "${_cb_gen_dir}")
 
 # hky::core + hky::locomotion = HKY-SDK, the engine; feature-sdk = the graph-feature SDK
 # (<feature-sdk/FeatureRegistry.h>); config = the config scanner; ryml = YAML front-end;
-# minhook = function-ENTRY hooks (the BSResource stream ctor).
-target_link_libraries(CommunityBehaviors PRIVATE feature-sdk hky::core hky::locomotion config ryml::ryml minhook::minhook)
+# minhook = function-ENTRY hooks (the BSResource stream ctor); masher = the input layer.
+target_link_libraries(CommunityBehaviors PRIVATE feature-sdk hky::core hky::locomotion config ryml::ryml minhook::minhook masher::masher)
 
 # Force-included PCH (RE/Skyrim.h before Windows.h; the whole SKSE API for every TU).
 target_precompile_headers(CommunityBehaviors PRIVATE "${CMAKE_SOURCE_DIR}/src/core/pch/PCH.h")
