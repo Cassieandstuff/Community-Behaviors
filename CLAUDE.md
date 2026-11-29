@@ -91,10 +91,12 @@ lib/cb-sdk/                  the private CB-SDK-Export submodule: the SDK genera
                              Tools/Reconstruction/export.py. Never edit it here. RE and matching happen in CB-SDK;
                              re-export, publish to CB-SDK-Export, and bump the pin. Decompiled output never enters this
                              repo.
-tools/                       dev-only, never shipped: hky-tool, cbdiff, cb-tests, x64dbg-autoattach, blender-control-rig
+tools/                       dev-only, never shipped: cbdiff, cb-tests, x64dbg-autoattach, blender-control-rig
+                             (hky-tool comes with HKY-SDK, tools/hky-tool there)
 features/                    authored FEATURE BUNDLES as data — not code (that is src/features/): one <Name>.hky/
                              folder per feature, assembled at build time into the shipped <Name>.hky
-                             (cmake/FeatureBundles.cmake: an LFS-pointer guard, then `hky-tool assemble`; the plugin
+                             (HKY-SDK's hky_bundles, cmake/HkyBundle.cmake there: an LFS-pointer guard, then
+                             `hky-tool assemble`; the plugin
                              target depends on it). Inside: PARTITIONS (*.hky at the top: packed YAML trees laid out
                              like a Data folder, e.g. Animations.hky holding meshes/actors/character/animations/...;
                              Git LFS, `git lfs pull` before building; repacked only deliberately with `hky-tool pack`,
