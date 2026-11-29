@@ -104,7 +104,7 @@ include(CommonLibSSE)   # add_commonlibsse_plugin() — SHARED lib + generated v
 include(FetchContent)
 FetchContent_Declare(BUILDER
     GIT_REPOSITORY https://github.com/Cassieandstuff/libs-BUILDER.git
-    GIT_TAG        382474ec02fcd6c3b4457d2977513e3dd7495ed6)
+    GIT_TAG        5910fa7f280daf2c0f6148b7adbdc068d9b9ab89)
 FetchContent_MakeAvailable(BUILDER)
 
 # common/: what features build against — the feature SDK and the config scanner. Top-level only.
