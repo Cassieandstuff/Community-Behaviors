@@ -13,6 +13,7 @@
 #include "core/debug/Settings.h"
 #include <hky/exec/Parallel.h>
 #include "core/ui/UiHost.h"
+#include "core/ui/UiInput.h"
 #include "core/bootstrap/ProgressOverlay.h"
 #include "core/bootstrap/sequencer/CompileSequencer.h"   // CB::core::bootstrap::ThreadPool — parallel native-anim compile
 #include "core/resolve/LoadOrderReader.h"
@@ -624,6 +625,10 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
     // matcher, only when enabled; features and the UI host at static init): attach every subscribed hook once
     // (a takeover cell where the image owns the function, else an entry or call detour) and close subscription.
     CB::platform::hooks::InstallAll();
+
+    /// @note The input dispatch is MASHER's (shared with any other plugin that links it), not a hook-library chain:
+    ///       this joins it, owning the hook if CB's copy is the first loaded.
+    CB::core::ui::InstallInput();
 
     // Animdata cache form: COLLATED is the only supported path — it serves
     // community_behaviors_cache/animationdatasinglefile.txt and the engine reads clips AND motion from

@@ -5,7 +5,7 @@
 #include <core/debug/Settings.h>
 #include <features/Camera/Camera.h>
 #include <hky/locomotion/Movement.h>
-#include <platform/hooks/CallSite.h>
+#include <core/ui/UiInput.h>
 
 #include <atomic>
 #include <chrono>
@@ -15,18 +15,15 @@
 #include <mutex>
 
 /// @file
-/// @brief The dodge input behind Dodge.h, run at PollInputDevices' dispatch after Advanced Input recorded the frame and
-///        the game's sinks (PlayerControls) rebuilt the move input from it.
+/// @brief The dodge input behind Dodge.h, run after each input dispatch (core/ui/UiInput.h): after Advanced Input
+///        recorded the frame and the game's sinks (PlayerControls) rebuilt the move input from it.
 
 namespace CB::feature::dodge {
 
     namespace {
 
-        namespace hooks = CB::platform::hooks;
         namespace loco  = hky::locomotion;
         namespace dbg   = CB::core::debug;
-
-        using Dispatch = hooks::CallSite<hooks::engine::PollInputDevices_DispatchCall, void(RE::BSInputDeviceManager*, RE::InputEvent* const*)>;
 
         constexpr std::string_view kSection = "Dodge";
         /// @brief SKSE's key code convention for settings.ini: scan codes below it, mouse buttons from it.
@@ -217,15 +214,9 @@ namespace CB::feature::dodge {
             }
         }
 
-        /// @note After `next`: PlayerControls rebuilds moveInputVec from zero inside the dispatch, so this frame's move
+        /// @note After the dispatch: PlayerControls rebuilds moveInputVec from zero inside it, so this frame's move
         ///       input (keys and stick alike) is only there afterwards.
-        void OnDispatch(Dispatch::Next next, RE::BSInputDeviceManager* manager, RE::InputEvent* const* events)
-        {
-            next(manager, events);
-            Tick();
-        }
-
-        [[maybe_unused]] const bool s_dispatch = Dispatch::Subscribe(&OnDispatch, hooks::Priority::Normal, "Advanced Dodge", "adv_dodge");
+        [[maybe_unused]] const bool s_dispatch = core::ui::AfterInputDispatch(&Tick, "Advanced Dodge", "adv_dodge");
 
     }  // namespace
 

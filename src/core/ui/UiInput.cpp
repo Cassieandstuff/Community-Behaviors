@@ -3,14 +3,15 @@
 #include "core/ui/UiHost.h"
 #include "core/ui/UiInput.h"
 
+#include <core/debug/Settings.h>
+
 #include <array>
-#include <atomic>
 #include <mutex>
 #include <vector>
 
 #include <imgui.h>
 
-#include <platform/hooks/CallSite.h>
+#include <masher/Masher.h>
 
 /// @file
 /// @brief See UiInput.h. Keyboard and mouse only: the first clients are a prompt and a config window, both mouse first.
@@ -19,13 +20,6 @@
 namespace CB::core::ui {
 
     namespace {
-
-        namespace hooks = CB::platform::hooks;
-
-        using Dispatch = hooks::CallSite<hooks::engine::PollInputDevices_DispatchCall, void(RE::BSInputDeviceManager*, RE::InputEvent* const*)>;
-
-        /// @brief Ahead of Advanced Input's subscriber (Priority::First): a swallowed event must not reach it either.
-        constexpr auto kPriority = static_cast<hooks::Priority>(static_cast<std::int32_t>(hooks::Priority::First) - 1000);
 
         /// @brief Events a frame can take before the oldest are dropped: a host that stops drawing must not grow this.
         constexpr std::size_t kMaxQueued = 512;
@@ -40,8 +34,6 @@ namespace CB::core::ui {
 
         std::mutex          g_lock;
         std::vector<Queued> g_queue;
-
-        std::atomic<std::uint64_t> g_pumps{ 0 };
 
         /// @brief DirectInput scancodes (the physical key on a US layout) to ImGuiKey. Text comes from CharEvent, which
         ///        carries the character the layout makes, so a letter's position only matters for shortcuts.
@@ -100,58 +92,102 @@ namespace CB::core::ui {
             g_queue.push_back(q);
         }
 
-        void Translate(const RE::InputEvent* list)
+        /// @brief MASHER's taker: each press, release and typed character of a dispatch the host took from the game.
+        void Translate(const masher::Event& e)
         {
-            for (const RE::InputEvent* e = list; e; e = e->next) {
-                if (const auto* c = e->AsCharEvent()) {
-                    Push({ Queued::Kind::Char, c->keyCode, true, 0.0f });
-                    continue;
-                }
-                const auto* b = e->AsButtonEvent();
-                if (!b || !b->HasIDCode()) continue;
-                /// @note Presses and releases only: the repeats of a held key change nothing, ImGui makes its own.
-                if (!b->IsDown() && !b->IsUp()) continue;
-                const bool down = b->IsDown();
-                if (b->GetDevice() == RE::INPUT_DEVICE::kKeyboard) {
-                    const std::uint32_t scan = b->GetIDCode();
-                    const ImGuiKey      key  = scan < 256 ? KeyTable()[scan] : ImGuiKey_None;
-                    if (key != ImGuiKey_None) Push({ Queued::Kind::Key, static_cast<std::uint32_t>(key), down, 0.0f });
-                } else if (b->GetDevice() == RE::INPUT_DEVICE::kMouse) {
-                    using M = RE::BSWin32MouseDevice::Key;
-                    const auto id = static_cast<M>(b->GetIDCode());
-                    if (id == M::kWheelUp) { if (down) Push({ Queued::Kind::Wheel, 0, true, 1.0f }); }
-                    else if (id == M::kWheelDown) { if (down) Push({ Queued::Kind::Wheel, 0, true, -1.0f }); }
-                    else if (b->GetIDCode() < static_cast<std::uint32_t>(ImGuiMouseButton_COUNT)) Push({ Queued::Kind::MouseButton, b->GetIDCode(), down, 0.0f });
-                }
-            }
-        }
-
-        /// @note With an overlay wanting input the game is handed an empty list: its sinks see no event this frame, which
-        ///       is how a pause-less overlay keeps the character from walking under a click.
-        void OnDispatch(Dispatch::Next next, RE::BSInputDeviceManager* manager, RE::InputEvent* const* events)
-        {
-            g_pumps.fetch_add(1, std::memory_order_relaxed);
-            if (WantsInput()) {
-                if (events && *events) Translate(*events);
-                static RE::InputEvent* const none[] = { nullptr };
-                next(manager, none);
+            if (e.kind == masher::Event::Kind::Char) {
+                Push({ Queued::Kind::Char, e.code, true, 0.0f });
                 return;
             }
-            next(manager, events);
+            if (e.device == masher::Device::Keyboard) {
+                const ImGuiKey key = e.code < 256 ? KeyTable()[e.code] : ImGuiKey_None;
+                if (key != ImGuiKey_None) Push({ Queued::Kind::Key, static_cast<std::uint32_t>(key), e.down, 0.0f });
+            } else if (e.device == masher::Device::Mouse) {
+                using M = RE::BSWin32MouseDevice::Key;
+                const auto id = static_cast<M>(e.code);
+                if (id == M::kWheelUp) { if (e.down) Push({ Queued::Kind::Wheel, 0, true, 1.0f }); }
+                else if (id == M::kWheelDown) { if (e.down) Push({ Queued::Kind::Wheel, 0, true, -1.0f }); }
+                else if (e.code < static_cast<std::uint32_t>(ImGuiMouseButton_COUNT)) Push({ Queued::Kind::MouseButton, e.code, e.down, 0.0f });
+            }
         }
 
-        [[maybe_unused]] const bool s_dispatch = Dispatch::Subscribe(&OnDispatch, kPriority, "UiHost input");
+        struct After {
+            void (*fn)();
+            const char*      who;
+            std::string_view flag;
+        };
+
+        /// @note Function-local statics: subscribers register at static initialization, which may run before a
+        ///       namespace-scope vector would have been constructed.
+        std::vector<After>& Afters()
+        {
+            static std::vector<After> afters;
+            return afters;
+        }
+
+        bool& Installed()
+        {
+            static bool installed = false;
+            return installed;
+        }
+
+        /// @invariant Settled by InstallInput before the hook can call it; never changes after.
+        void RunAfters()
+        {
+            for (const After& a : Afters()) a.fn();
+        }
+
+        void Log(masher::LogLevel level, const char* message)
+        {
+            switch (level) {
+            case masher::LogLevel::Info: LOG_INFO("{}", message); break;
+            case masher::LogLevel::Warn: LOG_WARN("{}", message); break;
+            case masher::LogLevel::Error: LOG_ERROR("{}", message); break;
+            }
+        }
 
     }  // namespace
 
+    bool AfterInputDispatch(void (*fn)(), const char* who, std::string_view flag)
+    {
+        if (Installed()) {
+            LOG_ERROR("input: '{}' subscribed after the input layer was installed - ignored", who);
+            return false;
+        }
+        Afters().push_back({ fn, who, flag });
+        return true;
+    }
+
+    void InstallInput()
+    {
+        if (Installed()) return;
+        Installed() = true;
+        std::erase_if(Afters(), [](const After& a) {
+            if (a.flag.empty() || core::debug::FlagOn(a.flag)) return false;
+            LOG_INFO("input: '{}' is off by its flag {}", a.who, a.flag);
+            return true;
+        });
+        for (const After& a : Afters()) LOG_INFO("input: '{}' runs after each input dispatch", a.who);
+
+        masher::Options o;
+        o.name       = "Community Behaviors";
+        o.log        = &Log;
+        o.buffer     = core::debug::FlagOn("adv_input");
+        o.wantsInput = &WantsInput;
+        o.taken      = &Translate;
+        if (!Afters().empty()) o.afterDispatch = &RunAfters;
+        if (!o.buffer) LOG_INFO("input: bAdvancedInput is off - no key buffer (Advanced Input's queries stay idle)");
+        masher::Init(o);
+    }
+
     bool CanTakeInput()
     {
-        return Dispatch::Installed();
+        return masher::Hooked();
     }
 
     std::uint64_t InputPumps()
     {
-        return g_pumps.load(std::memory_order_relaxed);
+        return masher::Dispatches();
     }
 
     void DrainInput(ImGuiIO& io)
