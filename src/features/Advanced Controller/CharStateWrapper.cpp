@@ -1,6 +1,7 @@
 #include "PCH.h"
 
 #include "CharDebugHud.h"
+#include "CharFall.h"
 #include "CharGround.h"
 #include "CharJumpTakeoff.h"
 
@@ -151,6 +152,11 @@ namespace CB::feature {
             float    pogoApplied = 0.0f;
             bool     riding      = false;    ///< the pogo is riding the feet down to a floor below the foot tolerance
             int      pogoRay     = -1;       ///< the floor ray the pogo stood on this step (ch::PogoFloor's numbering)
+            /// @brief The fall-start policy (CharFall.h): while Airborne, m_fallStartHeight = fallApex - fallForgive.
+            float    fallApex    = 0.0f;     ///< game units, the highest height since the last re-base
+            float    fallForgive = 0.0f;     ///< game units below the apex the drop is counted from
+            float    fallWritten = 0.0f;     ///< what CB last wrote to m_fallStartHeight; another value is adopted
+            bool     fallOwned   = false;    ///< fallWritten is valid (false after a resync: adopt the field)
         };
 
         /// @brief Vertical speed `vz` against what following the ground `g` gives at horizontal velocity (vx, vy).
@@ -212,6 +218,74 @@ namespace CB::feature {
             ::hkVector4 pos;
             c.GetPositionImpl(pos, true);
             return pos(2) * kGameUnitsPerHavok;
+        }
+
+        /// @brief fall::Rebase's requests, by controller, until that controller's next CB step takes them.
+        std::mutex                             g_rebaseLock;
+        std::unordered_map<const void*, float> g_rebaseRequests;
+        std::atomic<bool>                      g_rebasePending{ false };
+
+        /// @brief Takes `ctrl`'s pending fall::Rebase request, if any; `forgive` is its forgiveness.
+        bool TakeRebaseRequest(const ::bhkCharacterController* ctrl, float& forgive)
+        {
+            if (!g_rebasePending.load(std::memory_order_acquire)) return false;
+            std::scoped_lock lock(g_rebaseLock);
+            auto it = g_rebaseRequests.find(static_cast<const void*>(ctrl));
+            if (it == g_rebaseRequests.end()) return false;
+            forgive = it->second;
+            g_rebaseRequests.erase(it);
+            if (g_rebaseRequests.empty()) g_rebasePending.store(false, std::memory_order_release);
+            return true;
+        }
+
+        void WriteFallStart(::bhkCharacterController& c, Track& t)
+        {
+            t.fallWritten       = t.fallApex - t.fallForgive;
+            t.fallOwned         = true;
+            c.m_fallStartHeight = t.fallWritten;
+        }
+
+        /// @brief Re-bases the fall at `height` (game units) with `forgive` game units of forgiveness (CharFall.h).
+        void RebaseFall(::bhkCharacterController& c, Track& t, float height, float forgive, const char* why)
+        {
+            t.fallApex    = height;
+            t.fallForgive = std::clamp(forgive, 0.0f, ch::fall::kForgiveAll);
+            WriteFallStart(c, t);
+            if (t.fallForgive > 0.0f && LogBudget())
+                LOG_INFO("fall start: re-based ({}) at {:.1f}, the drop counted from {:.1f} game units below", why, height, t.fallForgive);
+        }
+
+        /// @brief One Airborne step of the policy: adopts a fall start CB did not write, raises the apex to `height` (game
+        ///        units) while rising, and writes the fall start. Returns whether the character is above its apex.
+        /// @note  Vanilla InAir (0x140f01f40) raises m_fallStartHeight itself on the same strict test; with no
+        ///        forgiveness this is that rule.
+        bool RaiseFallApex(::bhkCharacterController& c, Track& t, float height)
+        {
+            if (!t.fallOwned || c.m_fallStartHeight != t.fallWritten) {
+                if (t.fallOwned && LogBudget())
+                    LOG_INFO("fall start: adopted {:.1f}, written outside CB (CB's was {:.1f})", c.m_fallStartHeight, t.fallWritten);
+                t.fallApex    = c.m_fallStartHeight;
+                t.fallForgive = 0.0f;
+            }
+            const bool rising = height > t.fallApex;
+            if (rising) t.fallApex = height;
+            WriteFallStart(c, t);
+            return rising;
+        }
+
+        /// @brief Logs the player's landing drop and what vanilla's formula makes of it (no perk, no water), for checking
+        ///        CB's fall start against vanilla drops.
+        /// @note  The handler reads the drop after this step's integrate, so its value can differ by one step's motion.
+        void LogLanding(::bhkCharacterController& c, const Track& t)
+        {
+            if (!ch::IsPlayer(&c) || !LogBudget()) return;
+            static const float min  = GmstFloat("fJumpFallHeightMin", 600.0f);
+            static const float mult = GmstFloat("fJumpFallHeightMult", 0.1f);
+            static const float power = GmstFloat("fJumpFallHeightExponent", 1.45f);
+            const float        drop = (std::max)(0.0f, c.m_fallStartHeight - HeightGame(c));
+            const float        dmg  = drop > min ? std::pow((drop - min) * mult, power) : 0.0f;
+            LOG_INFO("fall start: landed {:.1f} game units below the fall start {:.1f} (apex {:.1f}, forgiven {:.1f}) - vanilla damage {:.1f}",
+                     drop, c.m_fallStartHeight, t.fallApex, t.fallForgive, dmg);
         }
 
         void Commit(::bhkCharacterController& c, ::hkpCharacterStateType state)
@@ -343,7 +417,7 @@ namespace CB::feature {
             return held ? 1.0f : j.releaseGravity;
         }
 
-        /// @brief G7 + G6: one Airborne step. Gravity 1x while rising (above m_fallStartHeight, which it raises),
+        /// @brief G7 + G6: one Airborne step. Gravity 1x while rising (above the fall apex, which RaiseFallApex raises),
         ///        fInAirFallingCharGravityMult:HAVOK while falling; air control as the ground spring at the stiffness
         ///        vanilla InAir's gain implies.
         void AirStep(::bhkCharacterController& c, Track& t, float dt, bool steer)
@@ -366,8 +440,7 @@ namespace CB::feature {
             }
             float      gravityMult = 1.0f;
             const float height     = HeightGame(c);
-            if (height > c.m_fallStartHeight) c.m_fallStartHeight = height;
-            else {
+            if (!RaiseFallApex(c, t, height)) {
                 static const float falling = IniFloat("fInAirFallingCharGravityMult:HAVOK", 1.35f);
                 gravityMult = falling;
             }
@@ -485,7 +558,8 @@ namespace CB::feature {
             t.pogoRate   = 0.0f;
             t.pogoHeld   = false;
             t.riding     = false;
-            if (entry != AirEntry::Jumped && entry != AirEntry::OutOfWater) c.m_fallStartHeight = HeightGame(c);
+            /// @note A launch (jumped, out of water) re-bases itself, with its own forgiveness.
+            if (entry != AirEntry::Jumped && entry != AirEntry::OutOfWater) RebaseFall(c, t, HeightGame(c), 0.0f, Name(entry));
             Commit(c, ::HK_CHARACTER_IN_AIR);
         }
 
@@ -493,6 +567,7 @@ namespace CB::feature {
         {
             LogTransition(t, to, why, fv, vz);
             if (t.mode == Mode::Airborne) {
+                LogLanding(c, t);
                 c.m_flags |= kHitFlags;
                 c.m_flags &= ~ch::kJumping;
                 c.m_fallTime = 0.0f;
@@ -522,7 +597,9 @@ namespace CB::feature {
         ///       wall); from the air (coyote, out of water) the body's own.
         /// @note From the ground the launch is ch::JumpLaunch: the ground velocity's slope part kept, the push straight up
         ///       uphill and along the normal downhill. From the air it is straight up.
-        void Launch(::bhkCharacterController& c, Track& t, AirEntry entry, const ch::FloorVerdict& fv, float dt)
+        /// @param forgive the launch's fall forgiveness (game units, CharFall.h): the drop is counted from this far below
+        ///                the apex. 0 is vanilla's.
+        void Launch(::bhkCharacterController& c, Track& t, AirEntry entry, const ch::FloorVerdict& fv, float dt, float forgive = 0.0f)
         {
             const ::hkVector4 v    = c.m_outVelocity;
             const ::hkVector4 surf = c.m_surfaceInfo.m_surfaceVelocity;
@@ -546,9 +623,9 @@ namespace CB::feature {
             c.m_outVelocity.set(ox + surf(0), oy + surf(1), oz + surf(2), 0.0f);
             c.m_flags |= ch::kJumping;
             c.m_flags &= ~ch::kSupport;
-            c.m_fallStartHeight = HeightGame(c);
+            t.launchHeight = HeightGame(c);
             EnterAirborne(c, t, entry, fv, oz);
-            t.launchHeight = c.m_fallStartHeight;
+            RebaseFall(c, t, t.launchHeight, forgive, Name(entry));
             t.jumpHeight   = std::fabs(c.m_jumpHeight);
             t.hopDecided   = false;
             t.released     = false;
@@ -675,9 +752,15 @@ namespace CB::feature {
                 t.airTime    = 0.0f;
                 t.pogoRate   = 0.0f;
                 t.pogoHeld   = false;
+                t.fallOwned  = false;
                 if (LogBudget())
                     LOG_INFO("ground states: resync to vanilla state {} ({} -> {}{})", cur, Name(before), Name(t.mode), t.init ? "" : ", first step");
                 t.init = true;
+            }
+
+            if (float forgive = 0.0f; TakeRebaseRequest(&c, forgive)) {
+                if (t.mode == Mode::Airborne) RebaseFall(c, t, HeightGame(c), forgive, "requested");
+                else if (LogBudget()) LOG_INFO("fall start: dropped a re-base request in {}", Name(t.mode));
             }
 
             int want = static_cast<int>(c.m_wantState);
@@ -910,5 +993,16 @@ namespace CB::feature {
             GetState::Subscribe(&OnGetState, platform::hooks::Priority::Normal, "CharStateWrapper", "char_state_wrapper");
 
     }  // namespace
+
+    bool controller::fall::Rebase(const ::bhkCharacterController& ctrl, float forgive)
+    {
+        if (!controller::IsManaged(ctrl)) return false;
+        forgive = std::clamp(forgive, 0.0f, kForgiveAll);
+        std::scoped_lock lock(g_rebaseLock);
+        auto [it, added] = g_rebaseRequests.try_emplace(static_cast<const void*>(&ctrl), forgive);
+        if (!added) it->second = (std::max)(it->second, forgive);
+        g_rebasePending.store(true, std::memory_order_release);
+        return true;
+    }
 
 }  // namespace CB::feature
