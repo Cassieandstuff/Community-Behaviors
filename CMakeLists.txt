@@ -60,7 +60,7 @@ if(CB_STANDALONE)
 endif()
 FetchContent_Declare(HKY-SDK
     GIT_REPOSITORY https://github.com/Cassieandstuff/HKY-SDK.git
-    GIT_TAG        ad0692e5b498155d6de12ab8ba83f0b7d3874605)
+    GIT_TAG        38b5a42eba7b3ce632bec756b183835d25398792)
 FetchContent_MakeAvailable(HKY-SDK)
 get_property(HKY_SCHEMA_DIR GLOBAL PROPERTY HKY_SCHEMA_SOURCE_DIR)
 
@@ -101,7 +101,7 @@ include(CommonLibSSE)   # add_commonlibsse_plugin() — SHARED lib + generated v
 include(FetchContent)
 FetchContent_Declare(BUILDER
     GIT_REPOSITORY https://github.com/Cassieandstuff/libs-BUILDER.git
-    GIT_TAG        e8c015a7031c486b4192afb7851a61d3f89e5ad3)
+    GIT_TAG        382474ec02fcd6c3b4457d2977513e3dd7495ed6)
 FetchContent_MakeAvailable(BUILDER)
 
 # common/: what features build against — the feature SDK and the config scanner. Top-level only.
