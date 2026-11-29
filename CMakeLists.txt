@@ -15,7 +15,8 @@
 #   VCPKG_ROOT            — vcpkg clone (toolchain, via the preset)
 #   SKYRIM_MODS_FOLDER / SKYRIM_TOOLS_FOLDER — deploy roots, read only by BUILDER (see its README)
 #   CB_REGEN_SOURCE       — root of <Name>.hky regen source folders (arms the derived-bundle regen)
-#   SCT_BASE_MASTER_DIR   — short D-drive path for the unpacked-master diff tree
+#   SCT_BASE_MASTER_DIR   — where each regenerated bundle's current/previous diff links go
+#   BUILDER_ASSET_CACHE   — where the regenerated bundles are cached, shared across build trees (BUILDER's README)
 #
 # Consumer contract (subproject): the consumer's toolchain must provide ryml, lz4 and nlohmann_json
 # (find_package CONFIG, for HKY-SDK and VFS). Link `cb::CB-API`.
@@ -270,20 +271,6 @@ builder_stage_generated(MOD "Community Behaviors" DIR "${CB_HKY_STAGE}"
 builder_stage_swf(MOD "Community Behaviors" SRC swf/CB_TargetMarkers
     TO "Interface/CommunityBehaviors/CB_TargetMarkers.swf")
 builder_package(MOD "Community Behaviors" VERSION ${PROJECT_VERSION})
-
-# Cross-build diff root (SCT_BASE_MASTER_DIR): unpack this build's Skyrim.hky to <dir>/current, rotating the last one
-# to <dir>/previous. Packed .hky isn't bit-reproducible, so only the unpacked trees diff meaningfully.
-if(DEFINED ENV{SCT_BASE_MASTER_DIR} AND TARGET hky-tool)
-    add_dependencies(CommunityBehaviors hky-tool)
-    add_custom_command(TARGET CommunityBehaviors POST_BUILD
-        COMMAND "${CMAKE_COMMAND}"
-                "-DCLI=$<TARGET_FILE:hky-tool>"
-                "-DMASTER=${CB_HKY_STAGE}/community_behaviors/plugins/Skyrim.hky"
-                "-DOUT=$ENV{SCT_BASE_MASTER_DIR}"
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/UnpackMaster.cmake"
-        COMMENT "Unpacking the master -> $ENV{SCT_BASE_MASTER_DIR}/current (diff root)"
-        VERBATIM)
-endif()
 
 # ── DEV-ONLY: x64dbg auto-attach SKSE plugin (NEVER shipped) ─────────────────────
 # A standalone SKSE plugin that spawns x64dbg attached to the game at startup, so early
