@@ -199,9 +199,12 @@ perm(deploy, /BUILDER_DEPLOY=ON/i): You may deploy over the live MO2 mod and too
   runs the SAME `generate-base-master` regen (decompile everything it holds to reflective units, gate
   every unit's served bytes vs its own binaries, pack) → `<Name>.hky`. A new derived bundle = a new source folder.
   Unset → regen skipped, the already-deployed bundles stay.
-- `SCT_BASE_MASTER_DIR` — a **SHORT** D-drive path (e.g. `D:\sct-base-master`) for the unpacked trees (each
-  regen keeps `<Name>.hky\` there). See the diff strategy below. Must be short: these trees blow past
-  Windows MAX_PATH under a deep root.
+- `BUILDER_ASSET_CACHE` — where each regenerated bundle is cached (BUILDER's `builder_asset`): one entry per
+  converter and source, shared by every build tree that points here, holding `packed\<Name>.hky` and the unpacked
+  `<Name>.hky\` tree. Unset → the build folder's `_builder-assets`. A plugin-only edit doesn't regenerate: the key
+  is the files the converter's compiler actually read, plus the source folder and the command.
+- `SCT_BASE_MASTER_DIR` — where each bundle's diff links go: `<dir>\<Name stem>\current` and `previous` are
+  junctions to this build's cache entry and the one before it. See the diff strategy below.
 
 ## Base-master diff strategy (packed .hky is NOT bit-reproducible)
 
@@ -211,10 +214,10 @@ toolchain versions **even when the content is identical**, so a byte-diff of pac
 
 - `hky-tool unpack <in.hky> -o <shortDir>` — decompress any `.hky` to its YAML tree,
   original path case preserved. Unpack to a SHORT path (MAX_PATH).
-- When `SCT_BASE_MASTER_DIR` is set, a plugin build auto-unpacks its stage's master (`packed-hky/.../Skyrim.hky`) to
-  `<SCT_BASE_MASTER_DIR>/current`, rotating the prior tree to `<SCT_BASE_MASTER_DIR>/previous` — so a
-  two-point cross-build diff (`diff -rq previous current`) is always ready with no manual bookkeeping.
-  The regen's kept-unpacked `<Name>.hky` trees honor the same env var.
+- When `SCT_BASE_MASTER_DIR` is set, each regen leaves `<dir>/<stem>/current` and `<dir>/<stem>/previous` as links
+  to the last two cache entries, each with its unpacked tree — so a two-point cross-build diff
+  (`diff -rq previous/Skyrim.hky current/Skyrim.hky`) is always ready, with no copy. The entries are read-only:
+  unpack elsewhere to experiment.
 
 ## Scratch outputs go under `D:\CB-tmp` (directive)
 

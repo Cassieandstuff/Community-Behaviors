@@ -6,9 +6,14 @@
     (Cyrillic / CJK / accented) that Skyrim mods routinely ship — the Data-folder
     scan walks user mods.
   -->
+  <!--
+    longPathAware: a regen stages its unpacked tree (up to 170 characters below the bundle) under a cache entry, past
+    MAX_PATH; honoured where Windows has LongPathsEnabled, harmless elsewhere.
+  -->
   <application>
     <windowsSettings>
       <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
     </windowsSettings>
   </application>
 </assembly>
