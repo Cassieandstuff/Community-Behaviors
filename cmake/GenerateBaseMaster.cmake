@@ -14,10 +14,15 @@
 # cb_regen_bundles(
 #   CONVERTER_TARGET <target>      # the BehaviorConverter exe target
 #   PACKED_DIR       <dir>         # where each packed <Name>.hky lands (deployed/consumed)
-#   UNPACKED_DIR     <dir>         # short root where each unpacked <Name>.hky/ tree is KEPT
+#   [HISTORY_DIR     <dir>]        # <dir>/<Name stem>/current and previous: links to this and the last regen
 #   [STRICT]                       # fail the build on graphdata drift (default: report)
+#   [CODE <paths...>]              # files the converter reads besides its code (its templates/)
 #   [DEPENDS <files...>]           # extra inputs that should retrigger regen
 # )
+#
+# Each bundle is a BUILDER asset (builder_asset, cb-<stem>): regenerated only when its key changes (the converter's
+# compiled code, the source folder's content, the command), into a cache entry every build tree with the same key
+# shares. The entry holds packed/<Name>.hky (linked into PACKED_DIR) and the unpacked <Name>.hky/ tree.
 # ---------------------------------------------------------------------------
 function(cb_regen_sources out)
     set(_found "")
@@ -37,10 +42,13 @@ function(cb_regen_sources out)
 endfunction()
 
 function(cb_regen_bundles)
-    cmake_parse_arguments(RB "STRICT" "CONVERTER_TARGET;PACKED_DIR;UNPACKED_DIR" "DEPENDS" ${ARGN})
+    cmake_parse_arguments(RB "STRICT" "CONVERTER_TARGET;PACKED_DIR;HISTORY_DIR" "DEPENDS;CODE" ${ARGN})
 
-    if(NOT RB_CONVERTER_TARGET OR NOT RB_PACKED_DIR OR NOT RB_UNPACKED_DIR)
-        message(FATAL_ERROR "cb_regen_bundles: CONVERTER_TARGET, PACKED_DIR and UNPACKED_DIR are required")
+    if(NOT RB_CONVERTER_TARGET OR NOT RB_PACKED_DIR)
+        message(FATAL_ERROR "cb_regen_bundles: CONVERTER_TARGET and PACKED_DIR are required")
+    endif()
+    if(NOT COMMAND builder_asset)
+        message(FATAL_ERROR "cb_regen_bundles: BUILDER's builder_asset is not available (FetchContent BUILDER first)")
     endif()
 
     cb_regen_sources(_sources)
@@ -56,25 +64,29 @@ function(cb_regen_bundles)
         set(_strict_arg "--strict")
     endif()
 
-    # One custom command per source. DEPENDS on the converter exe so a converter/codec change re-derives +
-    # re-validates every derived bundle (the automatic gate). Each regen stages under its own
-    # <UNPACKED_DIR>/<Name>.hky, so the sources never clobber each other.
-    set(_outs "")
+    # One asset per source. --keep-unpacked writes <entry>/<Name>.hky/; the regen stages on that volume, so the entry
+    # root's depth plus the tree's own (up to 170 characters) needs the converter's longPathAware manifest.
+    set(_targets "")
     foreach(_src ${_sources})
         get_filename_component(_name "${_src}" NAME)   # "<Name>.hky" — original case, it names the bundle
-        set(_out "${RB_PACKED_DIR}/${_name}")
-        add_custom_command(
-            OUTPUT  "${_out}"
-            COMMAND "$<TARGET_FILE:${RB_CONVERTER_TARGET}>" --regen-master
-                    "${_src}" "${_out}"
-                    --keep-unpacked "${RB_UNPACKED_DIR}" ${_strict_arg}
-            DEPENDS ${RB_CONVERTER_TARGET} ${RB_DEPENDS}
-            COMMENT "Regen: ${_name} from ${_src}"
-            VERBATIM
-            USES_TERMINAL)   # the Skyrim corpus is a multi-minute regen — stream progress live
-        list(APPEND _outs "${_out}")
-        message(STATUS "cb_regen_bundles: ${_name} regenerates from ${_src} (packed -> ${_out})")
+        get_filename_component(_stem "${_src}" NAME_WE)
+        string(TOLOWER "cb-${_stem}" _asset)
+        set(_history "")
+        if(RB_HISTORY_DIR)
+            set(_history HISTORY "${RB_HISTORY_DIR}/${_stem}")
+        endif()
+        builder_asset(${_asset}
+            GENERATOR ${RB_CONVERTER_TARGET}
+            COMMAND   "$<TARGET_FILE:${RB_CONVERTER_TARGET}>" --regen-master "${_src}" "@ENTRY@/packed/${_name}"
+                      --keep-unpacked "@ENTRY@" ${_strict_arg}
+            INPUTS    "${_src}" ${RB_DEPENDS}
+            CODE      ${RB_CODE}
+            OUTPUTS   "packed/${_name}" TO "${RB_PACKED_DIR}/${_name}"
+            ${_history})
+        list(APPEND _targets builder-asset-${_asset})
+        message(STATUS "cb_regen_bundles: ${_name} regenerates from ${_src} (packed -> ${RB_PACKED_DIR}/${_name})")
     endforeach()
 
-    add_custom_target(generate-base-master ALL DEPENDS ${_outs})
+    add_custom_target(generate-base-master ALL)
+    add_dependencies(generate-base-master ${_targets})
 endfunction()
