@@ -18,6 +18,8 @@
 #include <Physics/Utilities/CharacterControl/StateMachine/hkpCharacterStateManager.h>
 #include <Physics/Utilities/CharacterControl/StateMachine/Util/hkpCharacterMovementUtil.h>
 
+#include <hky/locomotion/Grounding.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -88,13 +90,13 @@ namespace CB::feature {
         constexpr hky::locomotion::Pogo kPogo{};
         /// @brief G2: how long after walking off a jump request is still honoured (seconds).
         constexpr float kCoyoteTime = 0.1f;
-        /// @brief G3/G4: rising faster than this off the ground (Havok units/s, about 35 game units/s), measured against
-        ///        what following the ground gives (ch::SlopeRise of the horizontal velocity), is launching. Slower, a
-        ///        character that loses the ground sticks to ground within the probe, and an airborne one on ground lands.
-        /// @note Why relative to the ground: running up a road rises 0.5-2 Havok units/s from the slope alone. Measured
-        ///       against the world, that sent 14 of 17 walk-offs in one session into the air at crests (a short hop) and
-        ///       kept 8 landings airborne for 1-2 s with ground under the feet; the collision solver's push out of the
-        ///       ground also leaves a small positive vz. Requiring vz <= 0 outright was worse still (a ground/air bounce).
+        /// @brief G3: a launch (a jump, a requested InAir, out of the water) rising faster than this off the ground
+        ///        (Havok units/s, about 35 game units/s), measured against what following the ground gives (ch::SlopeRise of
+        ///        the horizontal velocity), never lands (locomotion::GroundGate::maxRise).
+        /// @note Why only a launch's rise: the proxy's solver pushing the hull up a stair or a lip holds vz at +1.4-2.1
+        ///       over a flat tread, which as a landing gate kept the player Airborne for ~2 s over ground and as a leaving
+        ///       gate walked them off stairs (2026-11-23 capture). Ground entry and exit are distance decisions
+        ///       (locomotion::DecideGround).
         constexpr float kStickMaxRise = 0.5f;
         /// @brief A wind-up with this little left (seconds) is done: the step launches.
         constexpr float kWindupDone = 1.0e-4f;
@@ -157,10 +159,31 @@ namespace CB::feature {
             float    fallForgive = 0.0f;     ///< game units below the apex the drop is counted from
             float    fallWritten = 0.0f;     ///< what CB last wrote to m_fallStartHeight; another value is adopted
             bool     fallOwned   = false;    ///< fallWritten is valid (false after a resync: adopt the field)
+            hky::locomotion::GroundMemory ground;   ///< DecideGround's: a launch still rising, the time held up
         };
 
         /// @brief Vertical speed `vz` against what following the ground `g` gives at horizontal velocity (vx, vy).
         float RiseOffGround(const ch::FloorVerdict& g, float vx, float vy, float vz) { return vz - ch::SlopeRise(g, vx, vy); }
+
+        /// @brief locomotion::FloorGap over CB's verdict: the feet's height above the highest floor-like hit (no wall, no
+        ///        character), both ends of a long body; false when no ray met one.
+        bool FloorGap(const ch::FloorVerdict& v, float& gap)
+        {
+            const ch::FloorTunables tun;
+            bool                    found = false;
+            float                   dz    = 0.0f;
+            auto                    scan  = [&](const std::array<ch::FloorHit, 9>& hits) {
+                for (const ch::FloorHit& h : hits) {
+                    if (!h.hit || h.layer == ch::kCharControllerLayer || h.nz < tun.wallNormalZ) continue;
+                    if (!found || h.dz > dz) dz = h.dz;
+                    found = true;
+                }
+            };
+            scan(v.hits);
+            if (v.longBody) scan(v.hindHits);
+            if (found) gap = -dz;
+            return found;
+        }
 
         /// @brief How long a jump from the ground waits at most before it launches, the character moving on the ground
         ///        meanwhile: for the player [Character] fJumpWindup seconds (default 0.4), cut short when the jump start
@@ -541,8 +564,27 @@ namespace CB::feature {
         void LogTransition(const Track& t, Mode to, const char* why, const ch::FloorVerdict& fv, float vz)
         {
             if (!LogBudget()) return;
-            LOG_INFO("ground states: {} -> {} ({}) - verdict {} support {}/{} stickable {} stickDz {:.3f} vz {:.2f} airTime {:.3f}", Name(t.mode),
-                     Name(to), why, ch::Name(fv.ground), fv.supportHits, fv.walkableHits, fv.stickable, fv.stickDz, vz, t.airTime);
+            float      gap   = 0.0f;
+            const bool floor = FloorGap(fv, gap);
+            LOG_INFO("ground states: {} -> {} ({}) - verdict {} support {}/{} stickable {} stickDz {:.3f} gap {} vz {:.2f} airTime {:.3f}", Name(t.mode),
+                     Name(to), why, ch::Name(fv.ground), fv.supportHits, fv.walkableHits, fv.stickable, fv.stickDz,
+                     floor ? std::format("{:.3f}", gap) : std::string("none"), vz, t.airTime);
+        }
+
+        /// @brief G3/G4: the ground mode by the floor's distance below the feet (locomotion::DecideGround): lands within
+        ///        the foot tolerance, or held up within the step height; leaves with no floor within the step height.
+        hky::locomotion::GroundDecision DecideGround(const ::bhkCharacterController& c, Track& t, const ch::FloorVerdict& fv, float vz, float dt)
+        {
+            hky::locomotion::GroundGate gate;
+            gate.enterGap = ch::FloorTunables{}.footTolerance;
+            gate.leaveGap = (std::max)(c.m_stepHeight, gate.enterGap);
+            gate.maxRise  = kStickMaxRise;
+            hky::locomotion::GroundInput in;
+            in.grounded = t.mode != Mode::Airborne;
+            in.floor    = FloorGap(fv, in.gap);
+            in.rise     = RiseOffGround(fv, c.m_outVelocity(0), c.m_outVelocity(1), vz);
+            in.dt       = dt;
+            return hky::locomotion::DecideGround(in, t.ground, gate);
         }
 
         void EnterAirborne(::bhkCharacterController& c, Track& t, AirEntry entry, const ch::FloorVerdict& fv, float vz)
@@ -558,6 +600,8 @@ namespace CB::feature {
             t.pogoRate   = 0.0f;
             t.pogoHeld   = false;
             t.riding     = false;
+            t.ground     = {};
+            t.ground.rising = entry != AirEntry::WalkedOff;
             /// @note A launch (jumped, out of water) re-bases itself, with its own forgiveness.
             if (entry != AirEntry::Jumped && entry != AirEntry::OutOfWater) RebaseFall(c, t, HeightGame(c), 0.0f, Name(entry));
             Commit(c, ::HK_CHARACTER_IN_AIR);
@@ -753,6 +797,8 @@ namespace CB::feature {
                 t.pogoRate   = 0.0f;
                 t.pogoHeld   = false;
                 t.fallOwned  = false;
+                t.ground     = {};
+                t.ground.rising = t.mode == Mode::Airborne;
                 if (LogBudget())
                     LOG_INFO("ground states: resync to vanilla state {} ({} -> {}{})", cur, Name(before), Name(t.mode), t.init ? "" : ", first step");
                 t.init = true;
@@ -800,22 +846,22 @@ namespace CB::feature {
                 if (want == ::HK_CHARACTER_IN_AIR) {
                     EnterAirborne(c, t, AirEntry::Launched, fv, vz);
                     grounded = false;
+                } else if (!DecideGround(c, t, fv, vz, dt).grounded) {
+                    EnterAirborne(c, t, AirEntry::WalkedOff, fv, vz);
+                    grounded = false;
                 } else if (fv.ground != ch::Ground::Airborne) {
                     /// @note Any ground under the feet keeps the character Grounded; how much it holds them up is the
                     ///       verdict's support, which the slide and the uphill clip read.
                     t.riding = false;
-                } else if (RiseOffGround(t.lastGround, c.m_outVelocity(0), c.m_outVelocity(1), vz) <= kStickMaxRise && fv.stickable) {
-                    /// @note G4/M8: walked off support while not launching, ground within the probe: stick to it. Under the
-                    ///       pogo the spring rides the feet down to it instead of a snap.
+                } else {
+                    /// @note G4/M8: walked off support, ground within the probe: stick to it, however the solver pushes
+                    ///       the hull up off it. Under the pogo the spring rides the feet down to it instead of a snap.
                     if ((!pogo || !t.riding) && LogBudget())
                         LOG_INFO("ground states: {} {:.3f} down in {} (vz {:.2f}, {:.2f} off the slope)", pogo ? "ride" : "stick", fv.stickDz,
                                  Name(t.mode), vz, RiseOffGround(t.lastGround, c.m_outVelocity(0), c.m_outVelocity(1), vz));
                     if (!pogo) Stick(c, fv.stickDz);
                     t.riding = pogo;
                     t.mode   = Mode::Grounded;
-                } else {
-                    EnterAirborne(c, t, AirEntry::WalkedOff, fv, vz);
-                    grounded = false;
                 }
 
                 if (grounded) {
@@ -840,9 +886,12 @@ namespace CB::feature {
                 }
             } else {
                 const bool coyote = t.entry == AirEntry::WalkedOff && t.airTime <= kCoyoteTime && !(c.m_flags & ch::kJumping);
-                if (fv.ground == ch::Ground::Grounded && RiseOffGround(fv, c.m_outVelocity(0), c.m_outVelocity(1), vz) <= kStickMaxRise) {
-                    /// @note G3: lands on any ground it is not rising off (kStickMaxRise); steep ground lands too, and slides.
-                    EnterGrounded(c, t, Mode::Grounded, "landed", fv, vz);
+                const hky::locomotion::GroundDecision land = DecideGround(c, t, fv, vz, dt);
+                if (land.grounded) {
+                    /// @note G3: lands with the floor within the foot tolerance unless a launch still rises off it, or held
+                    ///       up within the step height (a hull caught on an edge); steep ground lands too, and slides.
+                    if (fv.supportHits == 0 && !pogo) Stick(c, fv.stickDz);
+                    EnterGrounded(c, t, Mode::Grounded, hky::locomotion::Name(land.change), fv, vz);
                     if (ch::Supported(fv)) SetSupportFrom(c, fv);
                     GroundStep(c, t, fv, dt);
                 } else if (want == ::HK_CHARACTER_ON_GROUND && (fv.supportHits > 0 || fv.stickable)) {
