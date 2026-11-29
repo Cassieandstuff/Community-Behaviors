@@ -58,7 +58,7 @@ if(CB_STANDALONE)
 endif()
 FetchContent_Declare(HKY-SDK
     GIT_REPOSITORY https://github.com/Cassieandstuff/HKY-SDK.git
-    GIT_TAG        aff179a64eea62176bbffd2eb7cd122545aea30d)
+    GIT_TAG        72cf8bff6c97d8f2b63a3e125645110e2d320fe5)
 FetchContent_MakeAvailable(HKY-SDK)
 get_property(HKY_SCHEMA_DIR GLOBAL PROPERTY HKY_SCHEMA_SOURCE_DIR)
 
@@ -113,7 +113,7 @@ FetchContent_MakeAvailable(BUILDER)
 # so it is made available after it.
 FetchContent_Declare(MASHER
     GIT_REPOSITORY https://github.com/Cassieandstuff/libs-MASHER.git
-    GIT_TAG        62509a4fe64c3dae3eef8e89f6ac2ece28294a83)
+    GIT_TAG        936c414e5c91f8010c33f3c50a186f6cf8ab4111)
 FetchContent_MakeAvailable(MASHER)
 
 # common/: what features build against — the feature SDK and the config scanner. Top-level only.
