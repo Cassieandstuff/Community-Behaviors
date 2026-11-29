@@ -113,7 +113,7 @@ FetchContent_MakeAvailable(BUILDER)
 # so it is made available after it.
 FetchContent_Declare(MASHER
     GIT_REPOSITORY https://github.com/Cassieandstuff/libs-MASHER.git
-    GIT_TAG        f98171370eea6a29a3245b91b9a9e2330f3f41c7)
+    GIT_TAG        62509a4fe64c3dae3eef8e89f6ac2ece28294a83)
 FetchContent_MakeAvailable(MASHER)
 
 # common/: what features build against — the feature SDK and the config scanner. Top-level only.
