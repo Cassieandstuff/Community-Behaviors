@@ -21,5 +21,4 @@ features/**/*.hkx filter=lfs diff=lfs merge=lfs -text
 features/**/*.hky filter=lfs diff=lfs merge=lfs -text
 
 
-tools/hky/** -text
 tools/cbdiff/** -text
