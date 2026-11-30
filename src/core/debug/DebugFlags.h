@@ -268,17 +268,24 @@ namespace CB::core::debug {
           "Motion matching (prototype)",
           "Needs the Motion Matching add-on (Motion Matching.hky, the clips, and Motion Matching Wiring.hky, which switches "
           "locomotion to them) and bPredictorObserve. For the player, CB searches the "
-          "add-on's clips every 0.1 s for the frame whose next second best matches the predicted trajectory and the "
+          "add-on's clips every update for the frame whose next second best matches the predicted trajectory and the "
           "current pose, and plays it through the add-on's graph; NPCs keep vanilla locomotion. Only the databases the "
           "add-on's chooser picks are searched: each frame CB computes Unreal's Game Animation Sample inputs (movement "
           "mode, rotation mode, movement state, gait, stance, starting, pivoting, landing, turn in place, spin; "
           "iMMDatabaseLOD, default 0, as the LOD) and writes them as MM_* graph variables. Costs carry each database's "
-          "additive biases (base, looping, and continuing for the playing frame); a switch happens when a candidate's "
-          "biased cost is below the playing frame's, and a change of those inputs that drops the playing database "
-          "switches at once. Each clip switch is dead-blended: fMMBlendTime seconds of cross-fade (default 0.2, 0 = "
-          "hard cuts) from the old pose coasting at its velocity, slowing with an fMMBlendDecay halflife (default "
-          "0.1 s). A pick's stretch of motion stays banned for fMMReselectTime seconds (default 1.0); a sharp change of "
-          "the request searches at once. Without the add-on it does nothing. Prototype." },
+          "additive biases (base, looping, and continuing for the playing frame), weighed by each database's profile. "
+          "The search rules are the add-on's graph variables, which settings.ini [GraphVariables] sets by name "
+          "(Name = value): it searches every MM_SearchInterval (default 0.1 s); a pick plays at least MM_MinDwell "
+          "(0.3 s, MM_ForcedDwell 0.1 after a jump in the request), switches are MM_SwitchFloor (0.1 s) apart, and a "
+          "candidate must beat the playing frame by MM_SwitchMargin (0.12 of its cost); MM_IgnoreSurrounding (10) "
+          "frames either side of the playing one are no candidate. GASP's rules are all of those at 0, which our dead "
+          "blend shows as skating feet. A change of those inputs that drops the playing database switches at once. Each "
+          "switch is dead-blended over the switches still blending (up to 4 at once): the old clip's pose coasts at its "
+          "velocity, slowing with an MM_BlendDecay halflife (default 0.1 s), while the new one blends in over "
+          "MM_BlendTimeGround seconds (default 0.2), MM_BlendTimeLand just landed (0.2), MM_BlendTimeJump rising in the "
+          "air (0.15) or MM_BlendTimeAir (0.2); 0 = hard cuts. The root takes the new pose at once, the legs and feet in "
+          "0.3 of the time. A pick's stretch of motion stays banned for MM_ReselectTime seconds (default 0.3). Without "
+          "the add-on it does nothing. Prototype." },
         { "foot_ik", FlagKind::IniBool, "FootIk", "bEnable", false, false,
           "FABRIK foot IK",
           "CB's foot IK: every character with foot IK data (creatures and people) runs CB's driver. Vanilla still finds "
