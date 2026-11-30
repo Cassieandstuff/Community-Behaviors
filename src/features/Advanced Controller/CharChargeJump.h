@@ -37,6 +37,8 @@ namespace CB::feature::controller::charge {
 
     /// @brief The highest word the charge reaches: 0 = no charge (fewer than two of Whirlwind Sprint's words unlocked),
     ///        1 = Nah, 2 = Kest. Any thread; the main thread refreshes it.
+    /// @note  With the thu'um pool on (ThuumPool.h) each word reached spends a slot, Wuld included, so the charge also
+    ///        stops one word short of the full slots it started with.
     int WordMax();
 
     /// @brief fJumpChargeScale as the graph last held it, 1 when the graph does not declare it. Any thread.

@@ -4,11 +4,13 @@
 
 #include <core/debug/Settings.h>
 #include <core/ui/UiInput.h>
+#include <features/Shouts/ThuumPool.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <format>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -41,8 +43,14 @@ namespace CB::feature::controller::charge {
             return end != v.c_str() && std::isfinite(f) ? f : def;
         }
 
+        namespace pool = CB::feature::shouts::pool;
+
         std::atomic<int>   g_wordMax{ 0 };
         std::atomic<float> g_scale{ 1.0f };
+        /// @brief Main thread, with the thu'um pool on: a charge is running, and the full slots it started with. The
+        ///        gate holds to that budget while the charge spends it, so the physics step's WordMax stays put.
+        bool g_charging = false;
+        int  g_budget   = 0;
 
         struct Values {
             float meter  = 0.0f;
@@ -96,17 +104,6 @@ namespace CB::feature::controller::charge {
             auto* player = RE::PlayerCharacter::GetSingleton();
             if (!player || !player->Is3DLoaded()) return;
 
-            const int words = UnlockedWords();
-            const int max   = words >= 3 ? 2 : words == 2 ? 1 : 0;
-            if (const int was = g_wordMax.exchange(max, std::memory_order_relaxed); was != max)
-                LOG_INFO("charge jump: {} of Whirlwind Sprint's words unlocked - {}", words,
-                         max == 0 ? "no charge" : max == 1 ? "charges to Nah (half launch)" : "charges to Kest (full launch)");
-
-            static const RE::BSFixedString scaleName("fJumpChargeScale");
-            float scale = 1.0f;
-            if (!player->GetGraphVariableFloat(scaleName, scale) || !std::isfinite(scale) || scale < 0.0f) scale = 1.0f;
-            g_scale.store(scale, std::memory_order_relaxed);
-
             std::vector<std::pair<Signal, int>> signals;
             Values                              v;
             {
@@ -114,6 +111,32 @@ namespace CB::feature::controller::charge {
                 signals.swap(g_queue);
                 v = g_values;
             }
+
+            const bool pooled = pool::On();
+            if (pooled) {
+                for (const auto& [s, word] : signals) {
+                    if (s == Signal::Start) {
+                        g_charging = true;
+                        g_budget   = pool::Full();
+                    }
+                    if (s == Signal::Start || s == Signal::Lock) pool::Spend(1);
+                    if (s == Signal::Launch || s == Signal::Cancel) g_charging = false;
+                }
+            }
+
+            const int words  = UnlockedWords();
+            const int gate   = words >= 3 ? 2 : words == 2 ? 1 : 0;
+            const int budget = pooled ? (g_charging ? g_budget : pool::Full()) - 1 : 2;
+            const int max    = std::clamp((std::min)(gate, budget), 0, 2);
+            if (const int was = g_wordMax.exchange(max, std::memory_order_relaxed); was != max)
+                LOG_INFO("charge jump: {} of Whirlwind Sprint's words unlocked{} - {}", words,
+                         pooled ? std::format(", {} thu'um slots to spend", budget + 1) : std::string(),
+                         max == 0 ? "no charge" : max == 1 ? "charges to Nah (half launch)" : "charges to Kest (full launch)");
+
+            static const RE::BSFixedString scaleName("fJumpChargeScale");
+            float scale = 1.0f;
+            if (!player->GetGraphVariableFloat(scaleName, scale) || !std::isfinite(scale) || scale < 0.0f) scale = 1.0f;
+            g_scale.store(scale, std::memory_order_relaxed);
 
             static const RE::BSFixedString meterName("fJumpChargeMeter");
             static const RE::BSFixedString wordName("iJumpChargeWord");

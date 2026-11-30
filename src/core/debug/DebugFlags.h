@@ -179,6 +179,15 @@ namespace CB::core::debug {
           "damage. The graph sees fJumpChargeMeter, iJumpChargeWord, iJumpChargeWordMax, bJumpChargeApex, "
           "fJumpTimeToApex, fJumpVelocityZ and the events JumpChargeStart / Lock / Launch / Cancel / Apex. "
           "Unproven in game." },
+        { "thuum_pool", FlagKind::IniBool, "Shouts", "bThuumPool", false, false,
+          "Thu'um slots",
+          "Under bShoutMovement: one pool of thu'um slots replaces vanilla's shout cooldown. You get iThuumSlotsBase "
+          "slots plus one for every iThuumSoulsPerSlot dragon souls collected (the misc stat, so spending souls on "
+          "words loses nothing), up to iThuumSlotsMax. Each word of a shout spends a slot, and the charge jump spends "
+          "one per word it reaches. Empty slots refill one after another, fThuumSlotTime seconds each, times "
+          "ShoutRecoveryMult. Vanilla's shout timer runs only while every slot is empty. The compass's shout meter "
+          "shows the slot refilling, and diamonds under the compass show the full slots. Slots are full after a load. "
+          "Unproven in game." },
         { "camera_rules", FlagKind::IniBool, "Camera", "bCameraRules", true, true,
           "Camera rules",
           "The rule files in SKSE/Plugins/Community Behaviors/Camera/*.json reshape CB's camera while their Animation Relay "
