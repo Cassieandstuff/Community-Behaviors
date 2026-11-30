@@ -23,6 +23,7 @@
 #include <platform/game/Character.h>
 #include <platform/game/Movement.h>
 #include <platform/hooks/Override.h>
+#include <platform/physics/GameGraph.h>
 #include <platform/profile/Profile.h>
 
 #include <Common/Base/hkBase.h>
@@ -31,6 +32,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -51,6 +53,7 @@
 #include <thread>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 /// @file
@@ -64,10 +67,10 @@
 /// @note  THE ADD-ON CONTRACT (Motion Matching.hky, shipped apart from CB): any behavior a mod adds whose root is a
 ///        CBPoseSearchGenerator over clip generators (MM_Clip = the child index; a clip listed in several databases is
 ///        one child per database), each child a row naming its database and carrying its flags and searched range,
-///        `databases` with Unreal's cost biases (condition expressions), and `chooser` rows each holding a `when`
-///        condition expression; the selected child bound to `kClipVar` and every child's user-controlled time to
-///        `kTimeVar`; `kEnableVar`, declared in 0_master and mt_behavior, switches mt_behavior's LocomotionDefault to that
-///        graph; and the inputs declared on it (compile/MotionMatchingBundle.h). Its database is built in the startup
+///        `channels` and `profiles` (the search space and its weights), `databases` with Unreal's cost biases (condition
+///        expressions), and a `chooser` whose rows each hold a condition; the search rules bound to MM_* variables and
+///        the pick output-bound to MM_Clip / MM_Time; `kEnableVar`, declared in 0_master and mt_behavior, switches
+///        mt_behavior's LocomotionDefault to that graph; and the inputs declared on it (compile/MotionMatchingBundle.h). Its database is built in the startup
 ///        warm-up (BuildAll), so the game never runs the node before it exists. Without one, nothing is
 ///        served, nothing is built, and the controller runs exactly as before.
 
@@ -94,16 +97,91 @@ namespace CB::feature {
 
         constexpr std::string_view kProjectDir = "meshes/actors/character/";   ///< a clip's animationName is below this
         constexpr const char*      kEnableVar  = "MM_Enable";
-        constexpr const char*      kClipVar    = "MM_Clip";
-        constexpr const char*      kTimeVar    = "MM_Time";
 
-        /// @brief fMMReselectTime (settings.ini [Character], read once): seconds a pick's neighbourhood stays banned.
-        /// @note  Why: 12% of switches once went A -> B -> A within a second. A forced search keeps the ban, so input
-        ///        noise cannot flip.
-        float ReselectTime()
+        /// @brief When `node`'s playing pick may be replaced: its rule fields (bound to MM_SearchInterval, MM_MinDwell,
+        ///        MM_ForcedDwell, MM_SwitchFloor, MM_SwitchMargin and MM_IgnoreSurrounding), each clamped.
+        /// @note  GASP's rules (search every update, any gain switches, no dwell) are these all 0: our dead blend coasts the
+        ///        clip it leaves to a stop, and under them the feet skated (in game, 2026-11-16).
+        ps::SwitchRules RulesOf(const ch::motion::PoseSearchGenerator& node)
         {
-            static const float t = std::clamp(ch::SettingFloat("fMMReselectTime", 1.0f), 0.0f, 5.0f);
-            return t;
+            const auto clamp = [](float v, float lo, float hi, float def) { return std::isfinite(v) ? std::clamp(v, lo, hi) : def; };
+            const ps::SwitchRules d;
+            ps::SwitchRules       out;
+            out.searchInterval    = clamp(node.m_searchInterval, 0.0f, 1.0f, static_cast<float>(d.searchInterval));
+            out.minDwell          = clamp(node.m_minDwell, 0.0f, 2.0f, static_cast<float>(d.minDwell));
+            out.forcedDwell       = clamp(node.m_forcedDwell, 0.0f, 2.0f, static_cast<float>(d.forcedDwell));
+            out.switchFloor       = clamp(node.m_switchFloor, 0.0f, 1.0f, static_cast<float>(d.switchFloor));
+            out.margin            = clamp(node.m_switchMargin, 0.0f, 1.0f, d.margin);
+            out.ignoreSurrounding = std::clamp(node.m_ignoreSurrounding, 0, 60);
+            return out;
+        }
+        /// @brief `node`'s reselect time (bound to MM_ReselectTime): seconds a pick's neighbourhood stays banned.
+        float ReselectTimeOf(const ch::motion::PoseSearchGenerator& node)
+        {
+            return std::isfinite(node.m_reselectTime) ? std::clamp(node.m_reselectTime, 0.0f, 5.0f) : ps::kReselectTime;
+        }
+
+        /// @brief The retired [Character] keys and what replaced them: logged once when settings.ini still sets one.
+        void WarnRetiredKeys()
+        {
+            static std::once_flag once;
+            std::call_once(once, [] {
+                constexpr std::pair<const char*, const char*> kRetired[] = {
+                    { "fMMSearchInterval", "MM_SearchInterval" }, { "fMMMinDwell", "MM_MinDwell" },       { "fMMForcedDwell", "MM_ForcedDwell" },
+                    { "fMMSwitchFloor", "MM_SwitchFloor" },       { "fMMSwitchMargin", "MM_SwitchMargin" }, { "iMMIgnoreSurrounding", "MM_IgnoreSurrounding" },
+                    { "fMMReselectTime", "MM_ReselectTime" },     { "fMMBlendTimeGround", "MM_BlendTimeGround" }, { "fMMBlendTimeLand", "MM_BlendTimeLand" },
+                    { "fMMBlendTimeJump", "MM_BlendTimeJump" },   { "fMMBlendTimeAir", "MM_BlendTimeAir" },  { "fMMBlendDecay", "MM_BlendDecay" },
+                    { "bMMGaspSwitching", "MM_SearchInterval, MM_MinDwell, MM_ForcedDwell, MM_SwitchFloor, MM_SwitchMargin and MM_IgnoreSurrounding at 0" },
+                };
+                for (const auto& [key, now] : kRetired)
+                    if (!core::debug::Value("Character", key).empty())
+                        LOG_WARN("motion matching: settings.ini [Character] {} is retired and ignored - set {} under [GraphVariables]", key, now);
+            });
+        }
+
+        /// @brief settings.ini [GraphVariables] (`Name = value`, read again whenever the settings change) written to
+        ///        `actor`'s graph through the game's variable interface: only a variable the graph declares takes a value.
+        /// @note  The type is the graph's: a bool reads true / false / 1 / 0, an int or a real a number, a vector "x, y, z".
+        void ApplyGraphVariables(RE::Actor* actor)
+        {
+            static std::mutex                                       lock;
+            static std::uint32_t                                    generation = ~0u;
+            static std::vector<std::pair<std::string, std::string>> values;
+            std::vector<std::pair<std::string, std::string>>        now;
+            {
+                std::scoped_lock held(lock);
+                if (generation != core::debug::Generation()) {
+                    generation = core::debug::Generation();
+                    values     = core::debug::Values("GraphVariables");
+                }
+                now = values;
+            }
+            for (const auto& [name, text] : now) {
+                const char* const   begin = text.data();
+                const char* const   end   = begin + text.size();
+                float               f     = 0.0f;
+                const auto          number = std::from_chars(begin, end, f);
+                const bool          isNumber = number.ec == std::errc{};
+                hky::runtime::Variable current = false;
+                if (!platform::physics::GameGraph(actor).GetVariable(name, current)) continue;
+                if (std::holds_alternative<bool>(current)) {
+                    const bool b = text == "true" || text == "True" || text == "TRUE" || (isNumber && f != 0.0f);
+                    ch::SetGraphBool(actor, name, b);
+                } else if (std::holds_alternative<std::int32_t>(current)) {
+                    if (isNumber) ch::SetGraphInt(actor, name, static_cast<std::int32_t>(std::lround(f)));
+                } else if (std::holds_alternative<float>(current)) {
+                    if (isNumber) ch::SetGraphFloat(actor, name, f);
+                } else {
+                    RE::NiPoint3 v;
+                    float*       parts[3] = { &v.x, &v.y, &v.z };
+                    const char*  at       = begin;
+                    for (int k = 0; k < 3 && at < end; ++k) {
+                        while (at < end && (*at == ' ' || *at == ',')) ++at;
+                        at = std::from_chars(at, end, *parts[k]).ptr;
+                    }
+                    ch::SetGraphPoint(actor, name, v);
+                }
+            }
         }
         /// @brief iMMDatabaseLOD (settings.ini [Character], read once): the MM_DatabaseLOD the chooser sees.
         int DatabaseLod()
@@ -132,6 +210,19 @@ namespace CB::feature {
 
         /// @brief GASP's thresholds (its AnimBP's), centimetres at 0.7 game units each.
         constexpr float kLandHold        = 0.2f;          ///< seconds JustLanded* stays true after touching down
+        /// @brief JustLanded* follows only a real fall: airborne this long, or touching down at kFallingSpeed or faster.
+        /// @note  Why: air mode says air after kAirDebounce (or a jump, or kFallingSpeed), so a stair or a kerb dropped
+        ///        off opened a JustLanded window where only Idle_Lands was searchable, and a stop played a land. GASP
+        ///        sets it only from the CMC's Landed event after Falling. The air mode itself is unchanged.
+        constexpr float kLandMinAir      = 0.3f;
+        /// @brief JustTraversed: seconds it holds once the traversal montage blends out (TR_End's 0.3 s transition;
+        ///        GASP's montage blend-out, while its MovingTraversal curve is still above 0).
+        constexpr float kTraversedHold   = 0.3f;
+        /// @brief JustTraversed only while the request is at most this far off the velocity (GASP's
+        ///        |Get_TrajectoryTurnAngle| <= 50 deg).
+        constexpr float kTraversedTurn   = 0.87266463f;
+        /// @brief A node that ran within this has run "lately" for JustTraversed (a frame or a hitch).
+        constexpr auto  kNodeRecent      = std::chrono::milliseconds(100);
         /// @brief JustLandedHeavy's vertical speed (700 cm/s). @warning Assumed: GASP's HeavyLandSpeedThreshold was not
         ///        exported with the sample's assets.
         constexpr float kHeavyLandSpeed  = 490.0f;
@@ -149,6 +240,9 @@ namespace CB::feature {
         constexpr double kRootTurnStale = 0.25;   ///< seconds since the node last published its clip before RootTurn holds none
         /// @brief The longest step in a clip's time RootTurn turns through; a longer one is the matcher jumping within the clip.
         constexpr double kRootTurnStep = 0.2;
+        /// @brief The player's node's search interval (seconds), which ShouldTurnInPlace holds its verdict for: the frame hook
+        ///        has no node to read it from.
+        std::atomic<float> g_searchInterval{ static_cast<float>(ps::kSearchInterval) };
         /// @brief When the last switch was chosen (steady_clock ticks; 0 = none yet), for Describe.
         std::atomic<Clock::rep> g_lastSwitch{ 0 };
         std::atomic<int>   g_logs{ 0 };
@@ -192,7 +286,7 @@ namespace CB::feature {
         /// @warning Throws when it cannot be measured.
         /// @note  The fingerprint folds in `compiler` (the plugin DLL + schema): a rebuild may measure differently, so it
         ///        measures every clip once.
-        /// @note  A cached clip lacking one of `needs`' schemas is measured again, under every one of them.
+        /// @note  A cached clip lacking `needs`' layout is measured again, under it.
         ea::MmCachedClip MeasureOrCached(const core::resolve::LoadOrderReader& reader, const std::string& name, std::string_view compiler,
                                          const std::map<std::string, ea::MmCachedClip>& cache, bool& hit, const ps::ClipNeeds& needs)
         {
@@ -252,8 +346,10 @@ namespace CB::feature {
             if (exec && *exec) {
                 ps::ClipNeeds needs;
                 needs.rig = rig.bones.empty() ? nullptr : &rig;
-                if (needs.rig)
-                    for (const auto& s : spec.schemas) needs.schemas.push_back(s), needs.keys.push_back(ea::SchemaKey(s, rig));
+                if (needs.rig && !spec.channels.empty()) {
+                    needs.schemas.push_back(ps::LayoutOf(spec));
+                    needs.keys.push_back(ea::SchemaKey(needs.schemas.back(), rig));
+                }
                 for (const auto& c : spec.children)
                     if (!c.clip.empty()) early.emplace(c.clip, early.size());
                 earlyClips.resize(early.size());
@@ -321,16 +417,17 @@ namespace CB::feature {
                      "chooser {}; {} frames x {} features; clip speeds walk {:.0f} ({} frames), run {:.0f} ({}), sprint {:.0f} ({}) "
                      "game units/s",
                      secs, db->clips.size(), report.distinctClips, report.measuredClips, db->databases.size(),
-                     db->haveChooser ? std::format("{} row(s), {} fallback", db->chooser.size(), db->fallback.size()) : std::string("none"),
-                     report.frames, hky::anim::features::kDims, db->gaitSpeed[1], report.gaitFrames[1], db->gaitSpeed[2], report.gaitFrames[2],
+                     db->chooser.have ? std::format("{} row(s), {} fallback", db->chooser.rows.size(), db->chooser.fallback.size()) : std::string("none"),
+                     report.frames, db->spaces.size() > 1 ? db->spaces[1].dims : db->spaces[0].dims, db->gaitSpeed[1], report.gaitFrames[1], db->gaitSpeed[2], report.gaitFrames[2],
                      db->gaitSpeed[3], report.gaitFrames[3]);
             const auto text = [](const Expression& e) { return e.text.empty() ? std::string("0") : "`" + e.text + "`"; };
             for (const PoseDatabase& d : db->databases)
-                LOG_INFO("motion matching: database '{}' - bias base {}, continuing {}, looping {}{}", d.name, text(d.base),
-                         text(d.continuing), text(d.looping), d.pivots ? ", Pivots" : "");
-            for (std::size_t r = 0; r < db->chooser.size(); ++r)
-                LOG_INFO("motion matching: chooser row {} - when {} -> {}", r, db->chooser[r].when.text.empty() ? std::string("always") : text(db->chooser[r].when),
-                         db->chooser[r].databases.size());
+                LOG_INFO("motion matching: database '{}' - profile {}{}, bias base {}, continuing {}, looping {}{}", d.name,
+                         d.profile >= 0 ? "'" + db->profiles[d.profile].name + "'" : std::string("none"),
+                         d.blendProfile >= 0 ? std::format(" blending toward '{}' by {:.2f}", db->profiles[d.blendProfile].name, d.blend) : std::string(),
+                         text(d.base), text(d.continuing), text(d.looping), d.pivots ? ", Pivots" : "");
+            for (const ps::ChannelSpan& c : db->channels)
+                LOG_INFO("motion matching: channel '{}' - dims {}..{} ({} x {})", c.name, c.first, c.first + c.elements * c.width - 1, c.elements, c.width);
             std::scoped_lock lock(g_store.lock);
             const Database* built = db.get();
             g_store.entries[key]  = std::move(db);
@@ -359,8 +456,13 @@ namespace CB::feature {
         }
 
         /// @brief The store's key: the selector, and the rig it is measured through.
-        std::string StoreKey(const ps::DatabaseSpec& spec, const ea::Rig& rig)
+        /// @note  Without its chooser: a node compiles its character's chooser against the database itself, so the warm-up
+        ///        (which reads the chooser's text) and the node (which asks its conditions) find the same database.
+        std::string StoreKey(ps::DatabaseSpec spec, const ea::Rig& rig)
         {
+            spec.haveChooser = false;
+            spec.rows.clear();
+            spec.fallback.clear();
             return spec.Key() + std::format("\x1c{:016x}", rig.bones.empty() ? 0ull : ea::SchemaKey({}, rig));
         }
 
@@ -375,25 +477,31 @@ namespace CB::feature {
             for (const std::string& key : reader.addedBehaviors()) {
                 hky::decompile::ParsedHky graph;
                 if (!reader.mergedGraph(key, graph)) continue;
+                /// @note Each character running the graph, with its rig: its properties name the bone sets. Without the
+                ///       reader's characters (an older host), each rig with the sets read inline.
+                std::vector<std::pair<std::string, std::string>> characters = reader.charactersOf ? reader.charactersOf(key)
+                                                                                                  : std::vector<std::pair<std::string, std::string>>{};
+                if (characters.empty())
+                    for (const std::string& rigKey : reader.rigUnitsOf ? reader.rigUnitsOf(key) : std::vector<std::string>{}) characters.emplace_back("", rigKey);
+                if (characters.empty()) characters.emplace_back();
                 for (const auto* selector : ps::Selectors(graph)) {
-                    const ps::DatabaseSpec   spec    = ps::SpecOf(*selector);
-                    std::vector<std::string> rigKeys = reader.rigUnitsOf ? reader.rigUnitsOf(key) : std::vector<std::string>{};
-                    if (rigKeys.empty()) rigKeys.emplace_back();
-                    for (const std::string& rigKey : rigKeys) {
-                        ea::Rig                          rig;
-                        hky::decompile::ParsedHky skeleton;
+                    for (const auto& [characterKey, rigKey] : characters) {
+                        ea::Rig                   rig;
+                        hky::decompile::ParsedHky skeleton, character;
                         if (!rigKey.empty() && reader.mergedGraph(rigKey, skeleton))
                             if (auto r = ps::RigFromSkeleton(skeleton)) rig = std::move(*r);
-                        if (rig.bones.empty() && !spec.schemas.empty())
-                            LOG_WARN("motion matching: no rig found for '{}' ('{}') - its typed schemas weigh the classic layout", key, rigKey);
+                        const bool haveCharacter = !characterKey.empty() && reader.mergedGraph(characterKey, character);
+                        const ps::DatabaseSpec spec = ps::SpecOf(*selector, ps::CharacterBoneNames(graph, haveCharacter ? &character : nullptr, rig));
+                        if (rig.bones.empty() && !spec.channels.empty())
+                            LOG_WARN("motion matching: no rig found for '{}' ('{}') - its channels weigh the classic layout", key, rigKey);
                         const std::string storeKey = StoreKey(spec, rig);
                         {
                             std::scoped_lock lock(g_store.lock);
                             if (g_store.entries.contains(storeKey)) continue;
                             g_store.entries.emplace(storeKey, nullptr);
                         }
-                        LOG_INFO("motion matching: building '{}' in the warm-up ({} child(ren), rig '{}', {} bone(s))", key, spec.children.size(), rigKey,
-                                 rig.bones.size());
+                        LOG_INFO("motion matching: building '{}' in the warm-up ({} child(ren), character '{}', rig '{}', {} bone(s))", key,
+                                 spec.children.size(), characterKey, rigKey, rig.bones.size());
                         Build(reader, storeKey, spec, rig, exec);
                         ++built;
                     }
@@ -425,10 +533,19 @@ namespace CB::feature {
             relay::EvalContext ctx;
             std::vector<char>  lastActive;
             Clock::time_point  used{};
-            std::vector<std::vector<ch::motion::BoundInput>> bound;   ///< per schema of the node: the query values its features bind
+            ch::motion::NodeBinds binds;                         ///< what the node's channels, profiles and databases bind, by name
             bool               speedBound = false;
-            std::string        clipVariable, timeVariable;   ///< what the node's selection and its children's time are bound to
             bool               traversal = false;            ///< a database is tagged "Traversal": the search reads the ledge distance
+            /// @brief The character's chooser (its property's, else the node's own) and the chooser rows' databases, compiled
+            ///        against `db`; its rows' conditions are asked each update.
+            const ch::motion::PoseSearchChooser* chooser = nullptr;
+            ps::Chooser        compiled;
+            std::vector<char>  holds;
+            /// @brief Runtime weights: per profile per weight, and per database the blend; NaN = the authored value.
+            std::vector<std::vector<float>> weightValues;
+            std::vector<float>              blends;
+            bool               anyWeightBound = false;
+            std::uint32_t      graphVariables = ~0u;   ///< the settings generation [GraphVariables] was last written at
             float              rate = 1.0f, rateVelocity = 0.0f;   ///< the node's own playback rate, while its speed is bound
             int                playingClip = -1;
             double             playingTime = 0;
@@ -474,12 +591,15 @@ namespace CB::feature {
             bool  haveZ = false;
             float lastZ = 0;
             float airVz = 0;          ///< the vertical speed on the latest airborne frame, game units/s
+            float airSpan = 0;        ///< seconds the movement mode has said air without a break (the latest air time)
             bool  wasAirborne = false;
             float airFor = 0;         ///< seconds the controller has been airborne without a break
             float landedFor = -1;     ///< seconds since touching down, -1 = not landed since the last air time
             bool  heavy = false;
             float turnHold = 0;       ///< seconds ShouldTurnInPlace stays raised
             float slideExitHold = 0;  ///< seconds MM_SlidePhase still reads Exiting
+            bool  traversing = false;     ///< the traversal node ran without the motion matching node, until either changes
+            float traversedHold = 0;      ///< seconds MM_JustTraversed may still read true
         };
 
         /// @brief One character's side of the matching, by FormID: what the predictor, the frame hook and the node hand each other.
@@ -509,6 +629,10 @@ namespace CB::feature {
             std::mutex        distancesLock;
             ch::motion::Distances distances;
             bool              haveDistances = false;
+            /// @brief When a node searching a Traversal-tagged database (the traversal montage) and one searching none (motion
+            ///        matching) last ran for this character, steady_clock ticks (0 = never): RunMatcher writes them, the
+            ///        frame hook's JustTraversed reads them.
+            std::atomic<Clock::rep> traversalAt{ 0 }, matchingAt{ 0 };
             /// @brief The frame hook's alone: the inputs as of the previous frame, what they remember, and whether it switched the graph on.
             Inputs            inputs = InitialInputs();
             InputMemory       memory;
@@ -527,6 +651,16 @@ namespace CB::feature {
             std::unique_ptr<CharacterMatch>& match = t.byActor[actor];
             if (!match) match = std::make_unique<CharacterMatch>();
             return *match;
+        }
+
+        /// @brief `actor`'s character controller's vertical speed, game units/s (0 without one).
+        float VerticalSpeed(RE::Actor* actor)
+        {
+            const auto* cc = actor ? actor->GetCharController() : nullptr;
+            if (!cc) return 0.0f;
+            ::hkVector4 v;
+            const_cast<::bhkCharacterController*>(reinterpret_cast<const ::bhkCharacterController*>(cc))->GetLinearVelocityImpl(v);
+            return v(2) * kGameUnitsPerHavok;
         }
 
         /// @brief GASP's chooser inputs for this frame into `io` (its previous values on entry).
@@ -576,18 +710,42 @@ namespace CB::feature {
 
             /// @note The landing's vertical speed is the player's height change over the last airborne frame (the
             ///       touch-down frame's own is already cut short by the floor).
-            if (air) m.airVz = vz, m.landedFor = -1.0f;
-            else if (m.wasAirborne) m.landedFor = 0.0f, m.heavy = std::fabs(m.airVz) >= kHeavyLandSpeed;
-            else if (m.landedFor >= 0.0f) m.landedFor += dt;
+            /// @note Only a real fall lands (kLandMinAir): a short drop touches down with no landing window.
+            if (air) {
+                m.airSpan   = m.wasAirborne ? m.airSpan + dt : dt;
+                m.airVz     = vz;
+                m.landedFor = -1.0f;
+            } else if (m.wasAirborne) {
+                const bool fell = m.airSpan >= kLandMinAir || std::fabs(m.airVz) >= kFallingSpeed;
+                m.landedFor     = fell ? 0.0f : -1.0f;
+                m.heavy         = std::fabs(m.airVz) >= kHeavyLandSpeed;
+            } else if (m.landedFor >= 0.0f) {
+                m.landedFor += dt;
+            }
             m.wasAirborne     = air;
             const bool landed = m.landedFor >= 0.0f && m.landedFor < kLandHold;
             io[kJustLandedLight] = landed && !m.heavy;
             io[kJustLandedHeavy] = landed && m.heavy;
 
-            io[kShouldTurnInPlace] = ps::ShouldTurnInPlace(m.turnHold, moving, ps::TurnIntent(s), s.yaw, static_cast<float>(ps::kSearchInterval), dt);
+            io[kShouldTurnInPlace] = ps::ShouldTurnInPlace(m.turnHold, moving, ps::TurnIntent(s), s.yaw, g_searchInterval.load(std::memory_order_relaxed), dt);
 
             io[kSlidePhase]           = ps::SlidePhase(m.slideExitHold, s, dt);
-            io[kJustTraversed]        = 0;
+            /// @note GASP's JustTraversed: true while the traversal montage blends out and the request is within
+            ///       kTraversedTurn of the velocity, which adds the *_FromTraversal databases. CB's montage is the traversal
+            ///       state's node: once it has run alone, the window opens when the motion matching node runs again (TR_End's
+            ///       blend) or the traversal node stops, and holds kTraversedHold.
+            {
+                const Clock::time_point now       = Clock::now();
+                const auto              ranLately = [&](const std::atomic<Clock::rep>& at) {
+                    const Clock::rep t = at.load(std::memory_order_relaxed);
+                    return t != 0 && now - Clock::time_point(Clock::duration(t)) < kNodeRecent;
+                };
+                const bool traversal = ranLately(match.traversalAt), matching = ranLately(match.matchingAt);
+                if (traversal && !matching) m.traversing = true;
+                else if (m.traversing) m.traversing = false, m.traversedHold = kTraversedHold;
+                else m.traversedHold = (std::max)(0.0f, m.traversedHold - dt);
+                io[kJustTraversed] = m.traversedHold > 0.0f && ps::RequestTurnAngle(s, in) <= kTraversedTurn ? 1 : 0;
+            }
             io[kDatabaseLOD]          = DatabaseLod();
             io.real[kTimeToLand]      = air ? match.timeToLand.load(std::memory_order_relaxed) : 0.0f;
             return true;
@@ -642,10 +800,11 @@ namespace CB::feature {
 
         /// @brief The query's graph variables.
         /// @note Each sample is two VECTOR3 variables: where (x, y, facing in radians) and how (vx, vy, height). Samples
-        ///       0-4 are MM_Future0-4 and MM_FutureMotion0-4, at kAhead's times; 5-9 MM_Past0-4 and MM_PastMotion0-4.
+        ///       0-4 are MM_Future0-4 and MM_FutureMotion0-4, at kAhead's times; 5-9 MM_Past0-4 and MM_PastMotion0-4;
+        ///       10 (kNow) MM_Now and MM_NowMotion.
         struct QueryNames {
             RE::BSFixedString have{ "MM_HaveQuery" }, rate{ "MM_PlayRate" }, desired{ "MM_Desired" };
-            std::array<RE::BSFixedString, hky::anim::features::kSamples> where, how;
+            std::array<RE::BSFixedString, hky::anim::features::kQuerySamples> where, how;
             QueryNames()
             {
                 constexpr int ahead = static_cast<int>(hky::anim::features::kAhead.size());
@@ -655,6 +814,8 @@ namespace CB::feature {
                     where[s] = RE::BSFixedString((future ? "MM_Future" : "MM_Past") + k);
                     how[s]   = RE::BSFixedString((future ? "MM_FutureMotion" : "MM_PastMotion") + k);
                 }
+                where[hky::anim::features::kNow] = RE::BSFixedString("MM_Now");
+                how[hky::anim::features::kNow]   = RE::BSFixedString("MM_NowMotion");
             }
         };
         const QueryNames& QueryVariables()
@@ -677,6 +838,7 @@ namespace CB::feature {
             }
             ch::SetGraphBool(player, names.have, have);
             if (!have) return false;
+            /// @note A graph whose bundle predates MM_Now does not declare it: those writes are no-ops.
             RE::NiPoint3 p;
             for (std::size_t s = 0; s < q.samples.size(); ++s) {
                 const auto& t = q.samples[s];
@@ -702,9 +864,20 @@ namespace CB::feature {
             RE::NiPoint3 p;
             for (std::size_t s = 0; s < out.samples.size(); ++s) {
                 auto& t = out.samples[s];
-                if (!ch::GetGraphPoint(actor, names.where[s], p)) return;
+                /// @note Without MM_Now (a bundle built before it), t=0 reads between its neighbours, as it did before.
+                ///       kNow is the last sample, so they are read by then.
+                const bool now = s == static_cast<std::size_t>(hky::anim::features::kNow);
+                if (!ch::GetGraphPoint(actor, names.where[s], p)) {
+                    if (!now) return;
+                    t = ps::NowBetween(out.samples);
+                    continue;
+                }
                 t.x = p.x, t.y = p.y, t.dirX = -std::sin(p.z), t.dirY = std::cos(p.z);
-                if (!ch::GetGraphPoint(actor, names.how[s], p)) return;
+                if (!ch::GetGraphPoint(actor, names.how[s], p)) {
+                    if (!now) return;
+                    t = ps::NowBetween(out.samples);
+                    continue;
+                }
                 t.vx = p.x, t.vy = p.y, t.z = p.z;
             }
             if (!ch::GetGraphPoint(actor, names.desired, p)) return;
@@ -850,9 +1023,8 @@ namespace CB::feature {
             }
             static int reports = 0;
             if (reports == 0)
-                LOG_INFO("motion matching: switching - additive database cost biases, reselect ban {:.2f} s, forced on {:.0f} "
-                         "units/s or 30 deg, database LOD {}",
-                         ReselectTime(), ps::kForceSpeed, DatabaseLod());
+                LOG_INFO("motion matching: switching - additive database cost biases, forced on {:.0f} units/s or 30 deg, database LOD {}",
+                         ps::kForceSpeed, DatabaseLod());
             if (frames > 0 && reports++ < 60)
                 LOG_INFO("motion matching: clip samples per frame (every character) {:.1f} (over {} frames); "
                          "biased cost min / median / max - best candidate {}, playing {}",
@@ -937,37 +1109,47 @@ namespace CB::feature {
 
     namespace {
 
-        /// @brief The query values `bound` reads, from `actor`'s graph variables, into `given` per space of `db`.
-        /// @note  By name, for this character: one feature object serves every clone of the node, so its bindings are never
-        ///        copied into it.
-        void ReadBound(RE::Actor* actor, const Database& db, const std::vector<std::vector<ch::motion::BoundInput>>& bound,
-                       std::vector<std::vector<float>>& given)
+        /// @brief The values `binds` names, from `actor`'s graph variables: each bound trajectory sample's query into
+        ///        `given` (the channels' space), each bound weight and blend into `weightValues` and `blends`.
+        /// @note  By name, for this character: one channel or profile object serves every clone of the node.
+        void ReadBinds(RE::Actor* actor, const Database& db, const ch::motion::NodeBinds& binds, std::vector<std::vector<float>>& given,
+                       std::vector<std::vector<float>>& weightValues, std::vector<float>& blends)
         {
-            using How = ch::motion::BoundInput::How;
-            for (std::size_t k = 0; k < bound.size() && k < db.spaceOfSchema.size(); ++k) {
-                const int space = db.spaceOfSchema[k];
-                if (space <= 0 || bound[k].empty()) continue;
+            namespace F = hky::anim::features;
+            constexpr float kNone = std::numeric_limits<float>::quiet_NaN();
+            if (!binds.samples.empty() && db.spaces.size() > 1) {
                 if (given.size() < db.spaces.size()) given.resize(db.spaces.size());
-                auto& out = given[space];
-                out.assign(static_cast<std::size_t>(db.spaces[space].dims), std::numeric_limits<float>::quiet_NaN());
-                for (const ch::motion::BoundInput& b : bound[k]) {
-                    const RE::BSFixedString name(b.variable.c_str());
-                    if (b.dim < 0 || b.dim + b.width > static_cast<int>(out.size())) continue;
-                    if (b.how == How::Float) {
-                        float v = 0;
-                        if (ch::GetGraphFloat(actor, name, v)) out[b.dim] = v;
-                        continue;
-                    }
+                auto& out = given[1];
+                out.assign(static_cast<std::size_t>(db.spaces[1].dims), kNone);
+                for (const ch::motion::SampleBind& b : binds.samples) {
+                    if (b.channel < 0 || b.channel >= static_cast<int>(db.channels.size())) continue;
+                    const ps::ChannelSpan& span = db.channels[b.channel];
+                    if (!span.trajectory || b.sample >= span.elements) continue;
+                    const int    dim = span.first + b.sample * span.width;
                     RE::NiPoint3 p;
-                    if (!ch::GetGraphPoint(actor, name, p)) continue;
-                    if (b.how == How::PoseXY) {
-                        out[b.dim] = p.x, out[b.dim + 1] = p.y, out[b.dim + 2] = -std::sin(p.z), out[b.dim + 3] = std::cos(p.z);
+                    if (!ch::GetGraphPoint(actor, b.variable, p)) continue;
+                    if (b.pose) {
+                        out[dim + F::kSamplePos] = p.x, out[dim + F::kSamplePos + 1] = p.y;
+                        out[dim + F::kSampleFacing] = -std::sin(p.z), out[dim + F::kSampleFacing + 1] = std::cos(p.z);
                     } else {
-                        const float v[3] = { p.x, p.y, p.z };
-                        for (int j = 0; j < (std::min)(b.width, 3); ++j) out[b.dim + j] = v[j];
+                        /// @note The velocity, the height, then the velocity's direction, normalized as the rows are.
+                        out[dim + F::kSampleVelocity] = p.x, out[dim + F::kSampleVelocity + 1] = p.y, out[dim + F::kSampleHeight] = p.z;
+                        double dx = 0.0, dy = 0.0;
+                        hky::anim::VelocityDirection(p.x, p.y, dx, dy);
+                        out[dim + F::kSampleDirection]     = static_cast<float>(dx);
+                        out[dim + F::kSampleDirection + 1] = static_cast<float>(dy);
                     }
                 }
             }
+            weightValues.resize(binds.weights.size());
+            for (std::size_t p = 0; p < binds.weights.size(); ++p) {
+                weightValues[p].assign(binds.weights[p].size(), kNone);
+                for (std::size_t w = 0; w < binds.weights[p].size(); ++w)
+                    if (float v = 0.0f; !binds.weights[p][w].empty() && ch::GetGraphFloat(actor, binds.weights[p][w], v)) weightValues[p][w] = v;
+            }
+            blends.assign(binds.blends.size(), kNone);
+            for (std::size_t d = 0; d < binds.blends.size(); ++d)
+                if (float v = 0.0f; !binds.blends[d].empty() && ch::GetGraphFloat(actor, binds.blends[d], v)) blends[d] = v;
         }
 
     }  // namespace
@@ -991,11 +1173,19 @@ namespace CB::feature {
             }
             s.db = DatabaseFor(desc->spec, desc->rig);
             if (!s.db) return -1;
-            s.bound      = std::move(desc->bound);
+            s.binds      = std::move(desc->binds);
             s.speedBound = desc->speedBound;
-            s.clipVariable = desc->clipVariable.empty() ? kClipVar : desc->clipVariable;
-            s.timeVariable = desc->timeVariable.empty() ? kTimeVar : desc->timeVariable;
-            s.traversal    = desc->traversal;
+            s.traversal  = desc->traversal;
+            s.chooser    = desc->chooser;
+            s.compiled   = desc->spec.haveChooser ? ps::CompileChooser(*s.db, desc->spec.rows, desc->spec.fallback, [](const std::string& m) {
+                LOG_WARN("motion matching: {}", m);
+            })
+                                                  : ps::Chooser{};
+            s.anyWeightBound = std::any_of(s.binds.blends.begin(), s.binds.blends.end(), [](const std::string& v) { return !v.empty(); }) ||
+                               std::any_of(s.binds.weights.begin(), s.binds.weights.end(), [](const std::vector<std::string>& p) {
+                                   return std::any_of(p.begin(), p.end(), [](const std::string& v) { return !v.empty(); });
+                               });
+            WarnRetiredKeys();
             s.matcher.Restart();
             static std::atomic<int> searchers{ 0 };
             if (searchers.fetch_add(1, std::memory_order_relaxed) < 32)
@@ -1004,8 +1194,17 @@ namespace CB::feature {
         const Database& db       = *s.db;
         const bool      isPlayer = actor == RE::PlayerCharacter::GetSingleton();
         if (isPlayer) g_db.store(&db, std::memory_order_release);
+        /// @note Which of the character's nodes run, for the frame hook's JustTraversed.
+        {
+            CharacterMatch& ran = MatchOf(actor->GetFormID());
+            (s.traversal ? ran.traversalAt : ran.matchingAt).store(Clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+        }
         if (restart) s.matcher.Restart();
         CB_ZONE(zone, "MM node");
+        if (const std::uint32_t generation = core::debug::Generation(); restart || s.graphVariables != generation) {
+            s.graphVariables = generation;
+            ApplyGraphVariables(actor);
+        }
 
         /// @note Everything the node asks of the character arrives as the graph's variables, which whoever drives it set.
         Inputs in = InitialInputs();
@@ -1019,16 +1218,33 @@ namespace CB::feature {
         s.before                       = in;
         ps::MatchRequest request;
         ReadQuery(actor, request);
-        ReadBound(actor, db, s.bound, request.given);
+        if (!node.m_haveQuery) request.haveQuery = false;
+        ReadBinds(actor, db, s.binds, request.given, s.weightValues, s.blends);
+        if (s.anyWeightBound) ps::WeightsFor(db, s.weightValues, s.blends, request.weights);
         /// @note The traversal driver writes the measured ledge distance before it raises the traversal; 0 or less is none.
-        if (float ledge = 0.0f; s.traversal && ch::GetGraphFloat(actor, ps::kLedgeDistanceVariable, ledge) && ledge > 0.0f) request.ledgeDistance = ledge;
+        ///       The node's field when bound, else the variable by name (a graph that binds none).
+        if (node.m_ledgeDistance > 0.0f) request.ledgeDistance = node.m_ledgeDistance;
+        else if (float ledge = 0.0f; s.traversal && ch::GetGraphFloat(actor, ps::kLedgeDistanceVariable, ledge) && ledge > 0.0f) request.ledgeDistance = ledge;
         if (s.speedBound) request.rate = ps::NodeRate(db, s.playingClip, s.playingTime, node.m_speed, s.rate, s.rateVelocity, timestep);
         request.inputsChanged = inputsChanged;
-        request.reselectTime  = ReselectTime();
+        request.reselectTime  = ReselectTimeOf(node);
+        request.rules         = RulesOf(node);
+        if (isPlayer) g_searchInterval.store(static_cast<float>(request.rules.searchInterval), std::memory_order_relaxed);
         const InputVariables vars(in);
         s.ctx.Reset(actor);
         s.ctx.variables = &vars;
-        request.active  = ps::Choose(db, s.ctx);
+        /// @note The chooser's rows are its conditions, asked as Havok asks a transition's (hkbCondition::isTrue); a null
+        ///       one holds. Without a chooser every database is searched.
+        if (s.chooser && s.compiled.have) {
+            s.holds.assign(static_cast<std::size_t>(s.chooser->m_rows.getSize()), 0);
+            for (int r = 0; r < s.chooser->m_rows.getSize(); ++r) {
+                ::hkbCondition* condition = s.chooser->m_rows[r].m_condition;
+                s.holds[static_cast<std::size_t>(r)] = !condition || condition->isTrue(context);
+            }
+            request.active = ps::Choose(db, s.compiled, s.holds);
+        } else {
+            request.active = ps::Choose(db, ps::Chooser{}, {});
+        }
         request.biases  = ps::EvaluateBiases(db, s.ctx);
 
         const double  wasTime = s.playingTime;
@@ -1069,8 +1285,11 @@ namespace CB::feature {
                 if (c.takeoff < 0.0f || s.playingTime >= c.takeoff) ch::takeoff::Ready(gen);
             }
         }
-        /// @note A new child blends by itself; a new time in the same one has to be told.
-        if (step.switched && step.clip >= 0 && step.nextClip == step.clip) node.BlendNextJump();
+        /// @note Every switch hands the blend its time, as GASP's Get_MMBlendTime picks it at the search; a new child blends
+        ///       by itself, a new time in the same one has to be told.
+        if (step.switched)
+            node.BlendNext(SituationBlendTime(node, in[kMovementMode] == 1, in[kJustLandedLight] || in[kJustLandedHeavy], VerticalSpeed(actor)),
+                           step.clip >= 0 && step.nextClip == step.clip);
 
         if (request.active != s.lastActive) {
             static std::atomic<int> changes{ 0 };
@@ -1147,17 +1366,12 @@ namespace CB::feature {
             match.shownAt = Clock::now();
         }
         if (step.nextClip < 0) return -1;
-        /// @note Through the graph's own bindings: the engine copies these into this node and every child before their
-        ///       next updates, per character. A child updates before its parent, so anything this update wrote straight
-        ///       into a child would reach the pose a frame later anyway.
-        const Clip&  next     = db.clips[step.nextClip];
-        const float  fraction = static_cast<float>(next.duration > 0 ? step.nextTime / next.duration : 0.0);
-        if (node.m_variableBindingSet == HK_NULL) {
-            node.PlayUnbound(context, step.nextClip, fraction);
-            return step.nextClip;
-        }
-        ch::SetGraphInt(actor, s.clipVariable, step.nextClip);
-        ch::SetGraphFloat(actor, s.timeVariable, fraction);
+        /// @note The node plays its pick on its child's clone itself, this frame (PlayPick), and publishes it through its
+        ///       outputs; nothing round-trips through a variable.
+        const Clip& next = db.clips[step.nextClip];
+        node.PlayPick(context, step.nextClip, static_cast<float>(next.FractionOf(step.nextTime)));
+        node.Publish(context, s.binds, step.nextClip, static_cast<float>(step.nextTime), step.searched ? (step.switched ? step.result.best : step.result.playing)
+                                                                                                    : node.m_selectedCost);
         return step.nextClip;
     }
 
@@ -1212,6 +1426,28 @@ namespace CB::feature {
         LOG_WARN("motion matching: a node's database ({} child(ren), rig of {} bone(s)) was not built in the warm-up - building it now; "
                  "the node waits until it is",
                  spec.children.size(), rig.bones.size());
+        /// @note Where the node's key leaves the closest warm-up key: the part of the spec the two read differently.
+        {
+            std::size_t       at      = 0;
+            const std::string* closest = nullptr;
+            for (const auto& [built, db] : g_store.entries) {
+                const std::size_t n = static_cast<std::size_t>(std::mismatch(key.begin(), key.end(), built.begin(), built.end()).first - key.begin());
+                if (!closest || n > at) at = n, closest = &built;
+            }
+            if (closest) {
+                static constexpr const char* kParts[] = { "children", "databases", "root bone and channels", "profiles", "chooser", "fallback" };
+                const auto part = std::count(key.begin(), key.begin() + static_cast<std::ptrdiff_t>(at), '\x1d');
+                const bool rigPart = key.find('\x1c') <= at;
+                const auto around = [&](const std::string& s) {
+                    std::string out = s.substr(at > 60 ? at - 60 : 0, 160);
+                    for (char& c : out)
+                        if (static_cast<unsigned char>(c) < 0x20) c = '|';
+                    return out;
+                };
+                LOG_WARN("motion matching: it differs from the warm-up's in the {} at byte {}: node '{}', warm-up '{}'",
+                         rigPart ? "rig" : part < 6 ? kParts[part] : "key", at, around(key), around(*closest));
+            }
+        }
         g_store.entries.emplace(key, nullptr);
         g_store.queue.push_back({ std::move(key), spec, rig });
         if (!g_store.building) {

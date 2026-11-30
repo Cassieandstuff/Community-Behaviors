@@ -131,7 +131,7 @@ namespace {
         // cb::mm — the motion-matching bundle generator
         cb::mm::BundleSpec spec;
         cb::mm::Database db;
-        db.clips.push_back(cb::mm::Clip{ "", "", cb::mm::kMmDisableReselection | cb::mm::kMmLooping });
+        db.clips.push_back(cb::mm::Clip{ "", "", cb::mm::kMmDisableReselection });
         db.baseCostBias = "0"; db.continuingPoseCostBias = ""; db.loopingCostBias = "";
         spec.databases.push_back(db);
         cb::mm::ChooserRow row;
@@ -184,7 +184,7 @@ namespace {
         int sframe = cb::mm::FrameOf(sclip, 0.0); (void)sframe;
         const cb::mm::PoseDatabase& pdb = sdb->databases.front();
         const cb::mm::Expression& pexpr = pdb.base; (void)pexpr;
-        const cb::mm::SearchChooserRow* crow = sdb->chooser.data(); (void)crow;
+        const cb::mm::SearchChooserRow* crow = sdb->chooser.rows.data(); (void)crow;
         cb::mm::CurveVariables cvars(cached.curves); (void)cvars;
         cb::mm::Query mq;
         mq.active = cb::mm::Choose(*sdb, ectx);
