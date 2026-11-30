@@ -17,6 +17,7 @@
 #include <hky/locomotion/PoseSearch.h>
 
 #include <cstddef>
+#include <cstring>
 #include <optional>
 #include <string>
 #include <vector>
@@ -54,6 +55,16 @@ namespace CB::feature::controller::motion {
     ///        them (a clone shares them through m_children's copy, and its destructor must not tear down the template's data).
     struct PoseSearchDatabase {
         HK_DECLARE_POD_TYPE();
+
+        PoseSearchDatabase() = default;
+        /// @note  Byte copies, as the POD declaration promises: hkArray's POD copy assigns element by element into
+        ///        storage it never constructed, so a memberwise copy (hkStringPtr, hkArray) would free garbage there.
+        PoseSearchDatabase(const PoseSearchDatabase& other) { std::memcpy(static_cast<void*>(this), &other, sizeof(*this)); }
+        PoseSearchDatabase& operator=(const PoseSearchDatabase& other)
+        {
+            std::memcpy(static_cast<void*>(this), &other, sizeof(*this));
+            return *this;
+        }
 
         ::hkStringPtr          m_name;                     ///< +0x00
         ::hkStringPtr          m_profile;                  ///< +0x08
