@@ -2,6 +2,6 @@
     "name": "Community Behaviors",
     "version": "0.1.0",
     "author": "Cassieandstuff",
-    "description": "Community Behaviors' shared graph framework: the behavior variables and events CB's features read and write (motion matching MM_*, traversal TR_*, the jump charge), declared once in every vanilla behavior graph of the character project, third and first person. The build generates one patch unit per graph from generate/GraphSymbols.json. Any mod's behavior that patches those graphs can use these names without declaring them.",
+    "description": "Community Behaviors' shared graph framework: the behavior variables and events CB's features read and write (motion matching MM_*, traversal TR_*, the jump charge), declared once in every vanilla behavior graph of the character project, third and first person. The build generates one patch unit per graph from generate/GraphSymbols.json. A bundle that uses these names lists "Community Behaviors" in its masters, so it merges after the declarations; it need not declare them itself.",
     "masters": []
 }
