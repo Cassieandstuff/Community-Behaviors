@@ -1809,6 +1809,10 @@ namespace CB {
             for (const auto& [stem, n] : nullMarkers) m_nullMarkers[stem] += n;   // m_mutex is held
             for (const auto& skipped : graph.skippedLayers)
                 LOG_ERROR("Community Behaviors: skipping mod '{}' for '{}', the others still merge: {}", skipped.stem, key, skipped.why);
+            /// @note Havok indexes a missing state as -1 and crashes when the transition is checked or taken; the merge
+            ///       can't tell which mod should have kept the state, so it is named, not repaired.
+            for (const auto& missing : graph.missingStates)
+                LOG_ERROR("Community Behaviors: '{}': {} (the game crashes when Havok checks it)", key, hky::decompile::Describe(missing));
             hky::decompile::GraphEdit edit(graph, *reg);
 
             if (gs.isCharacter) {
