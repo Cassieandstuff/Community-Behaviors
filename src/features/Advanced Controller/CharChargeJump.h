@@ -1,0 +1,56 @@
+#pragma once
+
+#include <cstdint>
+
+/// @file
+/// @brief The Whirlwind Sprint charge jump (shout_charge_jump, under shout_movement and char_ground_states): landing with
+///        Jump held charges a launch straight up, its height set by how far the charge got.
+/// @note  Split by thread. The physics step (CharStateWrapper) runs the charge: it reads the gate and the graph's scale,
+///        posts signals and publishes values. The main thread (Tick, after each input dispatch) refreshes the gate from
+///        the player's words, writes the graph variables, raises the graph events and casts the word's spell for its
+///        effects. Graph calls never run on the physics thread.
+/// @note  The words: Wuld fires when the charge starts, Nah at lock 1, Kest at lock 2. Released before lock 2, the launch
+///        is the Nah launch (half height), scaled a little by the hold; at lock 2 it is the full launch.
+
+namespace CB::feature::controller::charge {
+
+    /// @brief What the physics step tells the main thread, in order.
+    enum class Signal : std::uint8_t {
+        Start,    ///< the charge began (Wuld): JumpChargeStart, word 0's spell
+        Lock,     ///< a lock was reached (`word` 1 Nah, 2 Kest): JumpChargeLock, the word's spell
+        Launch,   ///< released: JumpChargeLaunch
+        Cancel,   ///< the charge ended without a launch: JumpChargeCancel
+        Apex,     ///< a charged launch stopped rising: JumpChargeApex
+    };
+
+    /// @brief settings.ini [Shouts] tunables, read once.
+    struct Tunables {
+        float time    = 1.0f;      ///< fChargeJumpTime: seconds from the charge's start to lock 2
+        float lock1   = 0.5f;      ///< fChargeJumpLock1: the meter (0-1) at lock 1
+        float height  = 1000.0f;   ///< fChargeJumpHeight: game units of the full (Kest) launch
+        float holdMin = 0.8f;      ///< fChargeJumpHoldMin: the Nah launch's share of its height released at once
+    };
+    const Tunables& Tune();
+
+    /// @brief Whether the charge jump is switched on (shout_movement and shout_charge_jump).
+    bool On();
+
+    /// @brief The highest word the charge reaches: 0 = no charge (fewer than two of Whirlwind Sprint's words unlocked),
+    ///        1 = Nah, 2 = Kest. Any thread; the main thread refreshes it.
+    int WordMax();
+
+    /// @brief fJumpChargeScale as the graph last held it, 1 when the graph does not declare it. Any thread.
+    float GraphScale();
+
+    /// @brief Queues `s` for the main thread. Physics thread.
+    void Post(Signal s, int word = 0);
+
+    /// @brief The values the main thread writes to the graph: the latest call wins. Physics thread.
+    /// @param meter    the charge's progress 0-1 (0 when not charging)
+    /// @param word     the word reached (0 Wuld, 1 Nah, 2 Kest), held through a charged launch's flight
+    /// @param vz       the vertical velocity, game units/s (+ up)
+    /// @param apex     a charged launch has stopped rising
+    /// @param toApex   seconds to the apex, as predicted at a charged launch
+    void Publish(float meter, int word, float vz, bool apex, float toApex);
+
+}  // namespace CB::feature::controller::charge

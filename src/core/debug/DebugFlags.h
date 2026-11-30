@@ -164,6 +164,21 @@ namespace CB::core::debug {
           "AD_Dodge with AD_Direction (int, 0 = N, 1-8 = F, FR, R, BR, B, BL, L, FL) and AD_Angle (degrees clockwise "
           "from the facing); it waits while the graph's AD_IsDodging is true. Nothing plays until a graph answers "
           "AD_Dodge. Needs bAdvancedInput; the sprint tap needs bMovementModel. AE only. Unproven in game." },
+        { "shout_movement", FlagKind::IniBool, "Shouts", "bShoutMovement", false, false,
+          "Shouts in movement",
+          "The switch for every shout use in CB's movement (the charge jump today); each use has its own switch too. "
+          "Unproven in game." },
+        { "shout_charge_jump", FlagKind::IniBool, "Shouts", "bChargeJump", false, false,
+          "Whirlwind Sprint charge jump",
+          "For the player under bGroundStates and bShoutMovement: landing with Jump held charges a launch straight up, "
+          "if two or more of Whirlwind Sprint's words are unlocked (it need not be equipped, and no shout timer runs). "
+          "Wuld fires as the charge starts, Nah at lock 1 (fChargeJumpLock1 of fChargeJumpTime), Kest at lock 2 "
+          "(fChargeJumpTime seconds, with Kest unlocked). Releasing before lock 2 gives the Nah launch, half of "
+          "fChargeJumpHeight game units (fChargeJumpHoldMin of it released at once, all of it at the top of the hold); "
+          "lock 2 gives all of it, times the graph's fJumpChargeScale. Falling back to the launch height does no fall "
+          "damage. The graph sees fJumpChargeMeter, iJumpChargeWord, iJumpChargeWordMax, bJumpChargeApex, "
+          "fJumpTimeToApex, fJumpVelocityZ and the events JumpChargeStart / Lock / Launch / Cancel / Apex. "
+          "Unproven in game." },
         { "camera_rules", FlagKind::IniBool, "Camera", "bCameraRules", true, true,
           "Camera rules",
           "The rule files in SKSE/Plugins/Community Behaviors/Camera/*.json reshape CB's camera while their Animation Relay "

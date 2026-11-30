@@ -1,5 +1,6 @@
 #include "PCH.h"
 
+#include "CharChargeJump.h"
 #include "CharDebugHud.h"
 #include "CharFall.h"
 #include "CharGround.h"
@@ -112,7 +113,7 @@ namespace CB::feature {
         /// @note No Sliding mode: ground too steep to stand on is Grounded with low support, where the slide velocity
         ///       (ch::SlideStep) drags the character down and the player cannot climb (ch::ClipUphill).
         enum class Mode : std::uint8_t { Grounded, Airborne };
-        enum class AirEntry : std::uint8_t { None, WalkedOff, Jumped, Launched, OutOfWater };
+        enum class AirEntry : std::uint8_t { None, WalkedOff, Jumped, Launched, OutOfWater, Charged };
 
         const char* Name(Mode m) { return m == Mode::Grounded ? "Grounded" : "Airborne"; }
         const char* Name(AirEntry e)
@@ -122,6 +123,7 @@ namespace CB::feature {
                 case AirEntry::Jumped:     return "jumped";
                 case AirEntry::Launched:   return "launched";
                 case AirEntry::OutOfWater: return "out of water";
+                case AirEntry::Charged:    return "charged";
                 default:                   return "-";
             }
         }
@@ -160,6 +162,14 @@ namespace CB::feature {
             float    fallWritten = 0.0f;     ///< what CB last wrote to m_fallStartHeight; another value is adopted
             bool     fallOwned   = false;    ///< fallWritten is valid (false after a resync: adopt the field)
             hky::locomotion::GroundMemory ground;   ///< DecideGround's: a launch still rising, the time held up
+            /// @brief The charge jump (CharChargeJump.h): Grounded and held still while `charging`.
+            bool     charging     = false;
+            float    chargeTime   = 0.0f;    ///< seconds since the charge started
+            float    chargeMeter  = 0.0f;    ///< 0-1, capped at lock 1 without Kest
+            int      chargeWord   = 0;       ///< the word reached: 0 Wuld, 1 Nah, 2 Kest
+            bool     chargeLaunch = false;   ///< this flight is a charged launch's, until landing
+            bool     chargeApex   = false;   ///< the charged launch has stopped rising
+            float    toApex       = 0.0f;    ///< seconds to the apex, predicted at the charged launch
         };
 
         /// @brief Vertical speed `vz` against what following the ground `g` gives at horizontal velocity (vx, vy).
@@ -482,6 +492,11 @@ namespace CB::feature {
             }
             const float k = gravityMult * c.m_gravity * dt;
             c.m_outVelocity.set(ox + gx * k, oy + gy * k, oz + gz * k, 0.0f);
+            if (t.chargeLaunch && !t.chargeApex && oz + gz * k <= 0.0f) {
+                t.chargeApex = true;
+                ch::charge::Post(ch::charge::Signal::Apex, t.chargeWord);
+                if (LogBudget()) LOG_INFO("charge jump: apex {:.1f} game units above the launch, {:.3f} s up", height - t.launchHeight, t.airTime);
+            }
             c.AccumulateFallTime();
             t.airTime += dt;
         }
@@ -490,7 +505,8 @@ namespace CB::feature {
         ///        uphill part cut by the ground's lack of support), the slide velocity is added, the sum is laid along
         ///        the ground plane at the same speed (as vanilla's surface frame does), plus one step of gravity
         ///        pressing into the floor (vanilla OnGround's pressure, never its 4x).
-        void GroundStep(::bhkCharacterController& c, Track& t, const ch::FloorVerdict& fv, float dt)
+        /// @param still the character is held in place (a charge): the spring heads for no horizontal velocity.
+        void GroundStep(::bhkCharacterController& c, Track& t, const ch::FloorVerdict& fv, float dt, bool still = false)
         {
             const ::hkVector4 v    = c.m_outVelocity;
             const ::hkVector4 surf = c.m_surfaceInfo.m_surfaceVelocity;
@@ -500,6 +516,7 @@ namespace CB::feature {
             }
             float dx, dy;
             DesiredHorizontal(c, dx, dy);
+            if (still) dx = dy = 0.0f;
             /// @note Box3D's slideDuration: the grip follows the verdict's support at most 1/kGripFade per second, so a
             ///       steep ray or two on rough ground cannot flip the character between walking and sliding.
             const float gripStep = dt / kGripFade;
@@ -587,8 +604,20 @@ namespace CB::feature {
             return hky::locomotion::DecideGround(in, t.ground, gate);
         }
 
+        /// @brief Ends a charge that did not launch (CharChargeJump.h).
+        void CancelCharge(Track& t, const char* why)
+        {
+            if (!t.charging) return;
+            t.charging    = false;
+            t.chargeMeter = 0.0f;
+            t.chargeWord  = 0;
+            ch::charge::Post(ch::charge::Signal::Cancel);
+            if (LogBudget()) LOG_INFO("charge jump: cancelled ({}) after {:.3f} s", why, t.chargeTime);
+        }
+
         void EnterAirborne(::bhkCharacterController& c, Track& t, AirEntry entry, const ch::FloorVerdict& fv, float vz)
         {
+            if (entry != AirEntry::Charged) CancelCharge(t, Name(entry));
             LogTransition(t, Mode::Airborne, Name(entry), fv, vz);
             t.mode       = Mode::Airborne;
             t.entry      = entry;
@@ -603,7 +632,7 @@ namespace CB::feature {
             t.ground     = {};
             t.ground.rising = entry != AirEntry::WalkedOff;
             /// @note A launch (jumped, out of water) re-bases itself, with its own forgiveness.
-            if (entry != AirEntry::Jumped && entry != AirEntry::OutOfWater) RebaseFall(c, t, HeightGame(c), 0.0f, Name(entry));
+            if (entry != AirEntry::Jumped && entry != AirEntry::OutOfWater && entry != AirEntry::Charged) RebaseFall(c, t, HeightGame(c), 0.0f, Name(entry));
             Commit(c, ::HK_CHARACTER_IN_AIR);
         }
 
@@ -617,6 +646,10 @@ namespace CB::feature {
                 c.m_fallTime = 0.0f;
                 t.springInit = false;
                 t.pogoRate   = 0.0f;
+                t.chargeLaunch = false;
+                t.chargeApex   = false;
+                t.chargeWord   = 0;
+                t.toApex       = 0.0f;
             }
             t.mode    = to;
             t.entry   = AirEntry::None;
@@ -643,14 +676,17 @@ namespace CB::feature {
         ///       uphill and along the normal downhill. From the air it is straight up.
         /// @param forgive the launch's fall forgiveness (game units, CharFall.h): the drop is counted from this far below
         ///                the apex. 0 is vanilla's.
-        void Launch(::bhkCharacterController& c, Track& t, AirEntry entry, const ch::FloorVerdict& fv, float dt, float forgive = 0.0f)
+        /// @param speedOverride the push off the ground (Havok units/s) in place of the jump's own; negative = the jump's
+        void Launch(::bhkCharacterController& c, Track& t, AirEntry entry, const ch::FloorVerdict& fv, float dt, float forgive = 0.0f,
+                    float speedOverride = -1.0f)
         {
             const ::hkVector4 v    = c.m_outVelocity;
             const ::hkVector4 surf = c.m_surfaceInfo.m_surfaceVelocity;
             float hx = v(0) - surf(0), hy = v(1) - surf(1);
             if (t.mode != Mode::Airborne && t.springInit) hx = t.vx + t.sx, hy = t.vy + t.sy;
-            const float            speed  = LaunchSpeed(c);
-            const ch::FloorVerdict ground = t.mode != Mode::Airborne ? fv : ch::FloorVerdict{};
+            const float            speed  = speedOverride >= 0.0f ? speedOverride : LaunchSpeed(c);
+            /// @note A charged launch goes straight up whatever the slope (BotW's updraft, not Sonic's).
+            const ch::FloorVerdict ground = t.mode != Mode::Airborne && entry != AirEntry::Charged ? fv : ch::FloorVerdict{};
             float ox, oy, oz;
             ch::JumpLaunch(ground, hx, hy, speed, ox, oy, oz);
             /// @note The press-to-launch time measures the whole lead-in: the game's own (input to jump request) plus
@@ -681,6 +717,75 @@ namespace CB::feature {
                              t.variableJump ? "" : " - no recent press, full jump");
             }
             AirStep(c, t, dt, false);
+        }
+
+        /// @brief Whether a landing starts a charge: the player, the charge jump on, two or more words, Jump held.
+        bool ChargeOnLanding(const ::bhkCharacterController& c)
+        {
+            return ch::IsPlayer(&c) && ch::charge::On() && ch::charge::WordMax() > 0 && JumpInput::Get().Held();
+        }
+
+        void StartCharge(Track& t)
+        {
+            t.charging     = true;
+            t.chargeTime   = 0.0f;
+            t.chargeMeter  = 0.0f;
+            t.chargeWord   = 0;
+            t.chargeLaunch = false;
+            t.chargeApex   = false;
+            t.windup       = -1.0f;
+            ch::charge::Post(ch::charge::Signal::Start);
+            if (LogBudget()) LOG_INFO("charge jump: landed with Jump held - charging (up to word {})", ch::charge::WordMax());
+        }
+
+        /// @brief One step of a charge: the meter and its locks. Returns whether Jump was released (the launch).
+        bool StepCharge(Track& t, float dt)
+        {
+            const ch::charge::Tunables& k   = ch::charge::Tune();
+            const int                   max = ch::charge::WordMax();
+            t.chargeTime += dt;
+            t.chargeMeter = (std::min)(t.chargeTime / k.time, max >= 2 ? 1.0f : k.lock1);
+            if (t.chargeWord < 1 && t.chargeMeter >= k.lock1) {
+                t.chargeWord = 1;
+                ch::charge::Post(ch::charge::Signal::Lock, 1);
+                if (LogBudget()) LOG_INFO("charge jump: lock 1 (Nah) at {:.3f} s", t.chargeTime);
+            }
+            if (t.chargeWord < 2 && max >= 2 && t.chargeMeter >= 1.0f) {
+                t.chargeWord = 2;
+                ch::charge::Post(ch::charge::Signal::Lock, 2);
+                if (LogBudget()) LOG_INFO("charge jump: lock 2 (Kest) at {:.3f} s", t.chargeTime);
+            }
+            return !JumpInput::Get().Held();
+        }
+
+        /// @brief The charge's release: straight up to the height the charge reached, the fall forgiven down to the launch
+        ///        height (landing back where it started does no fall damage).
+        /// @note  Kest's lock gives the full height. Before it, the Nah launch: half the height, holdMin of that released
+        ///        at once, rising to all of it at the top of the hold (lock 1 without Kest, lock 2 with it).
+        void ChargeLaunch(::bhkCharacterController& c, Track& t, const ch::FloorVerdict& fv, float dt)
+        {
+            const ch::charge::Tunables& k     = ch::charge::Tune();
+            const float                 top   = ch::charge::WordMax() >= 2 ? 1.0f : k.lock1;
+            const float                 hold  = std::clamp(t.chargeMeter / top, 0.0f, 1.0f);
+            const float                 share = t.chargeWord >= 2 ? 1.0f : 0.5f * (k.holdMin + (1.0f - k.holdMin) * hold);
+            const float                 scale = ch::charge::GraphScale();
+            const float                 height = k.height * share * scale;
+            float gx, gy, gz;
+            WorldGravity(c, gx, gy, gz);
+            const float g     = std::sqrt(gx * gx + gy * gy + gz * gz) * c.m_gravity;
+            const float speed = std::sqrt(2.0f * g * (std::max)(0.0f, height) / kGameUnitsPerHavok);
+            t.charging = false;
+            t.toApex   = g > 0.0f ? speed / g : 0.0f;
+            if (LogBudget())
+                LOG_INFO("charge jump: released after {:.3f} s at meter {:.2f} (word {}) - {:.2f} of {:.0f} x graph scale {:.2f} = {:.0f} game "
+                         "units, {:.2f} Havok units/s, {:.3f} s to the apex",
+                         t.chargeTime, t.chargeMeter, t.chargeWord, share, k.height, scale, height, speed, t.toApex);
+            ch::charge::Post(ch::charge::Signal::Launch, t.chargeWord);
+            const int word = t.chargeWord;
+            Launch(c, t, AirEntry::Charged, fv, dt, height, speed);
+            t.chargeWord   = word;
+            t.chargeLaunch = true;
+            t.chargeApex   = false;
         }
 
         /// @brief Snaps the character down onto the walkable floor `dz` (negative, Havok units) below its feet (M8).
@@ -792,6 +897,9 @@ namespace CB::feature {
                 t.springInit = false;
                 t.sx = t.sy  = 0.0f;
                 if (t.windup >= 0.0f && ch::IsPlayer(&c)) ch::takeoff::End();
+                CancelCharge(t, "vanilla state resync");
+                t.chargeLaunch = false;
+                t.chargeApex   = false;
                 t.windup     = -1.0f;
                 t.airTime    = 0.0f;
                 t.pogoRate   = 0.0f;
@@ -867,19 +975,27 @@ namespace CB::feature {
                 if (grounded) {
                     if (fv.ground == ch::Ground::Grounded) t.lastGround = fv;
                     const bool player = ch::IsPlayer(&c);
-                    if (want == ::HK_CHARACTER_JUMPING && t.windup < 0.0f) {
-                        t.windup = JumpWindup(player);
-                        if (player && t.windup > kWindupDone) ch::takeoff::Begin();
-                        if (LogBudget()) LOG_INFO("ground states: jump requested - winding up {:.3f} s at most", t.windup);
-                    }
-                    const bool tookOff = player && t.windup > kWindupDone && ch::takeoff::IsReady();
-                    if (tookOff && LogBudget()) LOG_INFO("ground states: the jump start took off - launching with {:.3f} s of wind-up left", t.windup);
-                    if (t.windup >= 0.0f && (t.windup <= kWindupDone || tookOff)) {
-                        Launch(c, t, AirEntry::Jumped, fv, dt);
-                    } else {
+                    /// @note A charge holds the character still and takes no jump request until its release launches.
+                    if (t.charging && StepCharge(t, dt)) {
+                        ChargeLaunch(c, t, fv, dt);
+                    } else if (t.charging) {
                         if (ch::Supported(fv)) SetSupportFrom(c, fv);
-                        GroundStep(c, t, fv, dt);
-                        if (t.windup >= 0.0f) t.windup = (std::max)(0.0f, t.windup - dt);
+                        GroundStep(c, t, fv, dt, true);
+                    } else {
+                        if (want == ::HK_CHARACTER_JUMPING && t.windup < 0.0f) {
+                            t.windup = JumpWindup(player);
+                            if (player && t.windup > kWindupDone) ch::takeoff::Begin();
+                            if (LogBudget()) LOG_INFO("ground states: jump requested - winding up {:.3f} s at most", t.windup);
+                        }
+                        const bool tookOff = player && t.windup > kWindupDone && ch::takeoff::IsReady();
+                        if (tookOff && LogBudget()) LOG_INFO("ground states: the jump start took off - launching with {:.3f} s of wind-up left", t.windup);
+                        if (t.windup >= 0.0f && (t.windup <= kWindupDone || tookOff)) {
+                            Launch(c, t, AirEntry::Jumped, fv, dt);
+                        } else {
+                            if (ch::Supported(fv)) SetSupportFrom(c, fv);
+                            GroundStep(c, t, fv, dt);
+                            if (t.windup >= 0.0f) t.windup = (std::max)(0.0f, t.windup - dt);
+                        }
                     }
                 } else {
                     AirStep(c, t, dt, true);
@@ -892,8 +1008,9 @@ namespace CB::feature {
                     ///       up within the step height (a hull caught on an edge); steep ground lands too, and slides.
                     if (fv.supportHits == 0 && !pogo) Stick(c, fv.stickDz);
                     EnterGrounded(c, t, Mode::Grounded, hky::locomotion::Name(land.change), fv, vz);
+                    if (ChargeOnLanding(c)) StartCharge(t);
                     if (ch::Supported(fv)) SetSupportFrom(c, fv);
-                    GroundStep(c, t, fv, dt);
+                    GroundStep(c, t, fv, dt, t.charging);
                 } else if (want == ::HK_CHARACTER_ON_GROUND && (fv.supportHits > 0 || fv.stickable)) {
                     /// @note G2: a forced OnGround only onto support within probe depth.
                     if (fv.supportHits == 0 && !pogo) Stick(c, fv.stickDz);
@@ -951,6 +1068,9 @@ namespace CB::feature {
                 note.pogoDz   = t.pogoDz;
             }
             ch::PublishGroundNote(c, note);
+            if (ch::IsPlayer(&c) && ch::charge::On())
+                ch::charge::Publish(t.charging ? t.chargeMeter : 0.0f, t.charging || t.chargeLaunch ? t.chargeWord : 0,
+                                    c.m_outVelocity(2) * kGameUnitsPerHavok, t.chargeApex, t.chargeLaunch ? t.toApex : 0.0f);
             if (ch::hud::On() && hull.valid && ch::IsControlled(&c)) PublishHud(c, t, hull, fv);
             t.lastState = static_cast<int>(c.m_context.getState());
         }
