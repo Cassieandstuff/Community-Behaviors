@@ -184,7 +184,7 @@ namespace {
         int sframe = cb::mm::FrameOf(sclip, 0.0); (void)sframe;
         const cb::mm::PoseDatabase& pdb = sdb->databases.front();
         const cb::mm::Expression& pexpr = pdb.base; (void)pexpr;
-        const cb::mm::SearchChooserRow* crow = sdb->chooser.data(); (void)crow;
+        const cb::mm::SearchChooserRow* crow = sdb->chooser.rows.data(); (void)crow;
         cb::mm::CurveVariables cvars(cached.curves); (void)cvars;
         cb::mm::Query mq;
         mq.active = cb::mm::Choose(*sdb, ectx);
