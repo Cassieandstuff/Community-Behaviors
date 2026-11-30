@@ -1426,6 +1426,28 @@ namespace CB::feature {
         LOG_WARN("motion matching: a node's database ({} child(ren), rig of {} bone(s)) was not built in the warm-up - building it now; "
                  "the node waits until it is",
                  spec.children.size(), rig.bones.size());
+        /// @note Where the node's key leaves the closest warm-up key: the part of the spec the two read differently.
+        {
+            std::size_t       at      = 0;
+            const std::string* closest = nullptr;
+            for (const auto& [built, db] : g_store.entries) {
+                const std::size_t n = static_cast<std::size_t>(std::mismatch(key.begin(), key.end(), built.begin(), built.end()).first - key.begin());
+                if (!closest || n > at) at = n, closest = &built;
+            }
+            if (closest) {
+                static constexpr const char* kParts[] = { "children", "databases", "root bone and channels", "profiles", "chooser", "fallback" };
+                const auto part = std::count(key.begin(), key.begin() + static_cast<std::ptrdiff_t>(at), '\x1d');
+                const bool rigPart = key.find('\x1c') <= at;
+                const auto around = [&](const std::string& s) {
+                    std::string out = s.substr(at > 60 ? at - 60 : 0, 160);
+                    for (char& c : out)
+                        if (static_cast<unsigned char>(c) < 0x20) c = '|';
+                    return out;
+                };
+                LOG_WARN("motion matching: it differs from the warm-up's in the {} at byte {}: node '{}', warm-up '{}'",
+                         rigPart ? "rig" : part < 6 ? kParts[part] : "key", at, around(key), around(*closest));
+            }
+        }
         g_store.entries.emplace(key, nullptr);
         g_store.queue.push_back({ std::move(key), spec, rig });
         if (!g_store.building) {

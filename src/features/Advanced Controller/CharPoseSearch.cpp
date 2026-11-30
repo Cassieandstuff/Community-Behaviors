@@ -454,11 +454,13 @@ namespace CB::feature::controller::motion {
         }
 
         /// @brief The bones of an hkbBoneIndexArray by name, through `rig`.
+        /// @note  Identified by its vtable: the exe's hkbBoneIndexArray::getClassType returns null (AE 1.6.1170), so a
+        ///        class-name test rejected every bone set, and the node's database key never matched the warm-up's.
         std::vector<std::string> BoneNames(const ::hkReferencedObject* set, const anim::Rig& rig)
         {
             std::vector<std::string> out;
-            const ::hkClass* cls = set ? set->getClassType() : nullptr;
-            if (!cls || std::strcmp(cls->getName(), "hkbBoneIndexArray") != 0) return out;
+            static const std::uintptr_t vtable = RE::VTABLE_hkbBoneIndexArray[0].address();
+            if (!set || *reinterpret_cast<const std::uintptr_t*>(set) != vtable) return out;
             const auto& indices = static_cast<const ::hkbBoneIndexArray*>(set)->m_boneIndices;
             for (int i = 0; i < indices.getSize(); ++i)
                 if (indices[i] >= 0 && static_cast<std::size_t>(indices[i]) < rig.bones.size()) out.push_back(rig.bones[static_cast<std::size_t>(indices[i])].name);
