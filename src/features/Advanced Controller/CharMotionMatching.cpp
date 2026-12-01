@@ -268,6 +268,7 @@ namespace CB::feature {
             std::error_code ec;
             if (!std::filesystem::exists(CachePath(), ec)) return out;
             std::string err;
+            const auto  t0    = Clock::now();
             const auto  bytes = hky::disk::ReadBytes(CachePath());
             if (!bytes) err = "unreadable";
             std::vector<ea::MmCachedClip> clips;
@@ -275,6 +276,8 @@ namespace CB::feature {
                 LOG_INFO("motion matching: cache not used ({}) - measuring every clip", err);
                 return out;
             }
+            LOG_INFO("motion matching: cache read in {:.2f} s - {} clip(s), {:.1f} MB", std::chrono::duration<double>(Clock::now() - t0).count(),
+                     clips.size(), bytes->size() / 1.0e6);
             for (auto& c : clips) {
                 std::string name = c.name;
                 out.emplace(std::move(name), std::move(c));
@@ -403,8 +406,13 @@ namespace CB::feature {
                 std::string               err;
                 std::error_code           ec;
                 std::filesystem::create_directories(CachePath().parent_path(), ec);
-                if (!ea::WriteMmCache(all, bytes, err) || !hky::disk::WriteFile(CachePath(), bytes, {}, &err))
+                const auto tw = Clock::now();
+                /// @note Atomic: a crash mid-write leaves the previous cache, never a truncated one.
+                if (!ea::WriteMmCache(all, bytes, err) || !hky::disk::WriteFile(CachePath(), bytes, { .atomic = true }, &err))
                     LOG_WARN("motion matching: cache not written ({})", err);
+                else
+                    LOG_INFO("motion matching: cache written in {:.2f} s - {} clip(s), {:.1f} MB",
+                             std::chrono::duration<double>(Clock::now() - tw).count(), all.size(), bytes.size() / 1.0e6);
             }
             LOG_INFO("motion matching: {} of {} clip(s) from the cache", cacheHits, played);
             if (!db) {
