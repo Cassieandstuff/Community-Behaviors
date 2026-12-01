@@ -1134,6 +1134,8 @@ namespace CB {
                             fn == "animations.ledger" || fn == "cache.ready" ||
                             fn == PathKey(CB::core::discover::kMotionMatchingCacheFile))
                             continue;
+                        /// @note The packfile caches older builds wrote (motionmatching.hkx, motionmatching-v2.hkx) fall
+                        ///       through to the sweep: never kept, so they are deleted below.
                     }
                     if (!keep.count(PathKey(di->path().lexically_relative(dataRoot).lexically_normal().generic_string())))
                         doomed.push_back(di->path());
