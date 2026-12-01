@@ -11,6 +11,8 @@
 ///        effects. Graph calls never run on the physics thread.
 /// @note  The words: Wuld fires when the charge starts, Nah at lock 1, Kest at lock 2. Released before lock 2, the launch
 ///        is the Nah launch (half height), scaled a little by the hold; at lock 2 it is the full launch.
+/// @note  The voice is vanilla's own split (ShoutVoice.h): "Wuld" as the charge starts (the held shout's first word),
+///        then "Nah" or "Nah Kest" at the launch.
 
 namespace CB::feature::controller::charge {
 
@@ -37,8 +39,9 @@ namespace CB::feature::controller::charge {
 
     /// @brief The highest word the charge reaches: 0 = no charge (fewer than two of Whirlwind Sprint's words unlocked),
     ///        1 = Nah, 2 = Kest. Any thread; the main thread refreshes it.
-    /// @note  With the thu'um pool on (ThuumPool.h) each word reached spends a slot, Wuld included, so the charge also
-    ///        stops one word short of the full slots it started with.
+    /// @note  With the thu'um pool on (ThuumPool.h) a charge starts only while the pool is not empty, and the launch
+    ///        adds the cooldown of the words it reached to the pool's debt, as vanilla's Whirlwind Sprint of that many
+    ///        words would: a Kest launch costs a full Whirlwind Sprint. A cancelled charge costs nothing.
     int WordMax();
 
     /// @brief fJumpChargeScale as the graph last held it, 1 when the graph does not declare it. Any thread.

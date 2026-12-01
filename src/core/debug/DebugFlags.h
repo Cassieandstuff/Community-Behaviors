@@ -177,17 +177,19 @@ namespace CB::core::debug {
           "fChargeJumpHeight game units (fChargeJumpHoldMin of it released at once, all of it at the top of the hold); "
           "lock 2 gives all of it, times the graph's fJumpChargeScale. Falling back to the launch height does no fall "
           "damage. The graph sees fJumpChargeMeter, iJumpChargeWord, iJumpChargeWordMax, bJumpChargeApex, "
-          "fJumpTimeToApex, fJumpVelocityZ and the events JumpChargeStart / Lock / Launch / Cancel / Apex. "
-          "Unproven in game." },
+          "fJumpTimeToApex, fJumpVelocityZ and the events JumpChargeStart / Lock / Launch / Cancel / Apex; the charge "
+          "plays on the shout layer (iCBShout 1, fShoutUpper and fShoutLegs eased over fShoutBlendTime). The player "
+          "says vanilla's own lines: Wuld as the charge starts, Nah or Nah Kest at the launch. Unproven in game." },
         { "thuum_pool", FlagKind::IniBool, "Shouts", "bThuumPool", false, false,
-          "Thu'um slots",
-          "Under bShoutMovement: one pool of thu'um slots replaces vanilla's shout cooldown. You get iThuumSlotsBase "
-          "slots plus one for every iThuumSoulsPerSlot dragon souls collected (the misc stat, so spending souls on "
-          "words loses nothing), up to iThuumSlotsMax. Each word of a shout spends a slot, and the charge jump spends "
-          "one per word it reaches. Empty slots refill one after another, fThuumSlotTime seconds each, times "
-          "ShoutRecoveryMult. Vanilla's shout timer runs only while every slot is empty. The compass's shout meter "
-          "shows the slot refilling, and diamonds under the compass show the full slots. Slots are full after a load. "
-          "Unproven in game." },
+          "Thu'um pool",
+          "Under bShoutMovement: vanilla's shout cooldown becomes a pool. Each shout adds its cooldown to a debt "
+          "instead of replacing the timer, and you may shout while the debt is under the pool's capacity: "
+          "fThuumCapacityBase seconds plus fThuumCapacityPerSoul per dragon soul collected (the misc stat, so spending "
+          "souls on words loses nothing), up to fThuumCapacityMax. The debt drains faster the longer no shout is used "
+          "(fThuumRegenRamp per second); once the pool has emptied, that ramp grows fThuumDepletedPenalty times as fast "
+          "until it is full; an emptied pool stays empty fThuumDepletedHold seconds first. The compass's shout meter "
+          "shows what is left. A charge jump's launch adds the cooldown of the words it reached. The pool is full "
+          "after a load. Unproven in game." },
         { "camera_rules", FlagKind::IniBool, "Camera", "bCameraRules", true, true,
           "Camera rules",
           "The rule files in SKSE/Plugins/Community Behaviors/Camera/*.json reshape CB's camera while their Animation Relay "

@@ -97,7 +97,10 @@
     "iJumpChargeWordMax": {"type": "VARIABLE_TYPE_INT32", "value": 0},
     "bJumpChargeApex": {"type": "VARIABLE_TYPE_BOOL", "value": false},
     "fJumpTimeToApex": {"type": "VARIABLE_TYPE_REAL", "value": 0.0},
-    "fJumpVelocityZ": {"type": "VARIABLE_TYPE_REAL", "value": 0.0}
+    "fJumpVelocityZ": {"type": "VARIABLE_TYPE_REAL", "value": 0.0},
+    "fShoutUpper": {"type": "VARIABLE_TYPE_REAL", "value": 0.0},
+    "fShoutLegs": {"type": "VARIABLE_TYPE_REAL", "value": 0.0},
+    "iCBShout": {"type": "VARIABLE_TYPE_INT32", "value": 0}
   },
   "events": {
     "TR_Start": {},
@@ -107,6 +110,8 @@
     "JumpChargeLaunch": {},
     "JumpChargeCancel": {},
     "JumpChargeApex": {},
-    "JumpChargeWordFire": {}
+    "JumpChargeWordFire": {},
+    "CB_ShoutSpeak": {},
+    "CB_ShoutRelease": {}
   }
 }

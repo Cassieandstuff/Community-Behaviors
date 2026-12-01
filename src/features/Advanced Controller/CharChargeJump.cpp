@@ -4,13 +4,15 @@
 
 #include <core/debug/Settings.h>
 #include <core/ui/UiInput.h>
+#include <features/Shouts/ShoutFire.h>
+#include <features/Shouts/ShoutLayer.h>
+#include <features/Shouts/ShoutVoice.h>
 #include <features/Shouts/ThuumPool.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
-#include <format>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -43,14 +45,15 @@ namespace CB::feature::controller::charge {
             return end != v.c_str() && std::isfinite(f) ? f : def;
         }
 
-        namespace pool = CB::feature::shouts::pool;
+        namespace pool  = CB::feature::shouts::pool;
+        namespace voice = CB::feature::shouts::voice;
+        namespace layer = CB::feature::shouts::layer;
 
         std::atomic<int>   g_wordMax{ 0 };
         std::atomic<float> g_scale{ 1.0f };
-        /// @brief Main thread, with the thu'um pool on: a charge is running, and the full slots it started with. The
-        ///        gate holds to that budget while the charge spends it, so the physics step's WordMax stays put.
+        /// @brief Main thread, with the thu'um pool on: a charge is running. The gate stays open while it does, so the
+        ///        physics step's WordMax stays put until the launch pays for the words reached.
         bool g_charging = false;
-        int  g_budget   = 0;
 
         struct Values {
             float meter  = 0.0f;
@@ -89,13 +92,21 @@ namespace CB::feature::controller::charge {
             return n;
         }
 
-        /// @brief Casts word `word`'s spell on the player for its effects alone: no voice, no shout timer.
+        /// @brief Seconds of cooldown a release of Whirlwind Sprint's words up to `word` costs, as vanilla charges it:
+        ///        the variation's recovery time times ShoutRecoveryMult (VoiceSpellFireHandler). 0 below word 0.
+        float WordCost(RE::PlayerCharacter& player, int word)
+        {
+            static RE::TESShout* const shout = RE::TESForm::LookupByID<RE::TESShout>(kShout);
+            if (!shout || word < 0) return 0.0f;
+            const float mult = player.AsActorValueOwner()->GetActorValue(RE::ActorValue::kShoutRecoveryMult);
+            return shout->variations[std::clamp(word, 0, 2)].recoveryTime * (std::isfinite(mult) ? mult : 1.0f);
+        }
+
+        /// @brief Fires word `word`'s spell on the player with its release sound and imagespace (ShoutFire.h): no voice,
+        ///        no shout timer.
         void CastWord(RE::PlayerCharacter* player, int word)
         {
-            auto* spell  = RE::TESForm::LookupByID<RE::SpellItem>(kSpells[std::clamp(word, 0, 2)]);
-            auto* caster = player->GetMagicCaster(RE::MagicSystem::CastingSource::kInstant);
-            if (!spell || !caster) return;
-            caster->CastSpellImmediate(spell, false, player, 1.0f, false, 0.0f, player);
+            if (auto* spell = RE::TESForm::LookupByID<RE::SpellItem>(kSpells[std::clamp(word, 0, 2)])) shouts::Fire(*player, *spell);
         }
 
         void Tick()
@@ -115,22 +126,19 @@ namespace CB::feature::controller::charge {
             const bool pooled = pool::On();
             if (pooled) {
                 for (const auto& [s, word] : signals) {
-                    if (s == Signal::Start) {
-                        g_charging = true;
-                        g_budget   = pool::Full();
-                    }
-                    if (s == Signal::Start || s == Signal::Lock) pool::Spend(1);
+                    if (s == Signal::Start) g_charging = true;
+                    if (s == Signal::Launch) pool::AddDebt(WordCost(*player, word));
                     if (s == Signal::Launch || s == Signal::Cancel) g_charging = false;
                 }
             }
 
-            const int words  = UnlockedWords();
-            const int gate   = words >= 3 ? 2 : words == 2 ? 1 : 0;
-            const int budget = pooled ? (g_charging ? g_budget : pool::Full()) - 1 : 2;
-            const int max    = std::clamp((std::min)(gate, budget), 0, 2);
+            const int  words = UnlockedWords();
+            const int  gate  = words >= 3 ? 2 : words == 2 ? 1 : 0;
+            const bool open  = !pooled || g_charging || pool::CanShout();
+            const int  max   = open ? gate : 0;
             if (const int was = g_wordMax.exchange(max, std::memory_order_relaxed); was != max)
                 LOG_INFO("charge jump: {} of Whirlwind Sprint's words unlocked{} - {}", words,
-                         pooled ? std::format(", {} thu'um slots to spend", budget + 1) : std::string(),
+                         open ? std::string() : std::string(", the thu'um pool is empty"),
                          max == 0 ? "no charge" : max == 1 ? "charges to Nah (half launch)" : "charges to Kest (full launch)");
 
             static const RE::BSFixedString scaleName("fJumpChargeScale");
@@ -151,10 +159,16 @@ namespace CB::feature::controller::charge {
             player->SetGraphVariableFloat(toApexName, v.toApex);
             player->SetGraphVariableFloat(vzName, v.vz);
 
+            static RE::TESShout* const shout = RE::TESForm::LookupByID<RE::TESShout>(kShout);
             for (const auto& [s, word] : signals) {
                 const bool answered = player->NotifyAnimationGraph(RE::BSFixedString(EventOf(s)));
                 if (s == Signal::Start) CastWord(player, 0);
                 if (s == Signal::Lock) CastWord(player, word);
+                if (s == Signal::Start) layer::Begin(layer::Shout::WhirlwindCharge, true);
+                if (s == Signal::Launch || s == Signal::Cancel) layer::End();
+                if (shout && s == Signal::Start) voice::Speak(*player, *shout, voice::Moment::StartLong);
+                if (shout && s == Signal::Launch && word >= 1)
+                    voice::Speak(*player, *shout, word >= 2 ? voice::Moment::EndLong : voice::Moment::EndShort);
                 LOG_INFO("charge jump: {} (word {}){}", EventOf(s), word, answered ? "" : " - no graph answered");
             }
         }
