@@ -172,8 +172,9 @@ namespace CB::core::debug {
           "Whirlwind Sprint charge jump",
           "For the player under bGroundStates and bShoutMovement: landing with Jump held charges a launch straight up, "
           "if two or more of Whirlwind Sprint's words are unlocked (it need not be equipped, and no shout timer runs). "
-          "Wuld fires as the charge starts, Nah at lock 1 (fChargeJumpLock1 of fChargeJumpTime), Kest at lock 2 "
-          "(fChargeJumpTime seconds, with Kest unlocked). Releasing before lock 2 gives the Nah launch, half of "
+          "Wuld comes as the charge starts, Nah at lock 1 (fChargeJumpLock1 of fChargeJumpTime), Kest at lock 2 "
+          "(fChargeJumpTime seconds, with Kest unlocked); the launch fires the reached word's spell, sound and "
+          "imagespace. Releasing before lock 2 gives the Nah launch, half of "
           "fChargeJumpHeight game units (fChargeJumpHoldMin of it released at once, all of it at the top of the hold); "
           "lock 2 gives all of it, times the graph's fJumpChargeScale. Falling back to the launch height does no fall "
           "damage. The graph sees fJumpChargeMeter, iJumpChargeWord, iJumpChargeWordMax, bJumpChargeApex, "

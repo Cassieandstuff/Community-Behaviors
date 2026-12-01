@@ -162,8 +162,7 @@ namespace CB::feature::controller::charge {
             static RE::TESShout* const shout = RE::TESForm::LookupByID<RE::TESShout>(kShout);
             for (const auto& [s, word] : signals) {
                 const bool answered = player->NotifyAnimationGraph(RE::BSFixedString(EventOf(s)));
-                if (s == Signal::Start) CastWord(player, 0);
-                if (s == Signal::Lock) CastWord(player, word);
+                if (s == Signal::Launch) CastWord(player, word);
                 if (s == Signal::Start) layer::Begin(layer::Shout::WhirlwindCharge, true);
                 if (s == Signal::Launch || s == Signal::Cancel) layer::End();
                 if (shout && s == Signal::Start) voice::Speak(*player, *shout, voice::Moment::StartLong);

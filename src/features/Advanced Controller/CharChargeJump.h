@@ -7,10 +7,11 @@
 ///        Jump held charges a launch straight up, its height set by how far the charge got.
 /// @note  Split by thread. The physics step (CharStateWrapper) runs the charge: it reads the gate and the graph's scale,
 ///        posts signals and publishes values. The main thread (Tick, after each input dispatch) refreshes the gate from
-///        the player's words, writes the graph variables, raises the graph events and casts the word's spell for its
-///        effects. Graph calls never run on the physics thread.
-/// @note  The words: Wuld fires when the charge starts, Nah at lock 1, Kest at lock 2. Released before lock 2, the launch
-///        is the Nah launch (half height), scaled a little by the hold; at lock 2 it is the full launch.
+///        the player's words, writes the graph variables, raises the graph events, speaks the words and fires the
+///        launch's word. Graph calls never run on the physics thread.
+/// @note  The words: Wuld as the charge starts, Nah at lock 1, Kest at lock 2. Released before lock 2, the launch is the
+///        Nah launch (half height), scaled a little by the hold; at lock 2 it is the full launch. Only the launch fires a
+///        spell: the reached word's (ShoutFire.h), its release sound and imagespace with it.
 /// @note  The voice is vanilla's own split (ShoutVoice.h): "Wuld" as the charge starts (the held shout's first word),
 ///        then "Nah" or "Nah Kest" at the launch.
 
@@ -18,9 +19,9 @@ namespace CB::feature::controller::charge {
 
     /// @brief What the physics step tells the main thread, in order.
     enum class Signal : std::uint8_t {
-        Start,    ///< the charge began (Wuld): JumpChargeStart, word 0's spell
-        Lock,     ///< a lock was reached (`word` 1 Nah, 2 Kest): JumpChargeLock, the word's spell
-        Launch,   ///< released: JumpChargeLaunch
+        Start,    ///< the charge began (Wuld): JumpChargeStart
+        Lock,     ///< a lock was reached (`word` 1 Nah, 2 Kest): JumpChargeLock
+        Launch,   ///< released at `word`: JumpChargeLaunch, that word's spell
         Cancel,   ///< the charge ended without a launch: JumpChargeCancel
         Apex,     ///< a charged launch stopped rising: JumpChargeApex
     };
