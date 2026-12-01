@@ -58,7 +58,7 @@ if(CB_STANDALONE)
 endif()
 FetchContent_Declare(HKY-SDK
     GIT_REPOSITORY https://github.com/Cassieandstuff/HKY-SDK.git
-    GIT_TAG        1c7019e3cde340f811d922f1e9526dc9cca87d01)
+    GIT_TAG        c6b7ecfe1a50547c6d0616cc58d407b767a47e0a)
 FetchContent_MakeAvailable(HKY-SDK)
 get_property(HKY_SCHEMA_DIR GLOBAL PROPERTY HKY_SCHEMA_SOURCE_DIR)
 

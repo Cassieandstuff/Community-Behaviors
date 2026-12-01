@@ -201,6 +201,7 @@ namespace CB::feature {
         using InputVariables = ps::ChooserVariables;
         using ps::kMovementMode, ps::kRotationMode, ps::kMovementState, ps::kGait, ps::kStance, ps::kIsStarting, ps::kIsPivoting;
         using ps::kJustLandedLight, ps::kJustLandedHeavy, ps::kShouldTurnInPlace, ps::kShouldSpinTransition, ps::kJustTraversed, ps::kDatabaseLOD;
+        using ps::kWalkedOff;
         using ps::kSlidePhase;
         using ps::kSpeed2D, ps::kTimeToLand, ps::IsBoolInput;
         constexpr int kInputs = ps::kChooserInputs, kRealInputs = ps::kChooserRealInputs;
@@ -601,6 +602,7 @@ namespace CB::feature {
             float airVz = 0;          ///< the vertical speed on the latest airborne frame, game units/s
             float airSpan = 0;        ///< seconds the movement mode has said air without a break (the latest air time)
             bool  wasAirborne = false;
+            bool  walkedOff = false;  ///< this air time began without a jump, and none has come since (MM_WalkedOff)
             float airFor = 0;         ///< seconds the controller has been airborne without a break
             float landedFor = -1;     ///< seconds since touching down, -1 = not landed since the last air time
             bool  heavy = false;
@@ -730,6 +732,11 @@ namespace CB::feature {
             } else if (m.landedFor >= 0.0f) {
                 m.landedFor += dt;
             }
+            /// @note Latched where the air time begins, so a jump launched mid-air (a coyote or double jump) clears it for
+            ///       the rest of the fall, and the jump's own airborne frames never read as a walk-off.
+            if (!air || jumping) m.walkedOff = false;
+            else if (!m.wasAirborne) m.walkedOff = true;
+            io[kWalkedOff]    = m.walkedOff ? 1 : 0;
             m.wasAirborne     = air;
             const bool landed = m.landedFor >= 0.0f && m.landedFor < kLandHold;
             io[kJustLandedLight] = landed && !m.heavy;
@@ -910,7 +917,7 @@ namespace CB::feature {
             static constexpr std::pair<int, const char*> kFlags[] = {
                 { kIsStarting, "starting" },    { kIsPivoting, "pivoting" },          { kJustLandedLight, "landed" },
                 { kJustLandedHeavy, "landed-heavy" }, { kShouldTurnInPlace, "turn-in-place" }, { kShouldSpinTransition, "spin" },
-                { kJustTraversed, "traversed" }
+                { kJustTraversed, "traversed" }, { kWalkedOff, "walked-off" }
             };
             for (const auto& [i, name] : kFlags)
                 if (in[i]) out += std::string(" ") + name;
