@@ -17,8 +17,8 @@ namespace CB::feature::controller {
 
     namespace {
 
-        /// @brief How water changes the profile: slower to speed up and to stop, no grip or dig-in (nothing to dig into),
-        ///        a slower turn of the body.
+        /// @brief How water changes the profile: slower to speed up and to stop, no grip, dig-in or reversal (nothing
+        ///        to dig into), a slower turn of the body.
         constexpr float kAccelScale    = 0.5f;
         constexpr float kFrictionScale = 0.6f;
         constexpr float kBrakingScale  = 0.5f;
@@ -43,6 +43,12 @@ namespace CB::feature::controller {
             p.brakingNoInput   *= kBrakingScale;
             p.brakingWithInput *= kBrakingScale;
             p.facingHalflife   *= kFacingScale;
+            p.turnRate         /= kFacingScale;
+            p.turnGrip         /= kFacingScale;
+            p.turnInPlaceRate  /= kFacingScale;
+            p.turnAccel        /= kFacingScale * kFacingScale;
+            p.turnInPlaceAccel /= kFacingScale * kFacingScale;
+            p.reverseAngle      = 0.0f;
             p.lateralGrip   = 0.0f;
             p.brakingGrip   = 0.0f;
             p.digInBraking  = 0.0f;
