@@ -43,10 +43,10 @@ namespace CB::core::discover {
     // the old per-actor "community_behaviors_cache\" subtree + ".br.hkx" rename AND the old split
     // Meshes\community_behaviors_cache\ (HKX) + community_behaviors\cache\ (txt) layout entirely.
     inline constexpr const char* kConsolidatedCacheDir = "community_behaviors_cache";
-    /// @brief Motion matching's warm-up cache in kConsolidatedCacheDir (CBMotionMatchingCache), kept across warm-ups.
-    /// @note Renamed with each change to the cache's class layout (CBMotionClip): the old file is never parsed under the new
-    ///       layout, and the resolver's sweep of the cache folder removes it.
-    inline constexpr const char* kMotionMatchingCacheFile = "motionmatching-v2.hkx";
+    /// @brief Motion matching's warm-up cache at the top of kConsolidatedCacheDir, kept across warm-ups: plain text in
+    ///        vanilla's single-file style (hky::anim::WriteMmCache), never read by the engine.
+    /// @note  Its first line versions it (hky::anim::kMmCacheFormat), so a layout change keeps the name.
+    inline constexpr const char* kMotionMatchingCacheFile = "motionmatchingdatasinglefile.txt";
 
     // A behavior/character serve key is "<folderRoot>/<subdir>/…/<file>.hkx" where folderRoot
     // is the actor's PROJECT folder root (dirname of the .hkx project the engine loads — every
