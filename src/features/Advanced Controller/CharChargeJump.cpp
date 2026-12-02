@@ -49,16 +49,13 @@ namespace CB::feature::controller::charge {
         namespace voice = CB::feature::shouts::voice;
         namespace layer = CB::feature::shouts::layer;
 
-        std::atomic<int>   g_wordMax{ 0 };
         std::atomic<float> g_scale{ 1.0f };
-        /// @brief Main thread, with the thu'um pool on: a charge is running. The gate stays open while it does, so the
-        ///        physics step's WordMax stays put until the launch pays for the words reached.
-        bool g_charging = false;
 
         struct Values {
-            float meter  = 0.0f;
-            int   word   = 0;
-            float vz     = 0.0f;
+            float meter   = 0.0f;
+            int   word    = 0;
+            int   wordMax = 0;
+            float vz      = 0.0f;
             bool  apex   = false;
             float toApex = 0.0f;
         };
@@ -123,24 +120,6 @@ namespace CB::feature::controller::charge {
                 v = g_values;
             }
 
-            const bool pooled = pool::On();
-            if (pooled) {
-                for (const auto& [s, word] : signals) {
-                    if (s == Signal::Start) g_charging = true;
-                    if (s == Signal::Launch) pool::AddDebt(WordCost(*player, word));
-                    if (s == Signal::Launch || s == Signal::Cancel) g_charging = false;
-                }
-            }
-
-            const int  words = UnlockedWords();
-            const int  gate  = words >= 3 ? 2 : words == 2 ? 1 : 0;
-            const bool open  = !pooled || g_charging || pool::CanShout();
-            const int  max   = open ? gate : 0;
-            if (const int was = g_wordMax.exchange(max, std::memory_order_relaxed); was != max)
-                LOG_INFO("charge jump: {} of Whirlwind Sprint's words unlocked{} - {}", words,
-                         open ? std::string() : std::string(", the thu'um pool is empty"),
-                         max == 0 ? "no charge" : max == 1 ? "charges to Nah (half launch)" : "charges to Kest (full launch)");
-
             static const RE::BSFixedString scaleName("fJumpChargeScale");
             float scale = 1.0f;
             if (!player->GetGraphVariableFloat(scaleName, scale) || !std::isfinite(scale) || scale < 0.0f) scale = 1.0f;
@@ -154,13 +133,14 @@ namespace CB::feature::controller::charge {
             static const RE::BSFixedString vzName("fJumpVelocityZ");
             player->SetGraphVariableFloat(meterName, v.meter);
             player->SetGraphVariableInt(wordName, v.word);
-            player->SetGraphVariableInt(wordMaxName, max);
+            player->SetGraphVariableInt(wordMaxName, v.wordMax);
             player->SetGraphVariableBool(apexName, v.apex);
             player->SetGraphVariableFloat(toApexName, v.toApex);
             player->SetGraphVariableFloat(vzName, v.vz);
 
             static RE::TESShout* const shout = RE::TESForm::LookupByID<RE::TESShout>(kShout);
             for (const auto& [s, word] : signals) {
+                if (s == Signal::Launch && pool::On()) pool::AddDebt(WordCost(*player, word));
                 const bool answered = player->NotifyAnimationGraph(RE::BSFixedString(EventOf(s)));
                 if (s == Signal::Launch) CastWord(player, word);
                 if (s == Signal::Start) layer::Begin(layer::Shout::WhirlwindCharge, true);
@@ -197,7 +177,19 @@ namespace CB::feature::controller::charge {
         return on;
     }
 
-    int WordMax() { return g_wordMax.load(std::memory_order_relaxed); }
+    int WordMax()
+    {
+        const int  words = UnlockedWords();
+        const int  gate  = words >= 3 ? 2 : words == 2 ? 1 : 0;
+        const bool open  = !pool::On() || pool::CanShout();
+        const int  max   = open ? gate : 0;
+        static std::atomic<int> logged{ -1 };
+        if (logged.exchange(max, std::memory_order_relaxed) != max)
+            LOG_INFO("charge jump: {} of Whirlwind Sprint's words unlocked{} - {}", words,
+                     open ? std::string() : std::string(", the thu'um pool is empty"),
+                     max == 0 ? "no charge" : max == 1 ? "charges to Nah (half launch)" : "charges to Kest (full launch)");
+        return max;
+    }
 
     float GraphScale() { return g_scale.load(std::memory_order_relaxed); }
 
@@ -207,10 +199,10 @@ namespace CB::feature::controller::charge {
         g_queue.emplace_back(s, word);
     }
 
-    void Publish(float meter, int word, float vz, bool apex, float toApex)
+    void Publish(float meter, int word, int wordMax, float vz, bool apex, float toApex)
     {
         std::scoped_lock lock(g_lock);
-        g_values = { meter, word, vz, apex, toApex };
+        g_values = { meter, word, wordMax, vz, apex, toApex };
     }
 
 }  // namespace CB::feature::controller::charge

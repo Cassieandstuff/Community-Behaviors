@@ -167,6 +167,7 @@ namespace CB::feature {
             float    chargeTime   = 0.0f;    ///< seconds since the charge started
             float    chargeMeter  = 0.0f;    ///< 0-1, capped at lock 1 without Kest
             int      chargeWord   = 0;       ///< the word reached: 0 Wuld, 1 Nah, 2 Kest
+            int      chargeMax    = 0;       ///< charge::WordMax() at the landing that started the charge, held to the landing after its launch
             bool     chargeLaunch = false;   ///< this flight is a charged launch's, until landing
             bool     chargeApex   = false;   ///< the charged launch has stopped rising
             float    toApex       = 0.0f;    ///< seconds to the apex, predicted at the charged launch
@@ -719,30 +720,32 @@ namespace CB::feature {
             AirStep(c, t, dt, false);
         }
 
-        /// @brief Whether a landing starts a charge: the player, the charge jump on, two or more words, Jump held.
-        bool ChargeOnLanding(const ::bhkCharacterController& c)
+        /// @brief The word a landing's charge can reach: the player, the charge jump on, Jump held, then charge::WordMax().
+        ///        0 = no charge.
+        int ChargeOnLanding(const ::bhkCharacterController& c)
         {
-            return ch::IsPlayer(&c) && ch::charge::On() && ch::charge::WordMax() > 0 && JumpInput::Get().Held();
+            return ch::IsPlayer(&c) && ch::charge::On() && JumpInput::Get().Held() ? ch::charge::WordMax() : 0;
         }
 
-        void StartCharge(Track& t)
+        void StartCharge(Track& t, int max)
         {
             t.charging     = true;
             t.chargeTime   = 0.0f;
             t.chargeMeter  = 0.0f;
             t.chargeWord   = 0;
+            t.chargeMax    = max;
             t.chargeLaunch = false;
             t.chargeApex   = false;
             t.windup       = -1.0f;
             ch::charge::Post(ch::charge::Signal::Start);
-            if (LogBudget()) LOG_INFO("charge jump: landed with Jump held - charging (up to word {})", ch::charge::WordMax());
+            if (LogBudget()) LOG_INFO("charge jump: landed with Jump held - charging (up to word {})", max);
         }
 
         /// @brief One step of a charge: the meter and its locks. Returns whether Jump was released (the launch).
         bool StepCharge(Track& t, float dt)
         {
             const ch::charge::Tunables& k   = ch::charge::Tune();
-            const int                   max = ch::charge::WordMax();
+            const int                   max = t.chargeMax;
             t.chargeTime += dt;
             t.chargeMeter = (std::min)(t.chargeTime / k.time, max >= 2 ? 1.0f : k.lock1);
             if (t.chargeWord < 1 && t.chargeMeter >= k.lock1) {
@@ -765,7 +768,7 @@ namespace CB::feature {
         void ChargeLaunch(::bhkCharacterController& c, Track& t, const ch::FloorVerdict& fv, float dt)
         {
             const ch::charge::Tunables& k     = ch::charge::Tune();
-            const float                 top   = ch::charge::WordMax() >= 2 ? 1.0f : k.lock1;
+            const float                 top   = t.chargeMax >= 2 ? 1.0f : k.lock1;
             const float                 hold  = std::clamp(t.chargeMeter / top, 0.0f, 1.0f);
             const float                 share = t.chargeWord >= 2 ? 1.0f : 0.5f * (k.holdMin + (1.0f - k.holdMin) * hold);
             const float                 scale = ch::charge::GraphScale();
@@ -1008,7 +1011,7 @@ namespace CB::feature {
                     ///       up within the step height (a hull caught on an edge); steep ground lands too, and slides.
                     if (fv.supportHits == 0 && !pogo) Stick(c, fv.stickDz);
                     EnterGrounded(c, t, Mode::Grounded, hky::locomotion::Name(land.change), fv, vz);
-                    if (ChargeOnLanding(c)) StartCharge(t);
+                    if (const int max = ChargeOnLanding(c); max > 0) StartCharge(t, max);
                     if (ch::Supported(fv)) SetSupportFrom(c, fv);
                     GroundStep(c, t, fv, dt, t.charging);
                 } else if (want == ::HK_CHARACTER_ON_GROUND && (fv.supportHits > 0 || fv.stickable)) {
@@ -1070,7 +1073,8 @@ namespace CB::feature {
             ch::PublishGroundNote(c, note);
             if (ch::IsPlayer(&c) && ch::charge::On())
                 ch::charge::Publish(t.charging ? t.chargeMeter : 0.0f, t.charging || t.chargeLaunch ? t.chargeWord : 0,
-                                    c.m_outVelocity(2) * kGameUnitsPerHavok, t.chargeApex, t.chargeLaunch ? t.toApex : 0.0f);
+                                    t.charging || t.chargeLaunch ? t.chargeMax : 0, c.m_outVelocity(2) * kGameUnitsPerHavok,
+                                    t.chargeApex, t.chargeLaunch ? t.toApex : 0.0f);
             if (ch::hud::On() && hull.valid && ch::IsControlled(&c)) PublishHud(c, t, hull, fv);
             t.lastState = static_cast<int>(c.m_context.getState());
         }
