@@ -66,6 +66,7 @@ src/                         CB's code. src/ is the plugin's private include roo
                              physics/ = the game's backends of HKY-SDK's runtime interfaces: GameWorld
                              (hky::physics::IPhysicsWorld over bhkWorld: rays, sweeps of a live collidable) and
                              GameGraph (hky::runtime::IBehaviorRuntime over an actor's graph variables and events).
+                             anim/ = the player's animation float slots by name (<platform/anim/FloatSlots.h>).
   features/<Owner>/          self-registered graph features (CB_REGISTER_FEATURE, CB::feature::), compiled
                              straight into the plugin; ERGate.h (the ER wildcard-gate hook) lives here too
   converter/                 the GLFW+ImGui Behavior Converter (BehaviorConverter.exe, CB::converter::);

@@ -9,5 +9,6 @@ void Check(bool ok, const std::string& what);
 
 void RunCompatTests();
 void RunQueryStatsTests();
+void RunFloatSlotTests();
 
 }  // namespace CB::config::tests

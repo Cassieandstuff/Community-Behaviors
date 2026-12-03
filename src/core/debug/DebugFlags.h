@@ -337,6 +337,10 @@ namespace CB::core::debug {
           "Runtime graph-variable trace",
           "Log live behavior-graph variable values (the classes/vars a debug/*.yaml probe names via its "
           "watch: list) per-frame ON CHANGE to a greppable file." },
+        { "float_slots", FlagKind::IniBool, "Debug", "bFloatSlots", false, false,
+          "Animation float slots",
+          "Log every float slot of the player's skeleton (its name and value, - when no clip writes it) when one changes, "
+          "at most four times a second. Third person only." },
         { "tracy", FlagKind::IniBool, "Debug", "bTracy", false, false,
           "Tracy profiler",
           "Start the Tracy profiler client built into the plugin: zones on every hook subscriber, the warm-up and motion "
