@@ -297,6 +297,8 @@ namespace CB {
         /// @note  Vanilla ships shared graphs over rigs of DIFFERENT bone order (dlc01 crossbow: plain vs
         ///        dwarven), so disagreement is reported via `ambiguous`, never fatal.
         RigBones BonesFor(const std::string& key) const;
+        /// @brief The tables of every rig that binds `key`, in BonesFor's order.
+        std::vector<const hky::common::BoneNameTable*> RigTablesFor(const std::string& key) const;
 
         // If BR serves the child a graph references (childRef is folderRoot-relative, e.g.
         // "Behaviors\1HM_Behavior.hkx"; graphKey is the referencing graph's serve key),

@@ -566,17 +566,19 @@ namespace CB {
                 const std::size_t  bi = skelWinner.at(rig);
                 boneTasks.push_back([&, r, bi] {
                     std::string err;
-                    auto names = schemaReg ? hky::decompile::ReadLayeredSkeletonBones(skelLayers(*r, bi), *schemaReg, *r, "animation", &err)
+                    std::vector<std::string> slots;
+                    auto names = schemaReg ? hky::decompile::ReadLayeredSkeletonBones(skelLayers(*r, bi), *schemaReg, *r, "animation", &err, &slots)
                                            : std::nullopt;
                     if (!names) {
                         LOG_WARN("Resolver: rig '{}' ({}) has no animation skeleton bones{}", *r, bundles[bi].stem, err.empty() ? "" : ": " + err);
                         return;
                     }
                     hky::common::BoneNameTable tbl;
-                    tbl.names = std::move(*names);
-                    const std::size_t nBones = tbl.names.size();
+                    tbl.names      = std::move(*names);
+                    tbl.floatSlots = std::move(slots);
+                    const std::size_t nBones = tbl.names.size(), nSlots = tbl.floatSlots.size();
                     { std::lock_guard<std::mutex> lk(tblMu); m_skeletons[*r] = std::move(tbl); }
-                    LOG_INFO("Resolver: rig '{}' = {} bone(s) from '{}'.", *r, nBones, bundles[bi].stem);
+                    LOG_INFO("Resolver: rig '{}' = {} bone(s), {} float slot(s) from '{}'.", *r, nBones, nSlots, bundles[bi].stem);
                 });
             }
             if (skelExec && *skelExec && boneTasks.size() > 1) (*skelExec)(std::move(boneTasks));
@@ -955,6 +957,10 @@ namespace CB {
             if (const RigBones rb = BonesFor(outKey); rb.table) {
                 in += "rig\t" + rb.rig + '\n';
                 for (const auto& b : rb.table->names) in += b + '\n';
+                for (const auto* t : RigTablesFor(outKey)) {
+                    in += "slots\n";
+                    for (const auto& s : t->floatSlots) in += s + '\n';
+                }
             }
             srcHash[i] = Fnv64(in);
             if (!prior.current) continue;
@@ -999,14 +1005,32 @@ namespace CB {
                 // INVERSE MEMBRANE: resolve this clip's per-track bone references through the rig of the
                 // characters that play it (BonesFor — the same lookup the graph compile uses), so its
                 // hkaAnimationBinding.transformTrackToBoneIndices follows the actor's bones by name.
-                const std::vector<std::string>* boneNames = nullptr;
+                const std::vector<std::string>* boneNames  = nullptr;
+                const std::vector<std::string>* floatSlots = nullptr;
                 if (const RigBones rb = BonesFor(outKey); rb.table) {
-                    boneNames = &rb.table->names;
+                    boneNames  = &rb.table->names;
+                    floatSlots = &rb.table->floatSlots;
+                    /// @note Every rig that plays the clip reads its float tracks by the one number compiled here, so a
+                    ///       rig with another slot at that number would be driven by the wrong track. A rig without that
+                    ///       number is fine: the engine skips it.
+                    for (const auto& track : def.floatTracks) {
+                        const auto at = std::find(floatSlots->begin(), floatSlots->end(), track.name) - floatSlots->begin();
+                        if (at == static_cast<std::ptrdiff_t>(floatSlots->size())) continue;
+                        for (const auto* t : RigTablesFor(outKey)) {
+                            if (at >= static_cast<std::ptrdiff_t>(t->floatSlots.size()) || t->floatSlots[static_cast<std::size_t>(at)] == track.name) continue;
+                            failed.fetch_add(1, std::memory_order_relaxed);
+                            LOG_ERROR("Community Behaviors: native animation compile FAILED '{}': its rigs disagree on float slot {}: '{}' in '{}', '{}' in "
+                                      "another. Give both skeletons the same slots in the same order.",
+                                      outKey, at, track.name, rb.rig, t->floatSlots[static_cast<std::size_t>(at)]);
+                            return;
+                        }
+                    }
                     if (rb.ambiguous)
                         LOG_WARN("Resolver: animation '{}' binds rigs that disagree on bone order — tracks resolve "
                                  "against '{}'.", outKey, rb.rig);
                 }
-                const auto r   = hky::anim::CompileAnimation(def, 30, hky::codec::HKXHeader::SkyrimSE(), boneNames);
+                const auto r   = hky::anim::CompileAnimation(def, 30, hky::codec::HKXHeader::SkyrimSE(), boneNames, floatSlots);
+                for (const auto& w : r.warnings) LOG_WARN("Resolver: animation '{}': {}.", outKey, w);
                 if (!r.ok) {
                     failed.fetch_add(1, std::memory_order_relaxed);
                     LOG_ERROR("Community Behaviors: native animation compile FAILED '{}': {}", outKey, r.error);
@@ -1570,6 +1594,15 @@ namespace CB {
         if (const auto* who = m_rigIndex.CharactersFor(NormalizeKey(key)))
             for (const hky::skeleton::BoundCharacter& c : *who)
                 if (m_skeletonSources.contains(NormalizeKey(c.rig))) out.emplace_back(c.character, c.rig);
+        return out;
+    }
+
+    std::vector<const hky::common::BoneNameTable*> Resolver::RigTablesFor(const std::string& key) const
+    {
+        std::vector<const hky::common::BoneNameTable*> out;
+        if (const std::vector<std::string>* rigs = m_rigIndex.RigsFor(NormalizeKey(key)))
+            for (const std::string& r : *rigs)
+                if (const auto t = m_skeletons.find(r); t != m_skeletons.end()) out.push_back(&t->second);
         return out;
     }
 
