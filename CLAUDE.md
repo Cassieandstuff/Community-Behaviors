@@ -109,7 +109,7 @@ features/                    authored FEATURE BUNDLES as data — not code (that
                              JSON configs {"targets": [{"path" or "under" (every animation below a prefix), "field",
                              "values"}]} keyed by a file's path inside the
                              bundle, writing the fields HKY-SDK's schema/metadata/injectables.json allows per file kind (today:
-                             animation -> curves, motionTarget, preload; anything else fails the build). A hand-authored
+                             animation -> curves, floatTracks, motionTarget, preload; anything else fails the build). A hand-authored
                              curve replaces the measured curve of its name.
 include/ + API/              the public CB-API facade (<CB-API.h>) + its INTERFACE target and drift-gate
                              (cb-api-check). Consumed by Skyrim Content Tools (FetchContent, API-only, pinned by

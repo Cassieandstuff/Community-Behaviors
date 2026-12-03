@@ -10,6 +10,7 @@
 #include <features/Advanced Input/Input.h>
 #include <features/Camera/CameraLock.h>
 #include <features/Camera/CameraRules.h>
+#include <features/Camera/CameraTracks.h>
 #include <features/Camera/CameraZoom.h>
 #include <platform/startup/Startup.h>
 
@@ -228,6 +229,19 @@ namespace CB::feature::controller::config {
             if (changed) camera::zoom::Set(s);
 
             ImGuiMCP::Separator();
+            ImGuiMCP::Text("Animation camera tracks");
+            ImGuiMCP::TextDisabled("Animations may move the camera while they play. Off, that part of the camera stays yours.");
+            camera::tracks::Settings ts        = camera::tracks::Current();
+            bool                     trackEdit = false;
+            trackEdit |= ImGuiMCP::Checkbox("Distance", &ts.boom);
+            ImGuiMCP::SameLine();
+            trackEdit |= ImGuiMCP::Checkbox("Field of view", &ts.fov);
+            ImGuiMCP::SameLine();
+            trackEdit |= ImGuiMCP::Checkbox("Shoulder offset", &ts.shoulder);
+            trackEdit |= ImGuiMCP::SliderFloat("Ease (s)", &ts.settle, 0.0f, 1.0f, "%.2f");
+            if (trackEdit) camera::tracks::Set(ts);
+
+            ImGuiMCP::Separator();
             ImGuiMCP::Text("Combat target lock");
             ImGuiMCP::TextDisabled("Locked: the hostiles fighting you are framed with you, the camera faces the fight and you strafe "
                                    "toward the nearest. Hold the look stick away to break it; a hit re-arms it.");
@@ -260,6 +274,7 @@ namespace CB::feature::controller::config {
 
             if (ImGuiMCP::Button("Save")) {
                 camera::zoom::Save();
+                camera::tracks::Save();
                 camera::lock::Save();
             }
             ImGuiMCP::Separator();

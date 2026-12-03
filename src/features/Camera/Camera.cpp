@@ -4,8 +4,10 @@
 #include "CameraRig.h"
 #include "CameraLock.h"
 #include "CameraRules.h"
+#include "CameraTracks.h"
 #include "CameraZoom.h"
 #include "TargetMarkers.h"
+#include "TrackSmoothing.h"
 
 #include "features/Advanced Controller/CharLoad.h"
 #include "features/Advanced Controller/CharSweep.h"
@@ -57,8 +59,14 @@ namespace CB::feature::camera {
             static REL::VariantID        Table() { return RE::VTABLE_ThirdPersonState[0]; }
             static std::size_t           Index() { return REL::Relocate<std::size_t>(0xD, 0xD, 0xE); }
         };
+        struct EndSlot {
+            static constexpr const char* name = "ThirdPersonState::End";
+            static REL::VariantID        Table() { return RE::VTABLE_ThirdPersonState[0]; }
+            static std::size_t           Index() { return REL::Relocate<std::size_t>(0x2, 0x2, 0x2); }
+        };
         using Update       = hooks::VirtualSlot<UpdateSlot, void(RE::ThirdPersonState*, RE::BSTSmartPointer<RE::TESCameraState>*)>;
         using FreeRotation = hooks::VirtualSlot<FreeRotationSlot, void(RE::ThirdPersonState*, bool)>;
+        using End          = hooks::VirtualSlot<EndSlot, void(RE::ThirdPersonState*)>;
 
         constexpr float  kPi       = 3.14159265f;
         constexpr float  kTwoPi    = 6.2831853f;
@@ -171,8 +179,8 @@ namespace CB::feature::camera {
             bool                  comInit = false;
             bool                  seeded = false;
             int                   seeds  = 0;
-            float                 fovBase  = 0.0f;    ///< the world FOV before a camera rule took it
-            bool                  fovOwned = false;   ///< a camera rule holds the world FOV
+            float                 fovBase  = 0.0f;    ///< the world FOV before a camera rule or track took it
+            bool                  fovOwned = false;   ///< a camera rule or track holds the world FOV
             bool                  zoomInit   = false;
             bool                  zoomPinned = false;   ///< vanilla's zoom offset was pinned last frame: what moved it since is the wheel
             float                 zoom       = 0.0f;    ///< the boom's length shown, game units (the pitch zoom left out)
@@ -195,6 +203,12 @@ namespace CB::feature::camera {
         };
         Live       g_live;
         std::mutex g_lock;
+
+        /// @pre `g_lock` held.
+        void ReleaseFov(RE::PlayerCamera& camera, Live& l)
+        {
+            if (std::exchange(l.fovOwned, false)) camera.GetRuntimeData2().worldFOV = l.fovBase;
+        }
 
         /// @brief What ControlYaw hands out, stamped with the camera frame that wrote it.
         std::atomic<float>  g_yaw{ 0.0f };
@@ -332,7 +346,8 @@ namespace CB::feature::camera {
             const float bodyTarget = clip ? 1.0f : 0.0f;
             /// @note Re-entering third person (or the first frame) starts from what vanilla shows: the body's heading
             ///       and pitch plus any free-rotation offset left over.
-            if (!l.seeded || dt > kStale) {
+            const bool restart = !l.seeded || dt > kStale;
+            if (restart) {
                 l.view.yaw   = Wrap2Pi(heading + (tps->freeRotationEnabled ? tps->freeRotation.x : 0.0f));
                 l.view.pitch = std::clamp(player->data.angle.x - (tps->freeRotationEnabled ? tps->freeRotation.y : 0.0f), -kMaxPitch, kMaxPitch);
                 l.rig        = {};
@@ -355,6 +370,8 @@ namespace CB::feature::camera {
             }();
             const rules::ModifierState& cam   = ruled.state;
             const auto                  shape = [&](rules::Output o, float base) { return cam.Shape(rules::Index(o), base); };
+            /// @note What the player's clips author (CameraTracks), added after the rules: an offset on the camera they leave.
+            const tracks::Values        authored = tracks::Step(dt, restart);
 
             /// @note CB turns the view by the look input itself (the rig's Orientation stage, by time), so the view
             ///       is the camera's own rather than vanilla's free-rotation offset; vanilla's HandleLookInput is fed no
@@ -501,6 +518,8 @@ namespace CB::feature::camera {
             boomIn.rotation   = basis;
             boomIn.shoulder.x = shape(rules::Output::ShoulderX, shape(rules::Output::ShoulderScale, boomIn.shoulder.x));
             boomIn.shoulder.z = shape(rules::Output::ShoulderZ, shape(rules::Output::ShoulderScale, boomIn.shoulder.z));
+            boomIn.shoulder.x += authored.shoulderX;
+            boomIn.shoulder.z += authored.shoulderZ;
 
             /// @note The zoom's range is vanilla's wheel range (fVanityModeMinDist..MaxDist) unless a rule sets it, scaled,
             ///       capped; with no zoom rule its goal is the player's preferred distance. A wheel move holds until the
@@ -528,6 +547,9 @@ namespace CB::feature::camera {
             l.zoomGoal = std::clamp(l.zoomGoal, zmin, zmax);
             l.zoom     = zs.halflife > 0.0f ? rig::Damp(l.zoom, l.zoomGoal, zs.halflife, dt) : l.zoomGoal;
             zoom::PublishShown(l.zoom);
+            /// @note The authored boom stays out of the zoom itself, so the wheel, the first-person switch and the menu's
+            ///       "Set current" keep seeing the player's own length.
+            const float boomLength = tracks::BoomLength(l.zoom, authored.boom, zmin, zmax);
 
             /// @note Combat framing (CameraLock): each candidate the anchor can see eases in, the rest ease out; the anchor
             ///       leans toward them and the boom pulls back to fit them, over the zoom and past any rule's range, up to
@@ -568,13 +590,13 @@ namespace CB::feature::camera {
             const rig::FramingOut framing = rig::StepFraming({}, { follow, points, basis, boomIn.shoulder, tanH, tanH * 9.0f / 16.0f });
             l.fightCentre  = framing.centre;
             l.fightWeight  = framing.weight;
-            const float extraGoal = locked.engaged && framing.weight > 0.0f ? (std::max)(0.0f, (std::min)(framing.distance, ls.maxDistance) - l.zoom) : 0.0f;
+            const float extraGoal = locked.engaged && framing.weight > 0.0f ? (std::max)(0.0f, (std::min)(framing.distance, ls.maxDistance) - boomLength) : 0.0f;
             l.framingExtra = rig::Damp(l.framingExtra, extraGoal, 0.3f, dt);
             lock::PublishPrimary(locked.engaged && havePrimary, primary.x, primary.y);
 
             const rig::Vec3 anchor = follow + framing.shift;
             boomIn.anchor          = anchor;
-            boomIn.distance = (std::max)(0.0f, l.zoom + l.framingExtra + tps->pitchZoomOffset);
+            boomIn.distance = (std::max)(0.0f, boomLength + l.framingExtra + tps->pitchZoomOffset);
             const rig::BoomOut boom = rig::StepBoom(profile.boom, boomIn);
 
             /// @note Two legs: the shoulder can reach through a wall the player stands against, where a sweep starting at
@@ -652,20 +674,33 @@ namespace CB::feature::camera {
                 node->Update(update);
             }
 
-            /// @note A rule's FOV is laid on the FOV it found when it took hold, and that FOV is put back once every FOV rule
-            ///       has eased out.
+            /// @note A rule's or track's FOV is laid on the FOV it found when it took hold, and that FOV is put back once
+            ///       every one has eased out (or third person ends: OnEnd).
             float&     worldFov = camera->GetRuntimeData2().worldFOV;
             const bool fovRule  = cam.weight[rules::Index(rules::Output::Fov)] > 0.0f || cam.value[rules::Index(rules::Output::FovScale)] != 1.0f;
-            if (fovRule) {
+            if (fovRule || std::fabs(authored.fov) > 0.01f) {
                 if (!l.fovOwned) l.fovBase = worldFov, l.fovOwned = true;
-                worldFov = shape(rules::Output::FovScale, shape(rules::Output::Fov, l.fovBase));
-            } else if (l.fovOwned) {
-                worldFov   = l.fovBase;
-                l.fovOwned = false;
+                constexpr float kMinFov = 10.0f, kMaxFov = 170.0f;
+                worldFov = std::clamp(shape(rules::Output::FovScale, shape(rules::Output::Fov, l.fovBase)) + authored.fov, kMinFov, kMaxFov);
+            } else {
+                ReleaseFov(*camera, l);
             }
 
             g_yaw.store(l.view.yaw, std::memory_order_relaxed);
             g_at.store(Seconds(now), std::memory_order_release);
+        }
+
+        /// @note First person, killcams and the rest show the same world FOV, so a FOV CB laid on it must not outlive third person.
+        /// @note A full zoom-in ends the state from inside OnUpdate, which holds the lock already.
+        void OnEnd(End::Next next, RE::ThirdPersonState* tps)
+        {
+            auto* camera = RE::PlayerCamera::GetSingleton();
+            if (camera && Owns(tps)) {
+                std::unique_lock lock(g_lock, std::defer_lock);
+                if (!t_inOwnedUpdate) lock.lock();
+                ReleaseFov(*camera, g_live);
+            }
+            next(tps);
         }
 
         /// @note Vanilla allows free rotation only while sheathed and standing, and leaving it turns the body to the
@@ -746,6 +781,7 @@ namespace CB::feature::camera {
 
         [[maybe_unused]] const bool s_vanillaCaster = VanillaCaster::Subscribe(&OnVanillaCaster, hooks::Priority::Normal, "Camera", "camera");
         [[maybe_unused]] const bool s_update       = Update::Subscribe(&OnUpdate, hooks::Priority::Normal, "Camera", "camera");
+        [[maybe_unused]] const bool s_end          = End::Subscribe(&OnEnd, hooks::Priority::Normal, "Camera", "camera");
         [[maybe_unused]] const bool s_freeRotation = FreeRotation::Subscribe(&OnFreeRotation, hooks::Priority::Normal, "Camera", "camera");
         [[maybe_unused]] const bool s_aimPick      = AimPickFree::Subscribe(&OnAimPickFree, hooks::Priority::Normal, "Camera", "camera");
         [[maybe_unused]] const bool s_mountPush    = MountPush::Subscribe(&OnMountPush, hooks::Priority::Normal, "Camera", "camera");
