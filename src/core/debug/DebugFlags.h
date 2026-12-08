@@ -283,8 +283,9 @@ namespace CB::core::debug {
           "switch is dead-blended over the switches still blending (up to 4 at once): the old clip's pose coasts at its "
           "velocity, slowing with an MM_BlendDecay halflife (default 0.1 s), while the new one blends in over "
           "MM_BlendTimeGround seconds (default 0.2), MM_BlendTimeLand just landed (0.2), MM_BlendTimeJump rising in the "
-          "air (0.15) or MM_BlendTimeAir (0.2); 0 = hard cuts. The root takes the new pose at once, the legs and feet in "
-          "0.3 of the time. A pick's stretch of motion stays banned for MM_ReselectTime seconds (default 0.3). Without "
+          "air (0.15) or MM_BlendTimeAir (0.2); 0 = hard cuts. The root takes the new pose at once; the bones the search "
+          "matches on (the feature channels' bone sets: the feet and the pelvis) and every bone up their parent chains in "
+          "0.3 of the time, the rest in all of it. A pick's stretch of motion stays banned for MM_ReselectTime seconds (default 0.3). Without "
           "the add-on it does nothing. Prototype." },
         { "foot_ik", FlagKind::IniBool, "FootIk", "bEnable", false, false,
           "FABRIK foot IK",

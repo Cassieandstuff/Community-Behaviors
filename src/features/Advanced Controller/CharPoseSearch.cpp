@@ -287,9 +287,12 @@ namespace CB::feature::controller::motion {
                        arm.bone[1], skeleton->m_bones.getSize(), bones);
         }
 
-        /// @brief The blend's per-bone time shares (GASP Mover's FastFeet_InstantRoot) for `context`'s animation skeleton,
-        ///        when it is not the one last resolved: the root at once, the legs and feet in 0.3 of the time.
-        void ResolveProfile(BlendSlot& slot, const ::hkbContext& context)
+        /// @brief The blend's per-bone time shares for `context`'s animation skeleton, when it is not the one last resolved:
+        ///        the bones `node`'s feature channels are bound to (their character properties, as this character states
+        ///        them) and every bone up their parent chains in loco::kChainShare of the time, the root bone at once, the
+        ///        rest in all of it (loco::FeatureChains, loco::ChainShares).
+        /// @note  Without a description (no template) it falls back to GASP Mover's FastFeet_InstantRoot.
+        void ResolveProfile(BlendSlot& slot, const ::hkbContext& context, const PoseSearchGenerator& node)
         {
             const ::hkbCharacterSetup* setup    = context.m_character ? context.m_character->m_setup.val() : nullptr;
             const ::hkaSkeleton*       skeleton = setup ? setup->m_animationSkeleton.val() : nullptr;
@@ -298,6 +301,22 @@ namespace CB::feature::controller::motion {
             std::vector<float>& scale = slot.blend.timeScale;
             scale.clear();
             if (!skeleton) return;
+            if (const std::optional<NodeDescription> desc = node.Describe(context); desc && !desc->rig.bones.empty()) {
+                std::vector<std::string> names;
+                std::vector<int>         parents;
+                for (const auto& b : desc->rig.bones) names.push_back(b.name), parents.push_back(b.parent);
+                const std::vector<loco::BlendChain> chains = loco::FeatureChains(desc->spec);
+                scale = loco::ChainShares(names, parents, chains, desc->spec.rootBone);
+                static std::atomic<int> logs{ 0 };
+                if (logs.fetch_add(1, std::memory_order_relaxed) < kMaxSlotLogs) {
+                    std::string fast;
+                    for (std::size_t b = 0; b < names.size() && b < scale.size(); ++b)
+                        if (scale[b] < 1.0f) fast += std::format("{}'{}' {:.1f}", fast.empty() ? "" : ", ", names[b], scale[b]);
+                    LOG_INFO("motion matching: blend chains for hkbCharacter {} ({} bones): {}", static_cast<const void*>(context.m_character),
+                             names.size(), fast);
+                }
+                return;
+            }
             const loco::BlendProfile& profile = loco::FastFeetInstantRoot();
             scale.reserve(static_cast<std::size_t>(skeleton->m_bones.getSize()));
             for (int b = 0; b < skeleton->m_bones.getSize(); ++b) {
@@ -740,7 +759,7 @@ namespace CB::feature::controller::motion {
             b.Reset(0, m_currentIndex);
             return;
         }
-        ResolveProfile(slot, context);
+        ResolveProfile(slot, context, *this);
         ::hkQsTransform*       out  = output.accessPoseLocal();
         std::vector<loco::Bone>& pose = slot.pose;
         pose.resize(static_cast<std::size_t>(bones));
