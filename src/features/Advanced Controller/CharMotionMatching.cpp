@@ -16,7 +16,7 @@
 #include <platform/relay/Relay.h>
 #include <hky/compile/MotionMatchingCache.h>
 #include <hky/decompile/BehaviorDecompile.h>
-#include <hky/locomotion/BodyYaw.h>
+#include <hky/locomotion/RootTurn.h>
 #include <hky/locomotion/PoseSearch.h>
 #include <core/discover/ServeKey.h>
 #include <core/resolve/CacheKey.h>
@@ -1267,7 +1267,7 @@ namespace CB::feature {
         }
         s.playingClip            = step.clip;
         s.playingTime            = step.time;
-        /// @note The clips' root turn, blended as the node blends the pose, for the body's yaw (TakeRootTurn).
+        /// @note The clips' root turn, blended as the node blends the pose, for the turn in place (TakeRootTurn).
         {
             if (restart) s.turn.Reset();
             const float blendTime = SituationBlendTime(node, in[kMovementMode] == 1, in[kJustLandedLight] || in[kJustLandedHeavy], VerticalSpeed(actor));
