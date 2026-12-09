@@ -14,6 +14,7 @@
 
 #include <features/Camera/Camera.h>
 #include <features/Camera/CameraLock.h>
+#include <hky/locomotion/BodyYaw.h>
 #include <hky/locomotion/Horse.h>
 #include <platform/game/Movement.h>
 #include <platform/hooks/Override.h>
@@ -657,20 +658,32 @@ namespace CB::feature::controller {
             component::Apply(*player, cf);
             in   = cf.input;
             caps = cf.caps;
+            const float simBefore = s.yaw;
             move::Step(s, in, caps, cf.profile, pos.x, pos.y, deltaTime);
-            /// @note GASP's turn in place: a TurnInPlace clip turns the body by its own root, which its feet step to.
-            ///       Standing, the clip's root yaw since the last frame is this frame's turn and the model's facing spring
-            ///       waits; the desired facing stays, so the query still asks for the rest of the turn.
-            if (float rootTurn = 0.0f; !in.airborne && std::hypot(s.vx, s.vy) < cf.profile.facingMinSpeed &&
-                                       motion::RootTurn(player->GetFormID(), rootTurn)) {
-                s.yaw     = heading + rootTurn;
-                s.yawRate = deltaTime > 0.0f ? rootTurn / deltaTime : 0.0f;
+            /// @note The body shown (hky::locomotion::StepBodyYaw): the model's facing, except where the playing clips' roots
+            ///       turn (pivots, turning starts), which turn it their own way until the facing pulls it back. GASP's turn
+            ///       in place goes further: standing, a TurnInPlace clip's root turn is the facing's turn, the model's facing
+            ///       spring waits, and the desired facing stays, so the query still asks for the rest of the turn.
+            float body     = s.yaw;
+            float clipTurn = 0.0f;
+            bool  inPlace  = false;
+            if (motion::TakeRootTurn(player->GetFormID(), clipTurn, inPlace)) {
+                if (inPlace && !in.airborne && std::hypot(s.vx, s.vy) < cf.profile.facingMinSpeed) {
+                    s.yaw     = heading + clipTurn;
+                    s.yawRate = deltaTime > 0.0f ? clipTurn / deltaTime : 0.0f;
+                    body      = s.yaw;
+                } else {
+                    hky::locomotion::BodyYawTuning bodyTuning;
+                    bodyTuning.halflife = cf.profile.bodyHalflife;
+                    bodyTuning.maxLead  = cf.profile.bodyMaxLead;
+                    body                = hky::locomotion::StepBodyYaw(heading, simBefore, s.yaw, clipTurn, bodyTuning, deltaTime);
+                }
             }
 
             const float speed = std::hypot(s.vx, s.vy);
             out->speed        = speed;
             out->angles[2]    = 0.0f;
-            Face(out, heading, s.yaw, speed > 0.5f ? std::atan2(s.vx, s.vy) : kNoDirection, deltaTime);
+            Face(out, heading, body, speed > 0.5f ? std::atan2(s.vx, s.vy) : kNoDirection, deltaTime);
             es = EngineSpeed{ true, engineFull, speed, engineDir, out->angles[2] };
 
             move::Publish(player->GetFormID(), move::Snapshot{ s, in, caps, cf.profile, pos.x, pos.y });

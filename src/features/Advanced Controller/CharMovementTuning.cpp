@@ -27,6 +27,8 @@ namespace CB::feature::controller::tuning {
             Field{ "fBrakingWithInput", "Braking with input (over the cap)", "units/s^2", &Profile::brakingWithInput, 1.0f, 5000.0f },
             Field{ "fBrakingFrictionFactor", "Braking friction factor", "x friction", &Profile::brakingFrictionFactor, 1.0f, 5.0f },
             Field{ "fFacingHalflife", "Facing halflife", "s", &Profile::facingHalflife, 1.0f, 1.0f },
+            Field{ "fBodyHalflife", "Body follows the facing (0 = the clips turn nothing)", "s", &Profile::bodyHalflife, 1.0f, 2.0f },
+            Field{ "fBodyMaxLead", "Body's lead off the facing", "deg", &Profile::bodyMaxLead, kDeg, 180.0f },
             Field{ "fTurnInPlaceRate", "Turn in place rate", "deg/s", &Profile::turnInPlaceRate, kDeg, 720.0f },
             Field{ "fAirTurnRate", "Air turn rate", "deg/s", &Profile::airTurnRate, kDeg, 720.0f },
             Field{ "fLateralGrip", "Lateral grip (0 = off)", "units/s^2", &Profile::lateralGrip, 1.0f, 5000.0f },
