@@ -77,7 +77,14 @@ namespace CB::feature::input {
             g_historyCount           = (std::min)(g_historyCount + 1, kInputHistory);
         }
 
-        loco::StickSample StickOf(const InputSnapshot& s) { return { s.time, s.moveX, s.moveY, s.hasHeading, s.heading }; }
+        /// @brief A snapshot as the shared input history's sample: the world direction (its heading, read with that
+        ///        instant's camera) at the stick's length.
+        loco::StickSample StickOf(const InputSnapshot& s)
+        {
+            if (!s.hasHeading) return { s.time, 0.0f, 0.0f };
+            const float len = (std::min)(1.0f, std::sqrt(s.moveX * s.moveX + s.moveY * s.moveY));
+            return { s.time, len * std::sin(s.heading), len * std::cos(s.heading) };
+        }
 
         double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
@@ -203,7 +210,7 @@ namespace CB::feature::input {
             InputSnapshot past;
             for (int i = 0; History(i, past); ++i)
                 if (past.time < first.time) sticks[n++] = StickOf(past);
-            return loco::StickIntent(sticks.data(), n, first.time, memory, heading, when);
+            return loco::PressHeading(sticks.data(), n, first.time, memory, heading, when);
         }
 
         /// @brief `fCBIntentAngle` (degrees clockwise from the facing, of the stick meant within 0.1 s; held when there is

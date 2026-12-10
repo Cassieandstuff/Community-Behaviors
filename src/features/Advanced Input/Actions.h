@@ -59,7 +59,7 @@ namespace CB::feature::input {
     struct Request {
         ActionId      action       = kNoAction;
         InputSnapshot press;              ///< as it was pressed
-        /// @brief The stick the player meant at the press, from the input history (locomotion::StickIntent): the newest
+        /// @brief The stick the player meant at the press, from the input history (locomotion::PressHeading): the newest
         ///        firm stick within the press's stick memory, so a press as a flick springs back still has it.
         bool          hasIntent    = false;
         float         intent       = 0.0f;   ///< world heading, radians
