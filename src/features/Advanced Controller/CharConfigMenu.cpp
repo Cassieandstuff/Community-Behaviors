@@ -8,6 +8,7 @@
 
 #include <features/Advanced Dodge/Dodge.h>
 #include <features/Advanced Input/Input.h>
+#include <features/Advanced Input/Timeline.h>
 #include <features/Camera/CameraLock.h>
 #include <features/Camera/CameraRules.h>
 #include <features/Camera/CameraTracks.h>
@@ -158,6 +159,7 @@ namespace CB::feature::controller::config {
                                   "relative to the camera, as one of 8 ways around the body (no input: a backstep). Changes apply "
                                   "at once; Save writes settings.ini [Dodge]. Needs bAdvancedDodge and bAdvancedInput.");
             ImGuiMCP::Text("Last: %s", dodge::Status().c_str());
+            ImGuiMCP::Text("Timeline: %s", input::TimelineStatus().c_str());
             ImGuiMCP::Separator();
 
             dodge::Settings s       = dodge::Current();
@@ -183,6 +185,15 @@ namespace CB::feature::controller::config {
                 ImGuiMCP::TextDisabled("Two pushes the same way, each from rest (keys or stick).");
                 break;
             }
+
+            ImGuiMCP::SeparatorText("Buffer");
+            changed |= ImGuiMCP::SliderFloat("Buffer window (s)", &s.bufferWindow, 0.0f, 0.5f, "%.2f");
+            ImGuiMCP::TextDisabled("A press waits this long for the graph to take it: late in a dodge, it chains the next.");
+            if (s.trigger == loco::DodgeTrigger::DedicatedKey)
+                changed |= ImGuiMCP::Checkbox("Hold buffer (a held key waits until released)", &s.holdBuffer);
+            changed |= ImGuiMCP::Checkbox("The graph decides when a press comes out", &s.graphBuffer);
+            changed |= ImGuiMCP::SliderFloat("Stick memory (s)", &s.stickMemory, 0.0f, 0.5f, "%.2f");
+            ImGuiMCP::TextDisabled("A press goes where the stick pointed this long before it: a flick springing back still counts.");
 
             ImGuiMCP::SeparatorText("Stamina");
             static const char* const kModes[] = { "Points", "Percent of maximum" };

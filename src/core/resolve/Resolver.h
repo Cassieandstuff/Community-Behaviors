@@ -391,8 +391,28 @@ namespace CB {
             std::filesystem::path                                 file;
             std::uint64_t                                         size  = 0;
             std::uint64_t                                         stamp = 0;   ///< packed: CRC-32; on disk: mtime
+            std::string                                           stem;        ///< the bundle it comes from
+            std::string                                           source;      ///< packed: its path in `arc` when not outKey (a patch's)
+            /// @brief Patch files over it (`<clip>.hkx.patch.yaml`), lowest bundle first.
+            std::vector<NativeAnim>                               patches;
+            /// @brief Compiled only because it is patched: its own bundle does not opt into animation compile.
+            bool                                                  patchedOnly = false;
         };
-        /// @brief Collected in Init from opted-in bundles (manifest compile_animations=true). Immutable after Init().
+        /// @brief A source's text, read now: the clip's or one patch's.
+        static std::optional<std::string> ReadNativeAnim(const NativeAnim& a);
+        /// @brief Every whole clip's patches, from every bundle, put on it by load order; a clip no opted-in bundle carries
+        ///        joins m_nativeAnims from the highest bundle below its patches.
+        void BindAnimationPatches(std::vector<NativeAnim> patches, const std::unordered_map<std::string, int>& rank,
+                                  const std::unordered_set<std::string>& dropped);
+        /// @brief Every bundle's files, for a patched clip's base: stem, then the archive (packed) or the folder (unpacked).
+        struct BundleFiles {
+            std::string                                  stem;
+            std::shared_ptr<const hky::codec::HkyArchive> arc;
+            std::filesystem::path                        dir;
+        };
+        std::vector<BundleFiles> m_bundleFiles;
+        /// @brief Collected in Init from opted-in bundles (manifest compile_animations=true) and patched clips. Immutable
+        ///        after Init().
         std::vector<NativeAnim> m_nativeAnims;
         /// @brief m_nativeAnims' path keys, sorted; built on the first CompilesAnimationsUnder call.
         mutable std::vector<std::string> m_nativeAnimKeys;

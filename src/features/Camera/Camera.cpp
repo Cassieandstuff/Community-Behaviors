@@ -196,6 +196,8 @@ namespace CB::feature::camera {
             rig::Vec3             fightCentre;            ///< last frame's weighted centre of the framed combatants
             float                 fightWeight  = 0.0f;    ///< and their summed weight
             float                 nudge        = 0.0f;    ///< the look stick's offset from facing the fight, radians
+            bool                  blocking     = false;   ///< last frame held the block recenter (BlockFacing)
+            float                 blockYaw     = 0.0f;    ///< the yaw the blocking body faces, turned by the look stick
             float                 framingExtra = 0.0f;    ///< the boom length the framing adds over the zoom, eased
             int                   diags  = 0;
             Clock::time_point     last{};
@@ -213,6 +215,30 @@ namespace CB::feature::camera {
         /// @brief What ControlYaw hands out, stamped with the camera frame that wrote it.
         std::atomic<float>  g_yaw{ 0.0f };
         std::atomic<double> g_at{ -1.0e9 };
+        /// @brief What BlockFacing hands out, written with g_yaw.
+        std::atomic<float>  g_blockYaw{ 0.0f };
+        std::atomic<bool>   g_blockOn{ false };
+
+        /// @brief settings.ini [Camera] bBlockRecenter (default on): while blocking, the camera eases in behind the body
+        ///        and the look stick turns the body, instead of the body turning to face the camera.
+        bool BlockRecenter()
+        {
+            static const bool on = [] {
+                const std::string text = core::debug::Value("Camera", "bBlockRecenter");
+                const bool        v    = !(text == "false" || text == "0");
+                LOG_INFO("camera: block recenter {} (settings.ini [Camera] bBlockRecenter)", v ? "on" : "off");
+                return v;
+            }();
+            return on;
+        }
+
+        /// @brief Eases `view`'s yaw toward `goal` with the facing half-life: the recenter the lock and the block share.
+        void EaseYawTo(rig::OrientationState& view, float goal, float dt)
+        {
+            constexpr float kFaceHalflife = 0.35f;
+            const float     k             = dt > 0.0f ? 1.0f - std::exp(-0.6931472f * dt / kFaceHalflife) : 0.0f;
+            view.yaw                      = Wrap2Pi(view.yaw + WrapPi(goal - view.yaw) * k);
+        }
 
         double Seconds(Clock::time_point t) { return std::chrono::duration<double>(t.time_since_epoch()).count(); }
 
@@ -355,6 +381,7 @@ namespace CB::feature::camera {
                 l.body       = { bodyTarget, 0.0f };
                 l.seeded     = true;
                 l.zoomPinned = false;
+                l.blocking   = false;
                 dt           = 0.0f;
                 if (++l.seeds <= 20)
                     LOG_INFO("camera: third person entered - yaw {:.1f} deg, pitch {:.1f} deg", l.view.yaw * 57.29578f, l.view.pitch * 57.29578f);
@@ -390,14 +417,22 @@ namespace CB::feature::camera {
             }();
             markers::Show(locked);
             const bool        facingFight = locked.engaged && l.fightWeight > 0.05f;
+            /// @note Blocking (bBlockRecenter), the body keeps the heading it blocked at and the look stick turns it
+            ///       (CharFacing faces BlockFacing); the camera eases in behind it. The lock wins over it, riding ends it.
+            const bool blocking = !facingFight && BlockRecenter() && !g_mountTaken.load(std::memory_order_relaxed) && player->IsBlocking();
+            if (blocking && !l.blocking) l.blockYaw = heading;
+            l.blocking = blocking;
             if (facingFight) {
-                constexpr float kMaxNudge = 1.0f, kNudgeReturn = 0.3f, kFaceHalflife = 0.35f;
+                constexpr float kMaxNudge = 1.0f, kNudgeReturn = 0.3f;
                 rig::StepOrientation(profile.orientation, l.view, { 0.0f, look.y, dt });
                 if (std::abs(look.x) > 0.05f) l.nudge = std::clamp(l.nudge + look.x * profile.orientation.speed * dt, -kMaxNudge, kMaxNudge);
                 else l.nudge = rig::Damp(l.nudge, 0.0f, kNudgeReturn, dt);
-                const float        goal = heading + l.nudge;
-                const float        k    = dt > 0.0f ? 1.0f - std::exp(-0.6931472f * dt / kFaceHalflife) : 0.0f;
-                l.view.yaw              = Wrap2Pi(l.view.yaw + WrapPi(goal - l.view.yaw) * k);
+                EaseYawTo(l.view, heading + l.nudge, dt);
+            } else if (blocking) {
+                l.nudge    = 0.0f;
+                l.blockYaw = Wrap2Pi(l.blockYaw + look.x * profile.orientation.speed * dt);
+                rig::StepOrientation(profile.orientation, l.view, { 0.0f, look.y, dt });
+                EaseYawTo(l.view, l.blockYaw, dt);
             } else {
                 l.nudge = 0.0f;
                 rig::StepOrientation(profile.orientation, l.view, { look.x, look.y, dt });
@@ -687,6 +722,8 @@ namespace CB::feature::camera {
             }
 
             g_yaw.store(l.view.yaw, std::memory_order_relaxed);
+            g_blockYaw.store(l.blockYaw, std::memory_order_relaxed);
+            g_blockOn.store(l.blocking, std::memory_order_relaxed);
             g_at.store(Seconds(now), std::memory_order_release);
         }
 
@@ -795,6 +832,14 @@ namespace CB::feature::camera {
         if (!camera || !camera->IsCurrentState(RE::CameraState::kThirdPerson, RE::CameraState::kVRThirdPerson)) return false;
         if (Seconds(Clock::now()) - g_at.load(std::memory_order_acquire) > kStale) return false;
         yaw = g_yaw.load(std::memory_order_relaxed);
+        return true;
+    }
+
+    bool BlockFacing(float& yaw)
+    {
+        float camera = 0.0f;
+        if (!ControlYaw(camera) || !g_blockOn.load(std::memory_order_relaxed)) return false;
+        yaw = g_blockYaw.load(std::memory_order_relaxed);
         return true;
     }
 

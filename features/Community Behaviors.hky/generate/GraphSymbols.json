@@ -100,7 +100,29 @@
     "fJumpVelocityZ": {"type": "VARIABLE_TYPE_REAL", "value": 0.0},
     "fShoutUpper": {"type": "VARIABLE_TYPE_REAL", "value": 0.0},
     "fShoutLegs": {"type": "VARIABLE_TYPE_REAL", "value": 0.0},
-    "iCBShout": {"type": "VARIABLE_TYPE_INT32", "value": 0}
+    "iCBShout": {"type": "VARIABLE_TYPE_INT32", "value": 0},
+    "AD_IsDodging": {"type": "VARIABLE_TYPE_BOOL", "value": false},
+    "AD_Direction": {"type": "VARIABLE_TYPE_INT32", "value": 0},
+    "AD_Angle": {"type": "VARIABLE_TYPE_REAL", "value": 0.0},
+    "fCBSinceLand": {"type": "VARIABLE_TYPE_REAL", "value": 10.0},
+    "fCBSinceJump": {"type": "VARIABLE_TYPE_REAL", "value": 10.0},
+    "fCBSinceAttackStart": {"type": "VARIABLE_TYPE_REAL", "value": 10.0},
+    "fCBSinceAttackEnd": {"type": "VARIABLE_TYPE_REAL", "value": 10.0},
+    "fCBSinceBlock": {"type": "VARIABLE_TYPE_REAL", "value": 10.0},
+    "fCBSinceStagger": {"type": "VARIABLE_TYPE_REAL", "value": 10.0},
+    "fCBSinceHit": {"type": "VARIABLE_TYPE_REAL", "value": 10.0},
+    "fCBSinceHitConfirm": {"type": "VARIABLE_TYPE_REAL", "value": 10.0},
+    "fCBSinceDodge": {"type": "VARIABLE_TYPE_REAL", "value": 10.0},
+    "fCBSinceRightAttack": {"type": "VARIABLE_TYPE_REAL", "value": 10.0},
+    "fCBSinceLeftAttack": {"type": "VARIABLE_TYPE_REAL", "value": 10.0},
+    "fCBSinceDualAttack": {"type": "VARIABLE_TYPE_REAL", "value": 10.0},
+    "fCBSinceRightPowerAttack": {"type": "VARIABLE_TYPE_REAL", "value": 10.0},
+    "fCBSinceLeftPowerAttack": {"type": "VARIABLE_TYPE_REAL", "value": 10.0},
+    "fCBSinceDualPowerAttack": {"type": "VARIABLE_TYPE_REAL", "value": 10.0},
+    "fCBPressedDodge": {"type": "VARIABLE_TYPE_REAL", "value": 10.0},
+    "AD_BufferWindow": {"type": "VARIABLE_TYPE_REAL", "value": 0.3},
+    "fCBIntentAngle": {"type": "VARIABLE_TYPE_REAL", "value": 0.0},
+    "fCBIntentAmount": {"type": "VARIABLE_TYPE_REAL", "value": 0.0}
   },
   "events": {
     "TR_Start": {},
@@ -112,6 +134,9 @@
     "JumpChargeApex": {},
     "JumpChargeWordFire": {},
     "CB_ShoutSpeak": {},
-    "CB_ShoutRelease": {}
+    "CB_ShoutRelease": {},
+    "AD_Dodge": {},
+    "AD_End": {},
+    "CBTook.Dodge": {}
   }
 }

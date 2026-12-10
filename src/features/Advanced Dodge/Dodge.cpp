@@ -3,7 +3,9 @@
 #include "Dodge.h"
 
 #include <core/debug/Settings.h>
-#include <features/Camera/Camera.h>
+#include <features/Advanced Controller/CharMovementModel.h>
+#include <features/Advanced Input/Actions.h>
+#include <hky/locomotion/ActionBuffer.h>
 #include <hky/locomotion/Movement.h>
 #include <core/ui/UiInput.h>
 
@@ -72,13 +74,16 @@ namespace CB::feature::dodge {
             s.stamina.mode    = static_cast<loco::DodgeCostMode>(std::clamp<long>(ReadInt("iStaminaMode", 0), 0, 1));
             s.stamina.base    = (std::max)(0.0f, ReadFloat("fStaminaCost", s.stamina.base));
             s.stamina.requireFull = ReadBool("bRequireFullStamina", s.stamina.requireFull);
+            s.bufferWindow    = std::clamp(ReadFloat("fBufferWindow", s.bufferWindow), 0.0f, 1.0f);
+            s.holdBuffer      = ReadBool("bHoldBuffer", s.holdBuffer);
+            s.stickMemory     = std::clamp(ReadFloat("fStickMemory", s.stickMemory), 0.0f, 0.5f);
+            s.graphBuffer     = ReadBool("bGraphBuffer", s.graphBuffer);
             return s;
         }
 
         std::mutex  g_lock;
         Settings    g_settings;
         bool        g_loaded = false;
-        std::string g_status = "no dodge yet";
 
         Settings Snapshot()
         {
@@ -90,33 +95,12 @@ namespace CB::feature::dodge {
             return g_settings;
         }
 
-        void SetStatus(std::string s)
-        {
-            LOG_INFO("dodge: {}", s);
-            std::scoped_lock lock(g_lock);
-            g_status = std::move(s);
-        }
-
         std::atomic<bool> g_sprintMode{ false };
         std::atomic<bool> g_sprintHeld{ false };
 
         /// @note Touched only from the dispatch (the main thread).
         loco::TapHold   g_tap;
         loco::DoubleTap g_double;
-
-        /// @brief Whether a key bound to Sprint is down on any device (the player's own bindings, ControlMap).
-        bool SprintDown()
-        {
-            auto* map    = RE::ControlMap::GetSingleton();
-            auto* events = RE::UserEvents::GetSingleton();
-            if (!map || !events) return false;
-            constexpr input::Device devices[] = { input::Device::Keyboard, input::Device::Mouse, input::Device::Gamepad };
-            for (const input::Device d : devices) {
-                const std::uint32_t code = map->GetMappedKey(events->sprint, static_cast<RE::INPUT_DEVICE>(d));
-                if (code != RE::ControlMap::kInvalid && input::IsDown({ d, code })) return true;
-            }
-            return false;
-        }
 
         bool Bound(input::Key k) { return k.code != 0 || k.device == input::Device::Mouse; }
 
@@ -126,12 +110,11 @@ namespace CB::feature::dodge {
             return ctrl && ctrl->context.currentState == RE::hkpCharacterStateTypes::kInAir;
         }
 
-        /// @brief Why the player may not dodge now, or "".
-        const char* Refusal(RE::PlayerCharacter* player)
+        /// @brief Why the player cannot dodge at all now (a buffered dodge waits; no clip overrides it), or "".
+        const char* Refusal(RE::PlayerCharacter* player, const input::Request&)
         {
-            static const RE::BSFixedString isDodging("AD_IsDodging");
-            auto*                          ui  = RE::UI::GetSingleton();
-            auto*                          map = RE::ControlMap::GetSingleton();
+            auto* ui  = RE::UI::GetSingleton();
+            auto* map = RE::ControlMap::GetSingleton();
             if (!player->Is3DLoaded()) return "no 3D";
             if (ui && ui->GameIsPaused()) return "a menu is open";
             if (map && !map->IsMovementControlsEnabled()) return "movement controls are disabled";
@@ -143,42 +126,75 @@ namespace CB::feature::dodge {
             if (state->GetFlyState() != RE::FLY_STATE::kNone) return "flying";
             if (state->IsBleedingOut()) return "bleeding out";
             if (InAir(player)) return "airborne";
+            const Settings s    = Snapshot();
+            const float    cost = loco::DodgeStaminaCost(s.stamina, player->GetActorValueMax(RE::ActorValue::kStamina), 1.0f);
+            if (!loco::DodgeAffordable(s.stamina, player->AsActorValueOwner()->GetActorValue(RE::ActorValue::kStamina), cost))
+                return "stamina below the cost";
+            return "";
+        }
+
+        /// @brief Why the player is not ready to dodge yet, or "": a clip's `Cancel:Dodge` track above 0.5 overrides it.
+        /// @note  `AD_IsDodging` makes a buffered dodge wait for the current one to end, so the buffer chains dodges.
+        const char* Busy(RE::PlayerCharacter* player, const input::Request&)
+        {
+            static const RE::BSFixedString isDodging("AD_IsDodging");
+            /// @note Vanilla's attacks lay the swing over a locomotion lower body that AL routes to PoseSearch, so the
+            ///       dodge's TR_Root wildcard would play in the legs under a swing (seen 2026-12-07, with the engine's
+            ///       attack state stuck after). An attack clip's `Cancel:Dodge` window needs a graph transition out of the
+            ///       attack state before it can open this.
+            if (player->AsActorState()->GetAttackState() != RE::ATTACK_STATE_ENUM::kNone) return "attacking";
             bool dodging = false;
             if (player->GetGraphVariableBool(isDodging, dodging) && dodging) return "already dodging (AD_IsDodging)";
             return "";
         }
 
-        void Dodge(RE::PlayerCharacter* player, RE::NiPoint2 move, const Settings& s, const char* trigger)
+        /// @note What the payload chose, kept until the answer; main thread only.
+        bool  g_turn    = false;
+        float g_heading = 0.0f;
+
+        /// @brief The direction the player meant at the press (the input history within fStickMemory, read with the camera of
+        ///        each instant), else the stick now.
+        std::string Payload(RE::PlayerCharacter* player, const input::Request& r)
         {
-            static const RE::BSFixedString event("AD_Dodge");
             static const RE::BSFixedString direction("AD_Direction");
             static const RE::BSFixedString angle("AD_Angle");
 
-            if (const char* why = Refusal(player); *why) return SetStatus(std::format("{}: refused, {}", trigger, why));
-
-            /// @note Without CB's camera the move input is read relative to the body.
-            const float body = player->GetAngleZ();
-            float       yaw  = body;
-            if (!camera::ControlYaw(yaw)) yaw = body;
-            float      heading = 0.0f;
-            const bool have    = loco::StickHeadingOf(move.x, move.y, yaw, heading);
-            const auto pick    = loco::PickDodgeDirection(have, heading, body);
-
-            RE::ActorValueOwner* av   = player->AsActorValueOwner();
-            const float          cur  = av->GetActorValue(RE::ActorValue::kStamina);
-            const float          cost = loco::DodgeStaminaCost(s.stamina, player->GetActorValueMax(RE::ActorValue::kStamina), 1.0f);
-            if (!loco::DodgeAffordable(s.stamina, cur, cost))
-                return SetStatus(std::format("{}: refused, stamina {:.0f} < cost {:.0f}", trigger, cur, cost));
+            const float body    = player->GetAngleZ();
+            float       heading = 0.0f;
+            const bool  have    = loco::RequestedHeading(r.hasIntent, r.intent, r.send.hasHeading, r.send.heading, heading);
+            auto        pick    = loco::PickDodgeDirection(have, heading, body);
+            /// @note Out of strafing (no lock-on, block, aim, cast or attack: the movement model's Orient mode) the body
+            ///       turns to the stick and dodges forward, so a dodge goes where the stick points; the directional dodges
+            ///       are for strafing, where the body keeps facing its target. Without the model the pick stays relative.
+            controller::move::Snapshot model;
+            g_turn    = have && controller::move::Current(model) && model.input.mode == controller::move::Mode::Orient;
+            g_heading = heading;
+            if (g_turn) pick = { loco::DodgeDirection::F, 0.0f };
 
             static constexpr const char* kNames[] = { "N", "F", "FR", "R", "BR", "B", "BL", "L", "FL" };
-            const char*                  name     = kNames[static_cast<int>(pick.direction)];
             const float                  degrees  = pick.angle * kRadToDeg;
             player->SetGraphVariableInt(direction, static_cast<std::int32_t>(pick.direction));
             player->SetGraphVariableFloat(angle, degrees);
-            if (!player->NotifyAnimationGraph(event))
-                return SetStatus(std::format("{}: {} ({:.0f} deg), no graph answered AD_Dodge - nothing charged", trigger, name, degrees));
-            if (cost > 0.0f) av->DamageActorValue(RE::ActorValue::kStamina, cost);
-            SetStatus(std::format("{}: dodge {} ({:.0f} deg), stamina {:.0f} - {:.0f}", trigger, name, degrees, cur, cost));
+            const std::string from = !have ? "" : r.hasIntent ? std::format(", stick from {:.0f} ms before the press", r.intentAge * 1000.0f) : ", stick at the send";
+            return std::format("dodge {}{} ({:.0f} deg{})", kNames[static_cast<int>(pick.direction)], g_turn ? " turned to the stick" : "", degrees, from);
+        }
+
+        void Answered(RE::PlayerCharacter* player, const input::Request&)
+        {
+            /// @note The engine moves the actor by the clip's animation-data motion along the heading it has when it
+            ///       samples, from the next update on.
+            if (g_turn) player->SetHeading(g_heading);
+            const Settings s    = Snapshot();
+            const float    cost = loco::DodgeStaminaCost(s.stamina, player->GetActorValueMax(RE::ActorValue::kStamina), 1.0f);
+            if (cost > 0.0f) player->AsActorValueOwner()->DamageActorValue(RE::ActorValue::kStamina, cost);
+        }
+
+        /// @brief Above every other action for now: a dodge is the escape.
+        const input::ActionId g_action = input::RegisterAction({ "Dodge", "AD_Dodge", 100, &Refusal, &Busy, &Payload, &Answered });
+
+        void Press(const Settings& s)
+        {
+            input::PressAction(g_action, { s.bufferWindow, s.holdBuffer && s.trigger == loco::DodgeTrigger::DedicatedKey, s.stickMemory, true, s.graphBuffer });
         }
 
         void Tick()
@@ -195,21 +211,26 @@ namespace CB::feature::dodge {
             const double       now      = Now();
             auto*              controls = RE::PlayerControls::GetSingleton();
             const RE::NiPoint2 move     = controls ? controls->data.moveInputVec : RE::NiPoint2();
+            /// @note The graph's own dodge rule reads it (AL's `AD_Dodge if (fCBPressedDodge < AD_BufferWindow ...)`).
+            static const RE::BSFixedString bufferWindow("AD_BufferWindow");
+            if (player->Is3DLoaded()) player->SetGraphVariableFloat(bufferWindow, s.bufferWindow);
 
             g_sprintMode.store(s.trigger == loco::DodgeTrigger::SprintTap, std::memory_order_relaxed);
             switch (s.trigger) {
             case loco::DodgeTrigger::SprintTap: {
-                const auto r = g_tap.Step(SprintDown(), now, s.tapMaxHold);
+                const auto r = g_tap.Step(input::ButtonDown(input::kSprint), now, s.tapMaxHold);
                 g_sprintHeld.store(r.holding, std::memory_order_relaxed);
-                if (r.tapped) Dodge(player, move, s, "sprint tap");
+                if (r.tapped) Press(s);
                 break;
             }
-            case loco::DodgeTrigger::DedicatedKey:
-                if ((Bound(s.keyboardKey) && input::Pressed(s.keyboardKey)) || (Bound(s.gamepadKey) && input::Pressed(s.gamepadKey)))
-                    Dodge(player, move, s, "dodge key");
+            case loco::DodgeTrigger::DedicatedKey: {
+                const bool kb = Bound(s.keyboardKey), pad = Bound(s.gamepadKey);
+                if ((kb && input::Pressed(s.keyboardKey)) || (pad && input::Pressed(s.gamepadKey))) Press(s);
+                if ((kb && input::Released(s.keyboardKey)) || (pad && input::Released(s.gamepadKey))) input::ReleaseAction(g_action);
                 break;
+            }
             case loco::DodgeTrigger::DoubleTap:
-                if (g_double.Step(move.x, move.y, now, s.doubleTapWindow)) Dodge(player, move, s, "double tap");
+                if (g_double.Step(move.x, move.y, now, s.doubleTapWindow)) Press(s);
                 break;
             }
         }
@@ -242,6 +263,10 @@ namespace CB::feature::dodge {
         ok &= dbg::SetValue(kSection, "iStaminaMode", std::to_string(static_cast<int>(s.stamina.mode)));
         ok &= dbg::SetValue(kSection, "fStaminaCost", std::format("{:.2f}", s.stamina.base));
         ok &= dbg::SetValue(kSection, "bRequireFullStamina", s.stamina.requireFull ? "true" : "false");
+        ok &= dbg::SetValue(kSection, "fBufferWindow", std::format("{:.3f}", s.bufferWindow));
+        ok &= dbg::SetValue(kSection, "bHoldBuffer", s.holdBuffer ? "true" : "false");
+        ok &= dbg::SetValue(kSection, "fStickMemory", std::format("{:.3f}", s.stickMemory));
+        ok &= dbg::SetValue(kSection, "bGraphBuffer", s.graphBuffer ? "true" : "false");
         return ok;
     }
 
@@ -252,10 +277,6 @@ namespace CB::feature::dodge {
         return true;
     }
 
-    std::string Status()
-    {
-        std::scoped_lock lock(g_lock);
-        return g_status;
-    }
+    std::string Status() { return input::ActionStatus(g_action); }
 
 }  // namespace CB::feature::dodge

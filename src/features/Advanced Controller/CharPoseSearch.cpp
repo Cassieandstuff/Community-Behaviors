@@ -638,7 +638,13 @@ namespace CB::feature::controller::motion {
             LOG_INFO("pose search: {} ([Character] bPoseSearchKeepChildrenActive)", keep ? "every child stays active" : "only the playing child is active");
             return keep;
         }();
-        if (!keepAll) {
+        /// @note Bethesda's active-clip walkers (ActiveNodeVisitor_Walk: the root-motion sampler and the prospective-event
+        ///       one) ask with FLAG_ACTIVE_ONLY | FLAG_GENERATORS_ONLY and visit every child returned at the parent's full
+        ///       weight; the sampler then averages the clips' animation-data motion by weight. Reporting the warm children
+        ///       there cut a dodge's travel to an eighth (2026-12-07). Havok's own active-node pass asks with
+        ///       FLAG_ACTIVE_ONLY alone, so the warm children stay active.
+        const bool walker = (flags & FLAG_GENERATORS_ONLY) != 0;
+        if (!keepAll || walker) {
             childrenInfo.m_childInfos.setSize(1);
             ChildInfo& ci     = childrenInfo.m_childInfos[0];
             ci.m_node         = m_children[m_currentIndex >= 0 && m_currentIndex < n ? m_currentIndex : 0].m_generator;
