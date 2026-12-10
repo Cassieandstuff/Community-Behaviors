@@ -539,6 +539,9 @@ namespace CB::feature {
                             caps.forward = drive.caps.forward * slopeMul / drive.slope;
                         }
                         input.airborne = airborne;
+                        /// @note A swept stick is carried on (hky::locomotion::AdvanceStick), so the trajectory is the arc
+                        ///       the carve will run.
+                        hky::locomotion::AdvanceStick(input, static_cast<float>(i * kSubstepsPerPoint + k + 1) * h, lastQuery, h);
                         ch::move::Step(model, input, caps, drive.profile, drive.px + px * kGameUnitsPerHavok, drive.py + py * kGameUnitsPerHavok, h);
                         f = kHalfPi - model.yaw;
                         d = { model.vx / kGameUnitsPerHavok, model.vy / kGameUnitsPerHavok };

@@ -20,7 +20,7 @@
 
 /// @file
 /// @brief The in-game config prototype: SKSE Menu Framework > Community Behaviors > Movement Speeds, editing the speed
-///        profile (CharSpeedProfile) live and saving it to settings.ini; also Movement Tuning and Advanced Dodge.
+///        profile (CharSpeedProfile) live for the session; also Movement Tuning and Advanced Dodge.
 /// @warning The only translation unit that includes SKSEMenuFramework.h: the header's module handle is a per-TU static,
 ///          and every ImGui wrapper and registration call reads this TU's copy.
 
@@ -45,7 +45,8 @@ namespace CB::feature::controller::config {
         void __stdcall RenderSpeeds()
         {
             ImGuiMCP::TextWrapped("The speeds CB's controller moves the player and managed NPCs at, per movement type (the graph's "
-                                  "iState). 0 keeps the movement type record's speed. Changes apply at once; Save writes settings.ini.");
+                                  "iState). 0 keeps the movement type record's speed. Changes apply at once, for this session; the "
+                                  "behavior graph's CBMotionModifier scales them (walk, run, side and back speed scales).");
 
             auto*             player  = RE::PlayerCharacter::GetSingleton();
             const std::string current = player ? speed::CurrentType(player) : std::string();
@@ -69,19 +70,18 @@ namespace CB::feature::controller::config {
                                         t.stated.walk, t.record);
                     changed |= EditGait(t.name.find("Sprinting") != std::string::npos ? "Sprint" : "Run", p.run, t.stated.run, t.record);
                     if (changed) speed::Set(t.name, p);
-                    if (ImGuiMCP::Button("Save")) speed::Save(t.name);
-                    ImGuiMCP::SameLine();
                     if (ImGuiMCP::Button(t.builtIn ? "Reset to CB's defaults" : "Reset to the record")) speed::Reset(t.name);
                 }
                 ImGuiMCP::PopID();
             }
         }
 
-        /// @brief The movement model's numbers, live; Save writes settings.ini [Movement].
+        /// @brief The movement model's numbers, live: a session override over what the graph's CBMotionModifier publishes.
         void __stdcall RenderTuning()
         {
-            ImGuiMCP::TextWrapped("How the player and the NPCs CB drives accelerate, brake, turn and grip (GASP's character movement "
-                                  "numbers). Changes apply at once; Save writes settings.ini [Movement].");
+            ImGuiMCP::TextWrapped("How the player accelerates, brakes, turns and grips (GASP's character movement numbers), as the "
+                                  "behavior graph's CBMotionModifier sets them. Changes here apply at once for this session only; "
+                                  "to keep them, set the modifier's members in the graph (BK).");
             ImGuiMCP::Separator();
             loco::Profile        p        = tuning::Current();
             const loco::Profile  defaults = loco::kPlayer;
@@ -97,9 +97,11 @@ namespace CB::feature::controller::config {
                 ImGuiMCP::TextDisabled("%.*s, GASP %.3g", static_cast<int>(f.unit.size()), f.unit.data(), defaults.*f.member * f.shown);
             }
             if (changed) tuning::Set(p);
-            if (ImGuiMCP::Button("Save")) tuning::Save();
-            ImGuiMCP::SameLine();
-            if (ImGuiMCP::Button("Reset to GASP's")) tuning::Reset();
+            if (ImGuiMCP::Button("Back to the graph's")) tuning::Reset();
+            if (tuning::Overriding()) {
+                ImGuiMCP::SameLine();
+                ImGuiMCP::TextDisabled("(overriding the graph for this session)");
+            }
         }
 
         /// @brief Which dodge key the Advanced Dodge page is waiting for, and the input frame the wait began on.

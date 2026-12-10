@@ -8,6 +8,8 @@
 #include "CharMotionMatching.h"
 #include "CharSkeletonWatch.h"
 
+#include "features/Animation 64/BindingIndex.h"
+
 #include <hky/locomotion/DeadBlend.h>
 #include <core/debug/Settings.h>
 #include <platform/classes/ClassRegistry.h>
@@ -36,6 +38,7 @@
 #include <charconv>
 #include <cstring>
 #include <format>
+#include <limits>
 #include <mutex>
 #include <new>
 #include <numbers>
@@ -118,6 +121,26 @@ namespace CB::feature::controller::motion {
         static BlendTable t;
         return t;
     }
+    /// @brief The animations a clone holds loaded for its children while only the playing child is active.
+    /// @note  Each index carries one reference in the character's binder (IAnimationClipLoader::loadAnimation, as
+    ///        BSOffsetAnimationGenerator takes it): a switch's newly activated clip then finds its animation bound and
+    ///        plays at once, where an unpinned one streams in (an A-pose until it lands).
+    struct PinSlot {
+        std::vector<std::int16_t> indices;   ///< distinct binding indices of the children's clips
+        std::vector<std::uint8_t> loaded;    ///< per index: 1 = this clone holds a reference
+        int                       pending = 0;
+        std::chrono::steady_clock::time_point since{};   ///< when the pins were asked for (the log's load time)
+    };
+    struct PinTable {
+        std::mutex                                 lock;
+        std::unordered_map<const void*, PinSlot>   slots;
+    };
+    PinTable& Pins()
+    {
+        static PinTable t;
+        return t;
+    }
+
     using Clock                       = std::chrono::steady_clock;
     /// @brief Seconds unused before a slot is dropped (its node gone); a node that comes back starts over through activate.
     constexpr double        kDropAfter  = 300.0;
@@ -345,6 +368,118 @@ namespace CB::feature::controller::motion {
             arm.have = true;
         }
 
+        /// @return settings.ini [Character] bPoseSearchKeepChildrenActive (default true): every child stays active.
+        /// @note  Skyrim's graph ignores a child's m_skipGenerate except to zero its timestep (FUN_140ab6ad0): every
+        ///        active child is still updated, synced and generated each frame, so all of them cost a full sample.
+        bool KeepAllChildren()
+        {
+            static const bool keep = [] {
+                const std::string v    = core::debug::Value("Character", "bPoseSearchKeepChildrenActive");
+                const bool        keep = !(v == "false" || v == "0");
+                LOG_INFO("pose search: {} ([Character] bPoseSearchKeepChildrenActive)", keep ? "every child stays active" : "only the playing child is active");
+                return keep;
+            }();
+            return keep;
+        }
+
+        /// @return settings.ini [Character] bPoseSearchPinAnimations (default true): with only the playing child active,
+        ///         the node holds every child's animation loaded itself. False = the stock selector's streaming, for A/B.
+        bool PinAnimations()
+        {
+            static const bool pin = [] {
+                const std::string v   = core::debug::Value("Character", "bPoseSearchPinAnimations");
+                const bool        pin = !(v == "false" || v == "0");
+                if (!KeepAllChildren())
+                    LOG_INFO("pose search: {} ([Character] bPoseSearchPinAnimations)",
+                             pin ? "the node keeps its children's animations loaded" : "a switch streams its clip's animation in");
+                return pin;
+            }();
+            return pin;
+        }
+
+        /// @brief Asks the loader for every index of `slot` this clone does not hold yet; each that is loaded now takes
+        ///        one reference.
+        /// @note  loadAnimation returns false while the file streams in and takes no reference then, so it is asked again
+        ///        on a later update; once true it is never asked again before Unpin, or the binder would count it twice.
+        void PumpPins(const ::hkbContext& context, PinSlot& slot)
+        {
+            ::IAnimationClipLoader* loader = ::g_animationClipLoader;
+            if (!loader || slot.pending == 0) return;
+            int pending = 0;
+            for (std::size_t i = 0; i < slot.indices.size(); ++i) {
+                if (slot.loaded[i]) continue;
+                if (loader->loadAnimation(context, slot.indices[i])) slot.loaded[i] = 1;
+                else ++pending;
+            }
+            if (pending == 0 && IsPlayerCharacter(context.m_character).value_or(false))
+                LOG_INFO("pose search: {} animation(s) pinned for the player in {:.2f} s", slot.indices.size(),
+                         std::chrono::duration<double>(Clock::now() - slot.since).count());
+            slot.pending = pending;
+        }
+
+        /// @brief Pins every child's animation for `node`'s character (activate).
+        void Pin(const ::hkbContext& context, const PoseSearchGenerator& node)
+        {
+            if (KeepAllChildren() || !PinAnimations()) return;
+            PinSlot slot;
+            int     skipped = 0;
+            for (int i = 0; i < node.m_children.getSize(); ++i) {
+                ::hkbGenerator* child = node.m_children[i].m_generator;
+                if (!child || child->getClassType() != &::hkbClipGenerator::staticClass()) continue;
+                const std::int64_t index = widen::BindingIndex(static_cast<::hkbClipGenerator*>(child));
+                /// @note -1 = unrostered (LoadClips attached the clip's own control); past 16 bits the loader's slot
+                ///       cannot name it.
+                if (index < 0 || index > std::numeric_limits<std::int16_t>::max()) {
+                    skipped += index >= 0;
+                    continue;
+                }
+                slot.indices.push_back(static_cast<std::int16_t>(index));
+            }
+            std::sort(slot.indices.begin(), slot.indices.end());
+            slot.indices.erase(std::unique(slot.indices.begin(), slot.indices.end()), slot.indices.end());
+            slot.loaded.assign(slot.indices.size(), 0);
+            slot.pending = static_cast<int>(slot.indices.size());
+            slot.since   = Clock::now();
+            if (skipped > 0) {
+                static std::atomic_bool warned{ false };
+                if (!warned.exchange(true))
+                    LOG_WARN("pose search: {} child clip(s) have a binding index past 16 bits and are not pinned", skipped);
+            }
+            PumpPins(context, slot);
+            PinTable&        table = Pins();
+            std::scoped_lock lock(table.lock);
+            /// @note An activation without a deactivation since (never seen) would leave the old references held twice.
+            if (const auto it = table.slots.find(&node); it != table.slots.end() && !it->second.indices.empty())
+                LOG_WARN("motion matching: node {} pinned again before it unpinned", static_cast<const void*>(&node));
+            table.slots[&node] = std::move(slot);
+        }
+
+        /// @brief Asks again for the indices still streaming in (update).
+        void PumpPins(const ::hkbContext& context, const PoseSearchGenerator& node)
+        {
+            PinTable&        table = Pins();
+            std::scoped_lock lock(table.lock);
+            if (const auto it = table.slots.find(&node); it != table.slots.end()) PumpPins(context, it->second);
+        }
+
+        /// @brief Releases every reference `node` holds (deactivate).
+        void Unpin(const ::hkbContext& context, const PoseSearchGenerator& node)
+        {
+            PinSlot slot;
+            {
+                PinTable&        table = Pins();
+                std::scoped_lock lock(table.lock);
+                const auto       it = table.slots.find(&node);
+                if (it == table.slots.end()) return;
+                slot = std::move(it->second);
+                table.slots.erase(it);
+            }
+            ::IAnimationClipLoader* loader = ::g_animationClipLoader;
+            if (!loader) return;
+            for (std::size_t i = 0; i < slot.indices.size(); ++i)
+                if (slot.loaded[i]) loader->unloadAnimation(context, slot.indices[i]);
+        }
+
     }  // namespace
 
     /// @note A parent activates before its children, and each child copies its bindings as it does: what the first search
@@ -376,6 +511,7 @@ namespace CB::feature::controller::motion {
             return;
         }
         if (const int next = RunMatcher(context, *this, 0.0f, true); next >= 0 && next < m_children.getSize()) m_currentIndex = next;
+        Pin(context, *this);
         CB_MESSAGE("MM activate '{}' node {} ({}) - {} children, selected {} -> child {} (matcher at dt 0), last output child {}, #{} at {:.3f} s",
                    NameOf(*this), static_cast<const void*>(this), Whose(context), m_children.getSize(), selected, m_currentIndex, lastShown,
                    activation, Seconds());
@@ -389,6 +525,7 @@ namespace CB::feature::controller::motion {
         CB_PLOT("MM deactivate", deactivation);
         CB_MESSAGE("MM deactivate '{}' node {} ({}) - {} children, playing child {}, #{} at {:.3f} s", NameOf(*this),
                    static_cast<const void*>(this), Whose(context), m_children.getSize(), m_currentIndex, deactivation, Seconds());
+        Unpin(context, *this);
         hkbGenerator::deactivate(context);
     }
 
@@ -401,6 +538,7 @@ namespace CB::feature::controller::motion {
             if (const auto it = table.slots.find(this); it != table.slots.end()) it->second.blend.dt = timestep;
         }
         if (m_children.isEmpty()) return;
+        PumpPins(context, *this);
         const int previous = m_currentIndex;
         if (const int next = RunMatcher(context, *this, timestep, false); next >= 0 && next < m_children.getSize()) m_currentIndex = next;
         if (previous != m_currentIndex && m_children[previous].m_generator != m_children[m_currentIndex].m_generator) {
@@ -635,10 +773,13 @@ namespace CB::feature::controller::motion {
         return m_children.getSize();
     }
 
-    /// @note Every child stays active, so a switch activates and deactivates nothing: a clip requests its animation on
-    ///       activate and releases it on deactivate, and the stock selector's one active child made every switch stream a
-    ///       file in (the A-pose until it landed). The playing child is reported first, so it is activeChildrenOutput[0];
-    ///       the rest skip generate and events, as hkbGeneratorTransitionEffect keeps its to-generator warm.
+    /// @note A clip requests its animation on activate and releases it on deactivate, so the stock selector's one active
+    ///       child made every switch stream a file in (the A-pose until it landed). Two answers:
+    ///       - every child active (bPoseSearchKeepChildrenActive): a switch activates nothing. The playing child is reported
+    ///         first, so it is activeChildrenOutput[0]; the rest ignore events, and their m_skipGenerate only freezes their
+    ///         clock: Skyrim's graph still updates and generates them, a full sample each per frame.
+    ///       - only the playing child active, the node holding every child's animation loaded (Pin): a switch activates a
+    ///         clip whose animation is already bound.
     void PoseSearchGenerator::getChildren(GetChildrenFlags flags, ChildrenInfo& childrenInfo)
     {
         const int n = m_children.getSize();
@@ -648,16 +789,7 @@ namespace CB::feature::controller::motion {
             for (int i = 0; i < n; i++) childrenInfo.m_childInfos[i].m_node = m_children[i].m_generator;
             return;
         }
-        /// @note settings.ini [Character] bPoseSearchKeepChildrenActive (default true). False reports only the playing
-        ///       child, as the stock selector does: the other children are neither sampled nor updated, and a switch
-        ///       activates the new child (its animation streams in, so the first frames may A-pose). For A/B tests.
-        static const bool keepAll = [] {
-            const std::string v    = core::debug::Value("Character", "bPoseSearchKeepChildrenActive");
-            const bool        keep = !(v == "false" || v == "0");
-            LOG_INFO("pose search: {} ([Character] bPoseSearchKeepChildrenActive)", keep ? "every child stays active" : "only the playing child is active");
-            return keep;
-        }();
-        if (!keepAll) {
+        if (!KeepAllChildren()) {
             childrenInfo.m_childInfos.setSize(1);
             ChildInfo& ci     = childrenInfo.m_childInfos[0];
             ci.m_node         = m_children[m_currentIndex >= 0 && m_currentIndex < n ? m_currentIndex : 0].m_generator;

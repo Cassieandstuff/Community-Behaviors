@@ -1,6 +1,7 @@
 #include "PCH.h"
 
 #include "CharSpeedProfile.h"
+#include "CharMovementTuning.h"
 
 #include "core/debug/Settings.h"
 
@@ -51,10 +52,25 @@ namespace CB::feature::controller::speed {
             return it == t.forms.end() ? nullptr : it->second;
         }
 
+        /// @brief `type`'s built-in speeds. settings.ini's [Speed.<type>] is retired: warned of once per type, never read.
+        /// @note  The graph scales them (CBMotionModifier walkSpeedScale, runSpeedScale, sideSpeedScale, backSpeedScale).
         std::optional<loco::SpeedProfile> FromSettings(const std::string& type)
         {
             const std::string section = loco::SpeedSection(type);
-            return loco::ResolveSpeedProfile(type, [&](std::string_view key) { return core::debug::Value(section, key); });
+            for (const char* key : { "fWalkForward", "fWalkSide", "fWalkBack", "fRunForward", "fRunSide", "fRunBack" })
+                if (!core::debug::Value(section, key).empty()) {
+                    LOG_WARN("speed profile '{}': settings.ini [{}] is retired and ignored - scale the speeds with CBMotionModifier in the graph",
+                             type, section);
+                    break;
+                }
+            return loco::DefaultSpeedProfile(type);
+        }
+
+        /// @return the graph's scale for `gait`'s speeds (walk, else run)
+        float GaitScale(RE::Actor* actor, Gait gait)
+        {
+            const tuning::Extras x = tuning::ExtrasOf(actor->GetFormID());
+            return (std::max)(0.0f, gait == Gait::Walk ? x.walkSpeedScale : x.runSpeedScale);
         }
 
         /// @pre t.lock held.
@@ -117,12 +133,13 @@ namespace CB::feature::controller::speed {
         ///       the gait's own factor keeps.
         if (gait == Gait::None) {
             const float walkR = stated[RE::Movement::MaxSpeeds::kWalk], runR = stated[RE::Movement::MaxSpeeds::kRun];
-            const float walkP = p.walk.forward > 0.0f ? p.walk.forward : walkR, runP = p.run.forward > 0.0f ? p.run.forward : runR;
+            const float walkP = (p.walk.forward > 0.0f ? p.walk.forward : walkR) * GaitScale(actor, Gait::Walk);
+            const float runP  = (p.run.forward > 0.0f ? p.run.forward : runR) * GaitScale(actor, Gait::Run);
             if (walkR <= 0.0f) return engine;
             if (engine <= walkR || runR <= walkR) return engine * walkP / walkR;
             return walkP + (engine - walkR) * (runP - walkP) / (runR - walkR);
         }
-        return engine * loco::SpeedFactor(Column(p, gait).forward, stated[ColumnIndex(gait)]);
+        return engine * loco::SpeedFactor(Column(p, gait).forward, stated[ColumnIndex(gait)]) * GaitScale(actor, gait);
     }
 
     namespace {
@@ -133,8 +150,8 @@ namespace CB::feature::controller::speed {
             const RE::BGSMovementType* record = nullptr;
             if (!Lookup(actor, p, record)) return false;
             const auto& stated = record->movementTypeData.defaultData.speeds[Dir::kForward];
-            walk = p.walk.forward > 0.0f ? p.walk.forward : stated[RE::Movement::MaxSpeeds::kWalk];
-            run  = p.run.forward > 0.0f ? p.run.forward : stated[RE::Movement::MaxSpeeds::kRun];
+            walk = (p.walk.forward > 0.0f ? p.walk.forward : stated[RE::Movement::MaxSpeeds::kWalk]) * GaitScale(actor, Gait::Walk);
+            run  = (p.run.forward > 0.0f ? p.run.forward : stated[RE::Movement::MaxSpeeds::kRun]) * GaitScale(actor, Gait::Run);
             return walk > 0.0f && run > walk;
         }
     }  // namespace
@@ -156,11 +173,17 @@ namespace CB::feature::controller::speed {
     {
         loco::SpeedProfile         p;
         const RE::BGSMovementType* record = nullptr;
-        if (!Lookup(actor, p, record)) return;
-        const loco::DirectionSpeeds& c = Column(p, gait);
-        if (c.forward <= 0.0f) return;
-        if (c.side > 0.0f) caps.left = caps.right = c.side / c.forward;
-        if (c.back > 0.0f) caps.back = c.back / c.forward;
+        if (Lookup(actor, p, record)) {
+            const loco::DirectionSpeeds& c = Column(p, gait);
+            if (c.forward > 0.0f) {
+                if (c.side > 0.0f) caps.left = caps.right = c.side / c.forward;
+                if (c.back > 0.0f) caps.back = c.back / c.forward;
+            }
+        }
+        const tuning::Extras x = tuning::ExtrasOf(actor->GetFormID());
+        caps.left *= (std::max)(0.0f, x.sideSpeedScale);
+        caps.right *= (std::max)(0.0f, x.sideSpeedScale);
+        caps.back *= (std::max)(0.0f, x.backSpeedScale);
     }
 
     std::vector<TypeView> Types()
@@ -197,37 +220,11 @@ namespace CB::feature::controller::speed {
         EntryOf(t, type).profile = profile;
     }
 
-    bool Save(const std::string& type)
+    void Reset(const std::string& type)
     {
-        loco::SpeedProfile p;
-        {
-            Table&           t = Types_();
-            std::scoped_lock guard(t.lock);
-            const Entry&     e = EntryOf(t, type);
-            if (!e.profile) return true;
-            p = *e.profile;
-        }
-        const std::string section = loco::SpeedSection(type);
-        const std::array<std::pair<const char*, float>, 6> keys{ {
-            { "fWalkForward", p.walk.forward }, { "fWalkSide", p.walk.side }, { "fWalkBack", p.walk.back },
-            { "fRunForward", p.run.forward },   { "fRunSide", p.run.side },   { "fRunBack", p.run.back },
-        } };
-        bool ok = true;
-        for (const auto& [key, value] : keys) ok = core::debug::SetValue(section, key, std::format("{:g}", value)) && ok;
-        if (ok) LOG_INFO("speed profile '{}' saved to settings.ini [{}]", type, section);
-        return ok;
-    }
-
-    bool Reset(const std::string& type)
-    {
-        const std::string section = loco::SpeedSection(type);
-        bool              ok      = true;
-        for (const char* key : { "fWalkForward", "fWalkSide", "fWalkBack", "fRunForward", "fRunSide", "fRunBack" })
-            ok = core::debug::RemoveValue(section, key) && ok;
         Table&           t = Types_();
         std::scoped_lock guard(t.lock);
         EntryOf(t, type).profile = loco::DefaultSpeedProfile(type);
-        return ok;
     }
 
 }  // namespace CB::feature::controller::speed

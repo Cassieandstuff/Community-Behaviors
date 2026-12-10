@@ -16,7 +16,6 @@
 #include <platform/relay/Relay.h>
 #include <hky/compile/MotionMatchingCache.h>
 #include <hky/decompile/BehaviorDecompile.h>
-#include <hky/locomotion/RootTurn.h>
 #include <hky/locomotion/PoseSearch.h>
 #include <core/discover/ServeKey.h>
 #include <core/resolve/CacheKey.h>
@@ -239,7 +238,6 @@ namespace CB::feature {
             double time = 0;
         };
         constexpr double kQueryStale = 0.25;   ///< seconds without a query from the predictor before there is none
-        constexpr double kRootTurnStale = 0.25;   ///< seconds since a node last turned the body before TakeRootTurn holds none
         /// @brief The player's node's search interval (seconds), which ShouldTurnInPlace holds its verdict for: the frame hook
         ///        has no node to read it from.
         std::atomic<float> g_searchInterval{ static_cast<float>(ps::kSearchInterval) };
@@ -558,13 +556,36 @@ namespace CB::feature {
             int                playingClip = -1;
             double             playingTime = 0;
             std::uint32_t      windupClipGen = 0;   ///< the jump wind-up (ch::takeoff::Generation) the playing clip was switched to for
-            ps::RootTurnBlend  turn;                ///< the playing clips' root turn, blended across switches
         };
         constexpr float  kDatabaseRetry = 1.0f;   ///< seconds between asking for a database not built yet
         /// @brief Seconds unused before a slot is dropped (its node gone).
         /// @note  A node that comes back restarts through its own activate (RunMatcher's restart), not on a clock: the wall
         ///        clock also ran through pauses and menus, and every unpause reset the matcher and popped.
         constexpr double kSlotDrop      = 300.0;
+        /// @brief Seconds after the character's last node ran within which an activating node carries on its playback.
+        /// @note  The PoseSearchBFR references (1hm_locomotion, magicbehavior, mt_behavior, sprintbehavior) are NOT separate
+        ///        nodes. The loader hands every reference to one path the same hkbBehaviorGraph (BSResourceAssetLoader::Load
+        ///        140bc4d30, assigned to each reference by 140bc9070), and a character clones each template node once (its
+        ///        root's template-to-clone map; collectNodesLeafFirst 140ad6ce0 reuses a template's entry). So an actor has
+        ///        one node per template, and an activation is that same node coming back: no reference was active for an
+        ///        update (a state change without a blend), or a parent reset its subtree. Its own slot still holds what it
+        ///        played; another slot hands over only when the graph was rebuilt (3D reload: new clones). Past the window
+        ///        the character left locomotion (a jump, a ride): what played then no longer shows.
+        constexpr double kHandoffWindow = 0.25;
+
+        /// @brief Gives `to` what `from` plays: the matcher (clip, time, pending pick, search clock), the node's rate and
+        ///        the inputs it last saw (so the handoff raises no interrupt).
+        /// @pre   Both are one character's over the same database; a character updates on one thread at a time.
+        void HandOver(const MatchSlot& from, MatchSlot& to)
+        {
+            to.matcher       = from.matcher;
+            to.playingClip   = from.playingClip;
+            to.playingTime   = from.playingTime;
+            to.rate          = from.rate;
+            to.rateVelocity  = from.rateVelocity;
+            to.before        = from.before;
+            to.windupClipGen = from.windupClipGen;
+        }
 
         /// @brief `node`'s slot: a clone is one character's, and a character may hold several nodes, each with its own database.
         /// @note  A character updates on one thread at a time and different ones update in parallel, so the table's lock
@@ -607,6 +628,7 @@ namespace CB::feature {
             float landedFor = -1;     ///< seconds since touching down, -1 = not landed since the last air time
             bool  heavy = false;
             float turnHold = 0;       ///< seconds ShouldTurnInPlace stays raised
+            ps::InputSteadying steady;    ///< SteadyInputs' gait hold
             float slideExitHold = 0;  ///< seconds MM_SlidePhase still reads Exiting
             bool  traversing = false;     ///< the traversal node ran without the motion matching node, until either changes
             float traversedHold = 0;      ///< seconds MM_JustTraversed may still read true
@@ -621,15 +643,6 @@ namespace CB::feature {
             /// @note `shown.clip` indexes this and no other: characters run different nodes, and g_db is whichever the player ran last.
             const Database*   shownDb = nullptr;
             Clock::time_point shownAt{};
-            /// @brief The clips' root turn since the frame hook last took it (TakeRootTurn), from one node.
-            /// @note  One node at a time (`turnNode`, until it goes kRootTurnStale without turning): the wiring can run two
-            ///        nodes of one actor at once (mt_behavior's locomotion and Sprint_State blend into each other), and both
-            ///        turning the body would turn it twice.
-            std::mutex        turnLock;
-            float             turnPending = 0;
-            bool              turnsInPlace = false;
-            const void*       turnNode = nullptr;
-            Clock::time_point turnAt{};
             /// @brief The predictor's latest query, which the frame hook turns into graph variables.
             std::mutex        queryLock;
             ch::motion::Query query;
@@ -645,6 +658,11 @@ namespace CB::feature {
             ///        matching) last ran for this character, steady_clock ticks (0 = never): RunMatcher writes them, the
             ///        frame hook's JustTraversed reads them.
             std::atomic<Clock::rep> traversalAt{ 0 }, matchingAt{ 0 };
+            /// @brief The slot of the node that last ran for this character and when (RunMatcher), so a node activating right
+            ///        after carries on what it played (HandOver).
+            std::mutex                 handoffLock;
+            std::shared_ptr<MatchSlot> lastSlot;
+            Clock::time_point          lastAt{};
             /// @brief The frame hook's alone: the inputs as of the previous frame, what they remember, and whether it switched the graph on.
             Inputs            inputs = InitialInputs();
             InputMemory       memory;
@@ -691,15 +709,16 @@ namespace CB::feature {
             const mv::Input& in     = snap.input;
             ps::MovementInputs(s, in, snap.caps, snap.profile, snap.px, snap.py, playingPivots, io);
             const auto* cc = player->GetCharController();
+            /// @note The body's velocity (the controller's), which follows the model through the ground velocity spring:
+            ///       what the character actually slides at, so what a stop or pivot clip is played by.
+            float bodyVx = s.vx, bodyVy = s.vy;
+            if (cc) {
+                ::hkVector4 v;
+                const_cast<::bhkCharacterController*>(reinterpret_cast<const ::bhkCharacterController*>(cc))->GetLinearVelocityImpl(v);
+                bodyVx = v(0) * kGameUnitsPerHavok, bodyVy = v(1) * kGameUnitsPerHavok;
+            }
+            ps::SteadyInputs(m.steady, s, in, std::hypot(bodyVx, bodyVy), dt, io, snap.profile.reverseAngle <= 0.0f);
             {
-                /// @note The body's velocity (the controller's), which follows the model through the ground velocity spring:
-                ///       what the character actually slides at, so what a stop or pivot clip is played by.
-                float bodyVx = s.vx, bodyVy = s.vy;
-                if (cc) {
-                    ::hkVector4 v;
-                    const_cast<::bhkCharacterController*>(reinterpret_cast<const ::bhkCharacterController*>(cc))->GetLinearVelocityImpl(v);
-                    bodyVx = v(0) * kGameUnitsPerHavok, bodyVy = v(1) * kGameUnitsPerHavok;
-                }
                 const ch::motion::Distances d{ ps::PredictStopDistance(s, in, snap.caps, snap.profile, snap.px, snap.py, bodyVx, bodyVy),
                                                ps::PredictPivotDistance(s, in, snap.caps, snap.profile, snap.px, snap.py, bodyVx, bodyVy),
                                                std::hypot(bodyVx, bodyVy) };
@@ -1079,22 +1098,6 @@ namespace CB::feature {
     }
 
 
-    bool controller::motion::TakeRootTurn(RE::FormID actor, float& delta, bool& turnsInPlace)
-    {
-        delta        = 0.0f;
-        turnsInPlace = false;
-        if (!On()) return false;
-        CharacterMatch&  match = MatchOf(actor);
-        std::scoped_lock lock(match.turnLock);
-        if (!match.turnNode || std::chrono::duration<double>(Clock::now() - match.turnAt).count() >= kRootTurnStale) {
-            match.turnPending = 0.0f;
-            return false;
-        }
-        delta             = std::exchange(match.turnPending, 0.0f);
-        turnsInPlace      = match.turnsInPlace;
-        return true;
-    }
-
     void controller::motion::Publish(RE::FormID actor, const Query& q)
     {
         CharacterMatch&  match = MatchOf(actor);
@@ -1203,7 +1206,34 @@ namespace CB::feature {
             CharacterMatch& ran = MatchOf(actor->GetFormID());
             (s.traversal ? ran.traversalAt : ran.matchingAt).store(Clock::now().time_since_epoch().count(), std::memory_order_relaxed);
         }
-        if (restart) s.matcher.Restart();
+        /// @note An activation carries on the character's playback when one of its nodes (another, or this one) ran within
+        ///       kHandoffWindow over the same database: the clip, its time and the search's clock go on, so the node shows what
+        ///       was on screen. A restart has no pose to continue, and its first search may pick any frame of any clip the
+        ///       chooser allows (a crouch transition from the idles).
+        bool carried = false;
+        if (restart) {
+            std::shared_ptr<MatchSlot> last;
+            Clock::time_point          lastAt{};
+            {
+                CharacterMatch&  match = MatchOf(actor->GetFormID());
+                std::scoped_lock lock(match.handoffLock);
+                last = match.lastSlot, lastAt = match.lastAt;
+            }
+            const double since = std::chrono::duration<double>(Clock::now() - lastAt).count();
+            if (last && last->db == s.db && last->playingClip >= 0 && since <= kHandoffWindow) {
+                if (last.get() != &s) HandOver(*last, s);
+                carried = true;
+            } else {
+                s.matcher.Restart();
+            }
+            static std::atomic<int> handoffs{ 0 };
+            if (isPlayer && handoffs.fetch_add(1, std::memory_order_relaxed) < 200)
+                LOG_INFO("motion matching: node {} activates - {}", static_cast<const void*>(&node),
+                         carried ? std::format("carries on clip {} at {:.3f} s from node {} ({:.3f} s ago)", s.playingClip, s.playingTime,
+                                               last.get() == &s ? "itself" : "another", since)
+                         : last  ? std::format("restarts (the last node ran {:.3f} s ago{})", since, last->db != s.db ? " over another database" : "")
+                                 : std::string("restarts (no node ran before)"));
+        }
         CB_ZONE(zone, "MM node");
         if (const std::uint32_t generation = core::debug::Generation(); restart || s.graphVariables != generation) {
             s.graphVariables = generation;
@@ -1231,6 +1261,9 @@ namespace CB::feature {
         else if (float ledge = 0.0f; s.traversal && ch::GetGraphFloat(actor, ps::kLedgeDistanceVariable, ledge) && ledge > 0.0f) request.ledgeDistance = ledge;
         if (s.speedBound) request.rate = ps::NodeRate(db, s.playingClip, s.playingTime, node.m_speed, s.rate, s.rateVelocity, timestep);
         request.inputsChanged = inputsChanged;
+        request.stance        = in[kStance];
+        request.gait          = in[kGait];
+        request.pivoting      = in[kIsPivoting] == 1;
         request.reselectTime  = ReselectTimeOf(node);
         request.rules         = RulesOf(node);
         if (isPlayer) g_searchInterval.store(static_cast<float>(request.rules.searchInterval), std::memory_order_relaxed);
@@ -1267,26 +1300,6 @@ namespace CB::feature {
         }
         s.playingClip            = step.clip;
         s.playingTime            = step.time;
-        /// @note The clips' root turn, blended as the node blends the pose, for the turn in place (TakeRootTurn).
-        {
-            if (restart) s.turn.Reset();
-            const float blendTime = SituationBlendTime(node, in[kMovementMode] == 1, in[kJustLandedLight] || in[kJustLandedHeavy], VerticalSpeed(actor));
-            const float decay     = std::isfinite(node.m_blendDecay) ? std::clamp(node.m_blendDecay, 0.01f, 1.0f) : 0.1f;
-            const float turn      = s.turn.Update(db, wasClip, wasTime, step, blendTime, decay, timestep);
-            CharacterMatch&   match = MatchOf(actor->GetFormID());
-            std::scoped_lock  lock(match.turnLock);
-            const auto        now   = Clock::now();
-            const bool        other = match.turnNode && match.turnNode != &node &&
-                                      std::chrono::duration<double>(now - match.turnAt).count() < kRootTurnStale;
-            if (!other) {
-                if (match.turnNode != &node) match.turnPending = 0.0f;
-                match.turnNode     = &node;
-                match.turnPending += turn;
-                match.turnsInPlace = s.turn.TurnsInPlace();
-                match.turnAt       = now;
-            }
-            if (isPlayer) CB_PLOT("MM root turn deg/s", s.turn.Rate() * 57.29578f);
-        }
         if (isPlayer && ::CB::platform::profile::On()) {
             CB_PLOT("MM index", step.nextClip);
             CB_PLOT("MM time", step.nextTime);
@@ -1349,12 +1362,12 @@ namespace CB::feature {
                 static constexpr const char* kGaits[3] = { "walk", "run", "sprint" };
                 static constexpr const char* kFrameGaits[4] = { "none", "walk", "run", "sprint" };
                 if (LogBudget())
-                    /// @note Which node switched, from what it played and over what timestep: the wiring holds the graph in
-                    ///       several behaviors (mt_behavior's locomotion and Sprint_State blend into each other), so two nodes
-                    ///       of one actor can run at once, each writing the clip and time variables.
-                    LOG_INFO("motion matching: -> clip {} '{}' in '{}' frame {} x{:.2f} (cost {:.2f}, was {:.2f}; {}; gait {} / frame {}; "
+                    /// @note Which node switched, from what it played and over what timestep. An actor has one node per
+                    ///       template: the PoseSearchBFR references share one graph and one clone (kHandoffWindow), so a second
+                    ///       pointer here is the traversal node or a rebuilt graph.
+                    LOG_INFO("motion matching: -> clip {} '{}' [{}] in '{}' frame {} x{:.2f} (cost {:.2f}, was {:.2f}; {}; gait {} / frame {}; "
                              "{} of {} rows in {:.2f} ms; node {} played clip {} at {:.3f} s, dt {:.4f})",
-                             step.nextClip, c.name, dbName, frame, request.rate, r.best, r.playing, step.trigger, kGaits[std::clamp(in[kGait], 0, 2)],
+                             step.nextClip, c.name, c.tags.Text(), dbName, frame, request.rate, r.best, r.playing, step.trigger, kGaits[std::clamp(in[kGait], 0, 2)],
                              kFrameGaits[db.rowGait[r.bestRow] & 3], r.searched, db.clipOf.size(), step.searchMs, static_cast<const void*>(&node),
                              step.clip, step.time, timestep);
             }
@@ -1388,6 +1401,12 @@ namespace CB::feature {
             match.shown   = { step.clip, step.time };
             match.shownDb = &db;
             match.shownAt = Clock::now();
+        }
+        {
+            CharacterMatch&  match = MatchOf(actor->GetFormID());
+            std::scoped_lock lock(match.handoffLock);
+            match.lastSlot = held;
+            match.lastAt   = Clock::now();
         }
         if (step.nextClip < 0) return -1;
         /// @note The node plays its pick on its child's clone itself, this frame (PlayPick), and publishes it through its

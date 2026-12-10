@@ -76,14 +76,6 @@ namespace CB::feature::controller::motion {
     std::shared_ptr<const hky::locomotion::DistanceCurve> DistanceCurveOf(const std::string& animationName,
                                                                                  hky::locomotion::DistanceMarker marker);
 
-    /// @brief The yaw the playing clips' roots turned since the last call (hky::locomotion::RootTurnBlend: blended across
-    ///        the node's switches as its pose is), for a TurnInPlace clip's turn of the facing (CharFacing).
-    /// @param delta        radians, the actor heading's convention (increasing turns right)
-    /// @param turnsInPlace the clip playing now is from a database tagged TurnInPlace (PoseDatabase::rootTurns): standing,
-    ///        it turns the facing itself, as it turns its feet
-    /// @return whether a node played for `actor` within the last kRootTurnStale
-    /// @note  Takes what accumulated: the frame hook's alone (one caller per actor).
-    bool TakeRootTurn(RE::FormID actor, float& delta, bool& turnsInPlace);
 
     /// @brief The player's motion matching state for a diagnostic line: the clip, its database and frame playing, the
     ///        dead blend's time left and the seconds since the last switch.

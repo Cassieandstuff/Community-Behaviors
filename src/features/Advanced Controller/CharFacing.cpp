@@ -15,6 +15,7 @@
 #include <features/Camera/Camera.h>
 #include <features/Camera/CameraLock.h>
 #include <hky/locomotion/Horse.h>
+#include <hky/locomotion/RootTurn.h>
 #include <platform/game/Movement.h>
 #include <platform/hooks/Override.h>
 
@@ -54,7 +55,6 @@ namespace CB::feature::controller {
         /// @brief How far ahead of the player the camera-facing target sits: far enough that its bearing is the
         ///        camera's yaw from anywhere the player moves within a frame.
         constexpr float kFaceCameraReach = 100000.0f;
-        constexpr float kFreeAttackTurn  = 12.566371f;  ///< 720 deg/s
         constexpr float kMagnetReach     = 400.0f;      ///< units
         constexpr float kMagnetCone      = 1.0471976f;  ///< 60 deg either side of the aim
         constexpr float kNpcStillSpeed   = 1.0f;        ///< game units/s: an AI asking for less stands
@@ -97,6 +97,10 @@ namespace CB::feature::controller {
         struct Driven {
             bool        init = false;   ///< the model has stepped since it last restarted from the engine's frame
             move::State state;
+            /// @brief The stick's history and what it decided last (hky::locomotion::StickIntent); the player's alone.
+            hky::locomotion::InputRing    ring;
+            hky::locomotion::IntentMemory intent;
+            float                         ringClock = 0.0f;   ///< seconds the ring's readings are stamped in
             Slope       slope;
             EngineSpeed engineSpeed;
         };
@@ -167,6 +171,21 @@ namespace CB::feature::controller {
             return threshold;
         }
 
+        /// @brief `actor`'s intent rules, the unset stick lengths (tuning::GameStickIntent) filled from the game's stick
+        ///        thresholds: moveExit and runExit 0.1 under their enters, commitLength runEnter.
+        hky::locomotion::IntentRules IntentRulesOf(RE::Actor* actor)
+        {
+            hky::locomotion::IntentRules r = tuning::IntentOf(actor->GetFormID());
+            if (r.moveEnter <= 0.0f) r.moveEnter = StickMoveThreshold();
+            if (r.runEnter <= 0.0f) r.runEnter = StickRunThreshold();
+            if (r.moveExit <= 0.0f) r.moveExit = r.moveEnter - 0.1f;
+            if (r.runExit <= 0.0f) r.runExit = r.runEnter - 0.1f;
+            if (r.commitLength <= 0.0f) r.commitLength = r.runEnter;
+            r.moveExit = std::clamp(r.moveExit, kStickDeadzone, r.moveEnter);
+            r.runExit  = std::clamp(r.runExit, r.moveEnter, r.runEnter);
+            return r;
+        }
+
         /// @brief While CB holds the player, the move input is CB's to rewrite: forward at full length, or none for a light
         ///        stick (StickMoveThreshold), which only turns the player.
         /// @note Why: the engine then computes a native forward frame (forward direction, forward MOVT speed with every
@@ -224,11 +243,13 @@ namespace CB::feature::controller {
         /// @brief The graph flag under which the graph drives the speed itself (ch::GraphMovesActor's, or speed-synced),
         ///        the frame then left alone; empty when none is set.
         /// @brief How fast (rad/s) an attack the graph moves may turn the player toward the aim (the stick, magnetized): the attack-steering seam.
-        /// @note Default until per-clip turnRate curves reach the runtime: free through the wind-up (kDraw), between chained
-        ///       attacks (kNextAttack) and while a bow is drawn; locked from the swing on, so a committed strike holds its line.
+        /// @note The rates are CBMotionModifier's (attackTurnRate, attackCommitTurnRate), so the graph sets and binds them;
+        ///       which applies is the attack's state: the first through the wind-up (kDraw), between chained attacks
+        ///       (kNextAttack) and while a bow is drawn, the second from the swing on, so a committed strike holds its line.
         float AttackTurnRate(RE::Actor* actor)
         {
-            using A = RE::ATTACK_STATE_ENUM;
+            using A                    = RE::ATTACK_STATE_ENUM;
+            const tuning::Extras rates = tuning::ExtrasOf(actor->GetFormID());
             switch (actor->AsActorState()->GetAttackState()) {
             case A::kDraw:
             case A::kNextAttack:
@@ -236,9 +257,9 @@ namespace CB::feature::controller {
             case A::kBowAttached:
             case A::kBowDrawn:
             case A::kBowNextAttack:
-                return kFreeAttackTurn;
+                return rates.attackTurnRate;
             default:
-                return 0.0f;
+                return rates.attackCommitTurnRate;
             }
         }
 
@@ -512,12 +533,18 @@ namespace CB::feature::controller {
             PublishStick(player, raw, hold ? cameraYaw : heading, heading);
             const float engineFull = out->speed;
             /// @note The speed profile's, not the movement type record's (CharSpeedProfile): the engine's own stays in engineFull.
-            const float deflection = std::hypot(raw.x, raw.y);
-            const hky::locomotion::StickThresholds thresholds{ StickMoveThreshold(), StickRunThreshold() };
-            Gait        gait       = GaitOf(player);
-            float       full       = speed::Forward(player, gait, engineFull);
-            if (const Gait moving = hky::locomotion::StickGait(gait, haveStick, deflection, thresholds); moving != gait) {
-                gait = moving;
+            const float deflection = (std::min)(1.0f, std::hypot(raw.x, raw.y));
+            /// @note The intent (turn, move, at which gait) from the stick's history, not this frame's length alone: a turn
+            ///       gesture that crosses the move threshold for a moment stays a turn (hky::locomotion::StickIntent).
+            d.ringClock += (std::max)(deltaTime, 0.0f);
+            d.ring.Push(d.ringClock, haveStick ? deflection * std::sin(stickHeading) : 0.0f, haveStick ? deflection * std::cos(stickHeading) : 0.0f);
+            const Gait                    toggle = GaitOf(player);
+            const hky::locomotion::Intent intent = hky::locomotion::StickIntent(d.intent, d.ring, heading, std::hypot(d.state.vx, d.state.vy), toggle,
+                                                                               IntentRulesOf(player), deltaTime);
+            Gait  gait = toggle;
+            float full = speed::Forward(player, gait, engineFull);
+            if (toggle == Gait::Run && intent.gait == Gait::Walk) {
+                gait = Gait::Walk;
                 full = speed::WalkOfRun(player, full);
             }
             /// @note The movement rules (CharMoveRules), once this frame while the model holds the player: the gait cap before
@@ -598,7 +625,9 @@ namespace CB::feature::controller {
             in.mode      = Aiming(player) || lockedOn ? move::Mode::Strafe : move::Mode::Orient;
             in.gait      = gait;
             in.airborne  = Airborne(player);
-            hky::locomotion::ApplyStick(in, haveStick, stickHeading, deflection, thresholds);
+            hky::locomotion::ApplyIntent(in, intent);
+            /// @note The movement rules' cap (CapGait) over the intent's gait.
+            in.gait = gait;
             /// @note The crouch slide: Sneak pressed at a sprint asks for one (the model decides, Profile::slideEnabled and
             ///       the speed); Jump or Sprint ends one. Silent Roll is the add-on's to keep out of the way (its graph
             ///       gates the roll's transitions on motion matching).
@@ -658,17 +687,16 @@ namespace CB::feature::controller {
             in   = cf.input;
             caps = cf.caps;
             move::Step(s, in, caps, cf.profile, pos.x, pos.y, deltaTime);
-            /// @note GASP's turn in place: standing, a TurnInPlace clip's root turn is the facing's turn (its feet step to
-            ///       it), the model's turn controller waits, and the desired facing stays, so the query still asks for the
-            ///       rest of the turn.
-            /// @note Why the clip's and not the model's: through a reversal's turn at the bottom, the pivot slid 13-20% less
-            ///       (mm-blend --turning).
-            float clipTurn = 0.0f;
-            bool  inPlace  = false;
-            if (motion::TakeRootTurn(player->GetFormID(), clipTurn, inPlace) && inPlace && !in.airborne &&
-                std::hypot(s.vx, s.vy) < cf.profile.facingMinSpeed) {
-                s.yaw     = heading + clipTurn;
-                s.yawRate = deltaTime > 0.0f ? clipTurn / deltaTime : 0.0f;
+            /// @note The capsule turns the body: the movement model's facing (speed-gated: it turns with the ground covered),
+            ///       which the animation follows and never drives. The graph scales it (CBMotionModifier turnRateScale: an
+            ///       attack or a state may hold the facing still).
+            /// @note Why not the clips' root turn: driving the facing from the animation fed the clip back into gameplay
+            ///       (bows, spells and the camera read the facing), and with distance-matched pivots the facing, the clip's
+            ///       time and the reversal waited on each other (a pivot stuck turning slowly, in slow motion).
+            if (deltaTime > 0.0f) {
+                const float turn = hky::locomotion::ComposeFacingTurn(WrapPi(s.yaw - heading), std::nullopt, tuning::Controls(player->GetFormID()));
+                s.yaw            = heading + turn;
+                s.yawRate        = turn / deltaTime;
             }
 
             const float speed = std::hypot(s.vx, s.vy);
@@ -946,7 +974,7 @@ namespace CB::feature::controller {
             move::Caps caps;
             caps.forward = full * sl.scale;
             const float turned = heading + out->turn[2] * deltaTime;
-            const move::Profile profile = tuning::Current();
+            const move::Profile profile = tuning::Current(npc->GetFormID());
             move::Step(s, in, caps, profile, pos.x, pos.y, deltaTime);
             /// @note The facing is the engine's, so the desired facing is too: the AI turns an NPC itself, and its last
             ///       walking direction would hold ShouldTurnInPlace up while it faced anything else.

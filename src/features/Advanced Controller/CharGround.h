@@ -197,9 +197,9 @@ namespace CB::feature::controller {
     /// @brief The verdict last published for `ctrl`; false when none is.
     bool PublishedVerdict(const ::bhkCharacterController& ctrl, FloorVerdict& out);
 
-    /// @brief How much a ground of normal z `groundNz` holds the character up, 0-1: 1 up to [Character] fSlidePullStart
-    ///        degrees (default 5) below the controller's max slope (acos WalkableZ), easing to 0 at fSlidePullFull
-    ///        degrees (default 10) past it.
+    /// @brief How much a ground of normal z `groundNz` holds the character up, 0-1: 1 up to CBMotionModifier's
+    ///        slidePullStart degrees (default 5) below the controller's max slope (acos WalkableZ), easing to 0 at its
+    ///        slidePullFull degrees (default 10) past it.
     /// @note Why a number and not a threshold: a hard walkable/too-steep line gave two movement models a degree apart
     ///       (and needed a hysteresis delay on rough ground); the slide below scales with it instead.
     float Support(const ::bhkCharacterController& ctrl, float groundNz);
@@ -221,12 +221,11 @@ namespace CB::feature::controller {
 
     using hky::locomotion::kSlopeSpeedHalflife;
 
-    /// @brief locomotion::SlopeSpeedScale on the ground of `g`, with settings.ini [Character] fSlopeSpeedDown and
-    ///        fSlopeSpeedUp (defaults 1.0 and 0.5), read once.
+    /// @brief locomotion::SlopeSpeedScale on the ground of `g`, with SlopeTuning.
     float SlopeSpeedScale(const FloorVerdict& g, float dirX, float dirY);
 
-    /// @brief settings.ini [Character] fSlopeSpeedDown and fSlopeSpeedUp, read once.
-    const hky::locomotion::Tuning& SlopeTuning();
+    /// @brief The player's CBMotionModifier slopeSpeedDown and slopeSpeedUp (defaults 1.0 and 0.5).
+    hky::locomotion::Tuning SlopeTuning();
 
     /// @brief locomotion::SlopeSpeedScale on the ground of `g` with `tuning` (SlopeTuning, reshaped by the movement rules).
     inline float SlopeSpeedScale(const FloorVerdict& g, float dirX, float dirY, const hky::locomotion::Tuning& tuning)

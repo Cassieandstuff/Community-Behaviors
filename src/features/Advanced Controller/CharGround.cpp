@@ -3,6 +3,7 @@
 #include "CharGraph.h"
 
 #include "CharGround.h"
+#include "CharMovementTuning.h"
 
 #include <hky/locomotion/Floor.h>
 #include <platform/physics/GameWorld.h>
@@ -488,8 +489,10 @@ namespace CB::feature::controller {
     float Support(const ::bhkCharacterController& ctrl, float groundNz)
     {
         constexpr float      kDegToRad = 0.017453292f;
-        static const float start = std::clamp(SettingFloat("fSlidePullStart", 5.0f), 0.0f, 45.0f) * kDegToRad;
-        static const float full  = std::clamp(SettingFloat("fSlidePullFull", 10.0f), 0.5f, 45.0f) * kDegToRad;
+        /// @note The player's CBMotionModifier sets both (slidePullStart, slidePullFull) for every controller this runs on.
+        const tuning::Extras pull  = tuning::PlayerExtras();
+        const float          start = std::clamp(pull.slidePullStart, 0.0f, 45.0f * kDegToRad);
+        const float          full  = std::clamp(pull.slidePullFull, 0.5f * kDegToRad, 45.0f * kDegToRad);
         const float        maxSlope = std::acos(std::clamp(WalkableZ(ctrl), -1.0f, 1.0f));
         static const bool  logged   = [&] {
             LOG_INFO("slide: support eases from 1 at {:.1f} deg to 0 at {:.1f} deg (max slope {:.1f} deg)", (maxSlope - start) / kDegToRad,
@@ -566,17 +569,10 @@ namespace CB::feature::controller {
         return true;
     }
 
-    const hky::locomotion::Tuning& SlopeTuning()
+    hky::locomotion::Tuning SlopeTuning()
     {
-        static const hky::locomotion::Tuning tuning{ (std::max)(0.0f, SettingFloat("fSlopeSpeedDown", 1.0f)),
-                                                           (std::max)(0.0f, SettingFloat("fSlopeSpeedUp", 0.5f)) };
-        static const bool logged = [] {
-            LOG_INFO("slope speed: downhill x(1 + {:.2f} sin) up to 1.5, uphill x(1 - {:.2f} sin) down to 0.7", tuning.slopeSpeedDown,
-                     tuning.slopeSpeedUp);
-            return true;
-        }();
-        (void)logged;
-        return tuning;
+        const tuning::Extras x = tuning::PlayerExtras();
+        return hky::locomotion::Tuning{ (std::max)(0.0f, x.slopeSpeedDown), (std::max)(0.0f, x.slopeSpeedUp) };
     }
 
     float SlopeSpeedScale(const FloorVerdict& g, float dirX, float dirY) { return SlopeSpeedScale(g, dirX, dirY, SlopeTuning()); }
