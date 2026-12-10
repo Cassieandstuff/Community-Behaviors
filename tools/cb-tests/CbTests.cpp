@@ -21,6 +21,8 @@ int main() {
     namespace t = CB::config::tests;
     t::RunCompatTests();
     t::RunQueryStatsTests();
+    t::RunFloatSlotTests();
+    t::RunTrackSmoothingTests();
     if (t::g_failures) std::fprintf(stderr, "%d failure(s)\n", t::g_failures);
     else std::printf("cb-tests: all passed\n");
     return t::g_failures;

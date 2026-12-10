@@ -278,9 +278,10 @@ builder_stage_plugin(CommunityBehaviors MOD "Community Behaviors")
 hky_builder_probes(MOD "Community Behaviors" TO community_behaviors/probes)
 builder_stage_generated(MOD "Community Behaviors" DIR "${CB_HKY_STAGE}"
     DEPENDS CommunityBehaviors ${CB_FEATURE_BUNDLES_TARGET})
-# The TrueHUD target markers' widget library (src/features/Camera/TargetMarkers.cpp), compiled from swf/ by FFDec.
-builder_stage_swf(MOD "Community Behaviors" SRC swf/CB_TargetMarkers
-    TO "Interface/CommunityBehaviors/CB_TargetMarkers.swf")
+# CB's one TrueHUD widget library (src/platform/hud/TrueHud.h; today the target markers), compiled from
+# swf/ by FFDec. TrueHUD keeps one library per plugin, so every CB widget lives in this one.
+builder_stage_swf(MOD "Community Behaviors" SRC swf/CB_Widgets
+    TO "Interface/CommunityBehaviors/CB_Widgets.swf")
 builder_package(MOD "Community Behaviors" VERSION ${PROJECT_VERSION})
 
 # ── DEV-ONLY: x64dbg auto-attach SKSE plugin (NEVER shipped) ─────────────────────

@@ -164,6 +164,33 @@ namespace CB::core::debug {
           "AD_Dodge with AD_Direction (int, 0 = N, 1-8 = F, FR, R, BR, B, BL, L, FL) and AD_Angle (degrees clockwise "
           "from the facing); it waits while the graph's AD_IsDodging is true. Nothing plays until a graph answers "
           "AD_Dodge. Needs bAdvancedInput; the sprint tap needs bMovementModel. AE only. Unproven in game." },
+        { "shout_movement", FlagKind::IniBool, "Shouts", "bShoutMovement", false, false,
+          "Shouts in movement",
+          "The switch for every shout use in CB's movement (the charge jump today); each use has its own switch too. "
+          "Unproven in game." },
+        { "shout_charge_jump", FlagKind::IniBool, "Shouts", "bChargeJump", false, false,
+          "Whirlwind Sprint charge jump",
+          "For the player under bGroundStates and bShoutMovement: landing with Jump held charges a launch straight up, "
+          "if two or more of Whirlwind Sprint's words are unlocked (it need not be equipped, and no shout timer runs). "
+          "Wuld comes as the charge starts, Nah at lock 1 (fChargeJumpLock1 of fChargeJumpTime), Kest at lock 2 "
+          "(fChargeJumpTime seconds, with Kest unlocked); the launch fires the reached word's spell, sound and "
+          "imagespace. Releasing before lock 2 gives the Nah launch, half of "
+          "fChargeJumpHeight game units (fChargeJumpHoldMin of it released at once, all of it at the top of the hold); "
+          "lock 2 gives all of it, times the graph's fJumpChargeScale. Falling back to the launch height does no fall "
+          "damage. The graph sees fJumpChargeMeter, iJumpChargeWord, iJumpChargeWordMax, bJumpChargeApex, "
+          "fJumpTimeToApex, fJumpVelocityZ and the events JumpChargeStart / Lock / Launch / Cancel / Apex; the charge "
+          "plays on the shout layer (iCBShout 1, fShoutUpper and fShoutLegs eased over fShoutBlendTime). The player "
+          "says vanilla's own lines: Wuld as the charge starts, Nah or Nah Kest at the launch. Unproven in game." },
+        { "thuum_pool", FlagKind::IniBool, "Shouts", "bThuumPool", false, false,
+          "Thu'um pool",
+          "Under bShoutMovement: vanilla's shout cooldown becomes a pool. Each shout adds its cooldown to a debt "
+          "instead of replacing the timer, and you may shout while the debt is under the pool's capacity: "
+          "fThuumCapacityBase seconds plus fThuumCapacityPerSoul per dragon soul collected (the misc stat, so spending "
+          "souls on words loses nothing), up to fThuumCapacityMax. The debt drains faster the longer no shout is used "
+          "(fThuumRegenRamp per second); once the pool has emptied, that ramp grows fThuumDepletedPenalty times as fast "
+          "until it is full; an emptied pool stays empty fThuumDepletedHold seconds first. The compass's shout meter "
+          "shows what is left. A charge jump's launch adds the cooldown of the words it reached. The pool is full "
+          "after a load. Unproven in game." },
         { "camera_rules", FlagKind::IniBool, "Camera", "bCameraRules", true, true,
           "Camera rules",
           "The rule files in SKSE/Plugins/Community Behaviors/Camera/*.json reshape CB's camera while their Animation Relay "
@@ -311,6 +338,10 @@ namespace CB::core::debug {
           "Runtime graph-variable trace",
           "Log live behavior-graph variable values (the classes/vars a debug/*.yaml probe names via its "
           "watch: list) per-frame ON CHANGE to a greppable file." },
+        { "float_slots", FlagKind::IniBool, "Debug", "bFloatSlots", false, false,
+          "Animation float slots",
+          "Log every float slot of the player's skeleton (its name and value, - when no clip writes it) when one changes, "
+          "at most four times a second. Third person only." },
         { "tracy", FlagKind::IniBool, "Debug", "bTracy", false, false,
           "Tracy profiler",
           "Start the Tracy profiler client built into the plugin: zones on every hook subscriber, the warm-up and motion "

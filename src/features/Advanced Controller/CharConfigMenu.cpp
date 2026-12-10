@@ -8,8 +8,10 @@
 
 #include <features/Advanced Dodge/Dodge.h>
 #include <features/Advanced Input/Input.h>
+#include <features/Advanced Input/Timeline.h>
 #include <features/Camera/CameraLock.h>
 #include <features/Camera/CameraRules.h>
+#include <features/Camera/CameraTracks.h>
 #include <features/Camera/CameraZoom.h>
 #include <platform/startup/Startup.h>
 
@@ -159,6 +161,7 @@ namespace CB::feature::controller::config {
                                   "relative to the camera, as one of 8 ways around the body (no input: a backstep). Changes apply "
                                   "at once; Save writes settings.ini [Dodge]. Needs bAdvancedDodge and bAdvancedInput.");
             ImGuiMCP::Text("Last: %s", dodge::Status().c_str());
+            ImGuiMCP::Text("Timeline: %s", input::TimelineStatus().c_str());
             ImGuiMCP::Separator();
 
             dodge::Settings s       = dodge::Current();
@@ -184,6 +187,15 @@ namespace CB::feature::controller::config {
                 ImGuiMCP::TextDisabled("Two pushes the same way, each from rest (keys or stick).");
                 break;
             }
+
+            ImGuiMCP::SeparatorText("Buffer");
+            changed |= ImGuiMCP::SliderFloat("Buffer window (s)", &s.bufferWindow, 0.0f, 0.5f, "%.2f");
+            ImGuiMCP::TextDisabled("A press waits this long for the graph to take it: late in a dodge, it chains the next.");
+            if (s.trigger == loco::DodgeTrigger::DedicatedKey)
+                changed |= ImGuiMCP::Checkbox("Hold buffer (a held key waits until released)", &s.holdBuffer);
+            changed |= ImGuiMCP::Checkbox("The graph decides when a press comes out", &s.graphBuffer);
+            changed |= ImGuiMCP::SliderFloat("Stick memory (s)", &s.stickMemory, 0.0f, 0.5f, "%.2f");
+            ImGuiMCP::TextDisabled("A press goes where the stick pointed this long before it: a flick springing back still counts.");
 
             ImGuiMCP::SeparatorText("Stamina");
             static const char* const kModes[] = { "Points", "Percent of maximum" };
@@ -230,6 +242,19 @@ namespace CB::feature::controller::config {
             if (changed) camera::zoom::Set(s);
 
             ImGuiMCP::Separator();
+            ImGuiMCP::Text("Animation camera tracks");
+            ImGuiMCP::TextDisabled("Animations may move the camera while they play. Off, that part of the camera stays yours.");
+            camera::tracks::Settings ts        = camera::tracks::Current();
+            bool                     trackEdit = false;
+            trackEdit |= ImGuiMCP::Checkbox("Distance", &ts.boom);
+            ImGuiMCP::SameLine();
+            trackEdit |= ImGuiMCP::Checkbox("Field of view", &ts.fov);
+            ImGuiMCP::SameLine();
+            trackEdit |= ImGuiMCP::Checkbox("Shoulder offset", &ts.shoulder);
+            trackEdit |= ImGuiMCP::SliderFloat("Ease (s)", &ts.settle, 0.0f, 1.0f, "%.2f");
+            if (trackEdit) camera::tracks::Set(ts);
+
+            ImGuiMCP::Separator();
             ImGuiMCP::Text("Combat target lock");
             ImGuiMCP::TextDisabled("Locked: the hostiles fighting you are framed with you, the camera faces the fight and you strafe "
                                    "toward the nearest. Hold the look stick away to break it; a hit re-arms it.");
@@ -262,6 +287,7 @@ namespace CB::feature::controller::config {
 
             if (ImGuiMCP::Button("Save")) {
                 camera::zoom::Save();
+                camera::tracks::Save();
                 camera::lock::Save();
             }
             ImGuiMCP::Separator();

@@ -644,8 +644,11 @@ namespace CB::feature::controller {
             }
             /// @note Facing the camera is strafing toward a target far along the camera's yaw.
             /// @note A melee attack faces its own aim instead (the stick, magnetized), held once the swing commits.
+            /// @note Blocking with the block recenter on (camera::BlockFacing), the body faces the yaw the look stick turns
+            ///       and the camera eases in behind it, rather than the body turning to the camera.
             if (in.mode == move::Mode::Strafe) {
                 float face = lockedOn ? std::atan2(lockX - pos.x, lockY - pos.y) : cameraYaw;
+                if (float block = 0.0f; !lockedOn && camera::BlockFacing(block)) face = block;
                 if (MeleeAttacking(player)) {
                     face = heading;
                     if (AttackTurnRate(player) > 0.0f) face = AttackAim(player, haveStick, stickHeading, heading);
