@@ -127,6 +127,27 @@ namespace CB::core::debug {
           "momentum kept) plus a full-height push off the ground: straight up running uphill, along the ground's "
           "normal running downhill (as Sonic jumps); walking off meanwhile launches at once. Requires bStateWrapper. "
           "Unproven in game." },
+        { "char_turn_solve", FlagKind::IniBool, "Character", "bTurnSolve", false, false,
+          "Turn solve",
+          "Moving, the velocity turns toward the stick by one unwrapped error (stick and camera together) instead of the "
+          "carve's way-round latch and cone: a spin still circles, a camera turned against a held thumb turns the "
+          "character the camera's way. It pivots when braking through beats arcing round by 0.05 s, once the "
+          "stick has settled. Unproven in game." },
+        { "char_solved_launch", FlagKind::IniBool, "Character", "bSolvedLaunch", false, false,
+          "Solved launches",
+          "For the player under bGroundStates: running at a fence or a low wall the jump can clear, the jump leaves at the "
+          "spot and speed whose arc clears the top by fLaunchClearance (default 6 units): a press up to fJumpWindup early "
+          "is held for that spot, and at fLaunchAutoSpeed (default 450 units/s, a sprint; 0 = never) it leaves with no "
+          "press. Nothing too tall for the jump is touched. Unproven in game." },
+        { "char_affordances", FlagKind::IniBool, "Character", "bAffordances", false, false,
+          "Affordance ring",
+          "For the player: what the world offers near the predicted path (fences and tops, each a ledge's whole front "
+          "edge), found by one traversal check a physics step along the path's legs in turn, kept while it is confirmed "
+          "and near. On with bSolvedLaunch too, whose probe adds to it. Nothing reads it yet but the HUD." },
+        { "char_debug_affordances", FlagKind::IniBool, "Character", "bDebugAffordances", false, false,
+          "Paint affordances",
+          "With bDebugHud: every record in the affordance ring painted orange (its front edge, rails back across its "
+          "top, a fence's back edge), fading as it goes unconfirmed." },
         { "char_planes", FlagKind::IniBool, "Character", "bPlanes", false, false,
           "Constraint planes",
           "Step 4 of the character controller spec: for the player, the proxy's constraint planes follow the spec's "

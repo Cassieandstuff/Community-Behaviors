@@ -1,6 +1,8 @@
 #include "PCH.h"
 
+#include "CharAffordance.h"
 #include "CharDebugHud.h"
+#include "CharLaunch.h"
 #include "CharFacing.h"
 #include "CharMoveRules.h"
 #include "CharMovementTuning.h"
@@ -219,6 +221,21 @@ namespace CB::feature::controller::config {
             if (ImGuiMCP::Checkbox("Character controller debug HUD", &on)) hud::SetOn(on);
             ImGuiMCP::TextDisabled("Draws the player's capsule, floor rays, velocities, predicted path and motion matching state.");
             ImGuiMCP::TextDisabled("Saved to settings.ini [Character] bDebugHud.");
+
+            /// @note Parkour's heading in the HUD's parkour orange (CharDebugHud's kParkour).
+            ImGuiMCP::Separator();
+            ImGuiMCP::TextColored(ImGuiMCP::ImVec4{ 1.0f, 0.47f, 0.0f, 1.0f }, "Parkour");
+            bool launches = launch::On();
+            if (ImGuiMCP::Checkbox("Solved launches", &launches)) launch::SetOn(launches);
+            ImGuiMCP::TextDisabled("Jumps at a fence or low wall leave where their arc clears it; a sprint goes over with no press.");
+            ImGuiMCP::TextDisabled("Needs Ground States. Saved to settings.ini [Character] bSolvedLaunch.");
+            bool ring = affordance::OwnOn();
+            if (ImGuiMCP::Checkbox("Affordance ring", &ring)) affordance::SetOn(ring);
+            ImGuiMCP::TextDisabled(launches ? "Runs anyway while solved launches are on. Saved to [Character] bAffordances."
+                                            : "Finds fences and tops along the predicted path. Saved to [Character] bAffordances.");
+            bool paint = affordance::PaintOn();
+            if (ImGuiMCP::Checkbox("Paint affordances", &paint)) affordance::SetPaint(paint);
+            ImGuiMCP::TextDisabled("Draws the ring's edges in orange on the debug HUD. Saved to [Character] bDebugAffordances.");
         }
 
         /// @brief CB's camera zoom and the rule files, live; Save writes settings.ini [Camera].

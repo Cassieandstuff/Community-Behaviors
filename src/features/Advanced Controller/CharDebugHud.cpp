@@ -14,6 +14,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <format>
 #include <mutex>
 #include <string>
 
@@ -38,7 +39,9 @@ namespace CB::feature::controller::hud {
             Prediction pred;
             Movement   move;
             Matching   match;
-            double     ctrlAt = -1.0e9, predAt = -1.0e9, moveAt = -1.0e9, matchAt = -1.0e9;
+            Parkour     parkour;
+            Affordances affordances;
+            double     ctrlAt = -1.0e9, predAt = -1.0e9, moveAt = -1.0e9, matchAt = -1.0e9, parkourAt = -1.0e9, affordancesAt = -1.0e9;
         };
 
         Store& S()
@@ -53,7 +56,16 @@ namespace CB::feature::controller::hud {
         }
 
         const ImU32 kWalkable = IM_COL32(80, 230, 80, 255);
-        const ImU32 kSteep    = IM_COL32(255, 160, 40, 255);
+        /// @brief Ground that holds nothing: amber, kept off kParkour's orange.
+        const ImU32 kSteep    = IM_COL32(235, 200, 50, 255);
+        /// @brief Parkour, and only parkour: what can be interacted with (a ledge a launch clears, its arc, the prediction
+        ///        that sees it). kParkourDim is a ledge seen but refused.
+        const ImU32 kParkour    = IM_COL32(255, 120, 0, 255);
+        const ImU32 kParkourDim = IM_COL32(255, 120, 0, 110);
+        /// @brief Parkour the character can act on now: the record in reach and its hand hold, a ledge a launch clears and
+        ///        its arc, the prediction and the actions line while either is on offer. Saturated red, unlike the
+        ///        scenery (the user's rule, 2026-12-11).
+        const ImU32 kInteract   = IM_COL32(255, 0, 0, 255);
         const ImU32 kWall     = IM_COL32(240, 60, 60, 255);
         const ImU32 kMiss     = IM_COL32(150, 150, 150, 160);
         const ImU32 kVelocity = IM_COL32(255, 255, 255, 255);
@@ -65,13 +77,13 @@ namespace CB::feature::controller::hud {
         const ImU32 kPast       = IM_COL32(210, 30, 30, 255);   ///< where the player was (the query's past)
         constexpr float kRadToDeg = 57.29578f;
 
-        /// @brief Airborne blue; on the ground, orange (holds nothing) through green (full support).
+        /// @brief Airborne blue; on the ground, amber (holds nothing) through green (full support).
         ImU32 GroundColor(Ground g, float support)
         {
             if (g == Ground::Airborne) return kAirborne;
             const float s = std::clamp(support, 0.0f, 1.0f);
             const auto  mix = [s](int lo, int hi) { return static_cast<int>(static_cast<float>(lo) + static_cast<float>(hi - lo) * s); };
-            return IM_COL32(mix(255, 80), mix(160, 230), mix(40, 80), 255);
+            return IM_COL32(mix(235, 80), mix(200, 230), mix(50, 80), 255);
         }
 
         /// @brief World (Havok units) to screen pixels through the world root camera.
@@ -236,6 +248,60 @@ namespace CB::feature::controller::hud {
 
         float HorizontalSpeed(const Point& v) { return std::sqrt(v.x * v.x + v.y * v.y) * kGameUnitsPerHavok; }
 
+        /// @brief A ledge as a bar along its edge (across `normal`), `half` each way, with a post down `height` at its middle.
+        void Ledge(ImDrawList* dl, const Projector& proj, const Point& at, const Point& normal, float half, float height, ImU32 color, float thickness)
+        {
+            const Point along{ -normal.y, normal.x, 0.0f };
+            Line(dl, proj, Add(at, along, -half), Add(at, along, half), color, thickness);
+            Line(dl, proj, at, { at.x, at.y, at.z - height }, color, thickness * 0.5f);
+        }
+
+        /// @brief The ring's records: each front edge, a fence's back edge and the rails between, a top's rails as far
+        ///        as it was seen to run; faded toward expiry.
+        void DrawAffordances(ImDrawList* dl, const Projector& proj, const Affordances& a)
+        {
+            for (int i = 0; i < a.count && i < Affordances::kMax; i++) {
+                const Affordances::Edge& e = a.edges[static_cast<std::size_t>(i)];
+                const int   alpha = 70 + static_cast<int>(185.0f * std::clamp(e.fresh, 0.0f, 1.0f));
+                const ImU32 color = (kParkour & ~IM_COL32_A_MASK) | (static_cast<ImU32>(alpha) << IM_COL32_A_SHIFT);
+                const Point back{ -e.normal.x, -e.normal.y, 0.0f };
+                Line(dl, proj, e.from, e.to, color, 3.0f);
+                const Point fromBack = Add(e.from, back, e.depth), toBack = Add(e.to, back, e.depth);
+                Line(dl, proj, e.from, fromBack, color, 1.5f);
+                Line(dl, proj, e.to, toBack, color, 1.5f);
+                if (e.fence) Line(dl, proj, fromBack, toBack, color, 2.0f);
+                const Point mid{ 0.5f * (e.from.x + e.to.x), 0.5f * (e.from.y + e.to.y), 0.5f * (e.from.z + e.to.z) };
+                Line(dl, proj, mid, { mid.x, mid.y, mid.z - e.height }, color, 1.0f);
+            }
+        }
+
+        void DrawParkour(ImDrawList* dl, const Projector& proj, const Parkour& k)
+        {
+            /// @note The record in reach: its edge thick, the one a request would act on, and the hand hold on it.
+            if (k.haveReach) {
+                Line(dl, proj, k.reachFrom, k.reachTo, kInteract, 5.0f);
+                ImVec2 hold;
+                if (proj(k.handHold, hold)) {
+                    dl->AddCircle(hold, 8.0f, kInteract, 16, 2.5f);
+                    dl->AddLine(ImVec2(hold.x - 6, hold.y), ImVec2(hold.x + 6, hold.y), kInteract, 2.0f);
+                    dl->AddLine(ImVec2(hold.x, hold.y - 6), ImVec2(hold.x, hold.y + 6), kInteract, 2.0f);
+                }
+            }
+            if (!k.seen) return;
+            constexpr float kHalf = 0.4f;   ///< Havok units each way along the edge (28 game units)
+            const ImU32     color = k.interactable ? kInteract : kParkourDim;
+            const float     drop  = k.height / kGameUnitsPerHavok;
+            Ledge(dl, proj, k.frontLedge, k.frontNormal, kHalf, drop, color, 3.0f);
+            if (k.hasBack) {
+                Ledge(dl, proj, k.backLedge, k.frontNormal, kHalf, 0.0f, color, 2.0f);
+                const Point along{ -k.frontNormal.y, k.frontNormal.x, 0.0f };
+                for (const float side : { -kHalf, kHalf }) Line(dl, proj, Add(k.frontLedge, along, side), Add(k.backLedge, along, side), color, 1.5f);
+            }
+            for (int i = 1; i < k.arcCount && i < Parkour::kArc; i++) Line(dl, proj, k.arc[i - 1], k.arc[i], kInteract, 2.0f);
+            ImVec2 at;
+            if (k.arcCount > 0 && proj(k.arc[0], at)) dl->AddCircleFilled(at, k.launchIn >= 0.0f ? 7.0f : 4.0f, kInteract);
+        }
+
         bool Active()
         {
             if (!On()) return false;
@@ -254,16 +320,23 @@ namespace CB::feature::controller::hud {
             Prediction p;
             Movement   mv;
             Matching   m;
-            bool       haveCtrl, havePred, haveMove, haveMatch;
+            Parkour     pk;
+            Affordances af;
+            bool       haveCtrl, havePred, haveMove, haveMatch, haveParkour, haveAffordances;
             {
                 const double now = Now();
                 std::scoped_lock lock(s.lock);
-                c = s.ctrl, p = s.pred, mv = s.move, m = s.match;
+                c = s.ctrl, p = s.pred, mv = s.move, m = s.match, pk = s.parkour, af = s.affordances;
+                haveAffordances = now - s.affordancesAt < kStale;
                 haveCtrl = now - s.ctrlAt < kStale;
                 havePred = now - s.predAt < kStale;
                 haveMove = now - s.moveAt < kStale;
                 haveMatch = now - s.matchAt < kStale;
+                haveParkour = now - s.parkourAt < kStale;
             }
+            /// @brief The prediction sees something parkour can do (a launch over what lies ahead, or a record in reach):
+            ///        it is drawn in kParkour.
+            const bool interact = haveParkour && (pk.offers & ~1u) != 0;
             const Projector proj{ RE::Main::WorldRootCamera(), ImGui::GetIO().DisplaySize };
             if (!proj.camera) return;
             ImDrawList* dl = ImGui::GetBackgroundDrawList();
@@ -298,12 +371,12 @@ namespace CB::feature::controller::hud {
             if (havePred) {
                 Point prev = haveCtrl ? c.feet : p.path[0];
                 for (int i = 0; i < p.pathCount && i < Prediction::kPath; i++) {
-                    Line(dl, proj, prev, p.path[i], GroundColor(p.pathGround[i], p.pathSupport[i]), 3.0f);
+                    Line(dl, proj, prev, p.path[i], interact ? kInteract : GroundColor(p.pathGround[i], p.pathSupport[i]), 3.0f);
                     prev = p.path[i];
                 }
                 ImVec2 at;
                 for (int k = 0; k < Prediction::kSamples; k++)
-                    if (proj(p.at[k], at)) dl->AddCircleFilled(at, 5.0f, GroundColor(p.ground[k], p.support[k]));
+                    if (proj(p.at[k], at)) dl->AddCircleFilled(at, 5.0f, interact ? kInteract : GroundColor(p.ground[k], p.support[k]));
                 if (p.blocked && proj(p.blockedAt, at)) {
                     dl->AddLine(ImVec2(at.x - 8, at.y - 8), ImVec2(at.x + 8, at.y + 8), kWall, 3.0f);
                     dl->AddLine(ImVec2(at.x - 8, at.y + 8), ImVec2(at.x + 8, at.y - 8), kWall, 3.0f);
@@ -316,6 +389,8 @@ namespace CB::feature::controller::hud {
                 for (int k = 0; k < p.pastCount && k < Prediction::kSamples; k++)
                     if (proj(p.pastAt[k], at)) dl->AddCircleFilled(at, 5.0f, kPast);
             }
+            if (haveAffordances) DrawAffordances(dl, proj, af);
+            if (haveParkour) DrawParkour(dl, proj, pk);
 
             ImGui::SetNextWindowPos(ImVec2(24.0f, 180.0f), ImGuiCond_Always);
             ImGui::SetNextWindowBgAlpha(0.55f);
@@ -369,6 +444,29 @@ namespace CB::feature::controller::hud {
             if (havePred) {
                 if (p.blocked) ImGui::Text("iState %d   blocked in %.2f s", p.iState, p.blockedIn);
                 else           ImGui::Text("iState %d", p.iState);
+            }
+            if (haveAffordances)
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kParkour), "affordances: %d in the ring", af.count);
+            if (haveParkour) {
+                std::string actions;
+                const auto  add = [&](const char* a) { actions += (actions.empty() ? "" : ", ") + std::string(a); };
+                if (pk.offers & 1u) add("jump");
+                if (pk.offers & 2u) add("launch over");
+                if (pk.offers & 4u)
+                    add(std::format("traverse the {} {:.0f} high, {:.0f} away (state not built)", pk.reachFence ? "fence" : "top", pk.reachHeight,
+                                    pk.reachDistance).c_str());
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4((pk.offers & ~1u) ? kInteract : kParkourDim), "actions: %s",
+                                   actions.empty() ? "none" : actions.c_str());
+            }
+            if (haveParkour && pk.seen) {
+                const ImVec4 orange = ImGui::ColorConvertU32ToFloat4(pk.interactable ? kInteract : kParkourDim);
+                if (pk.interactable)
+                    ImGui::TextColored(orange, "parkour: launch over %.0f high, %.0f deep, %.0f ahead - vz %.0f, apex %.0f, takeoff %.0f out%s", pk.height,
+                                       pk.depth, pk.distance, pk.vz, pk.apex, pk.takeoff,
+                                       pk.launchIn >= 0.0f ? std::format(" - leaving in {:.2f} s{}", pk.launchIn, pk.autoLaunch ? " (auto)" : "").c_str() : "");
+                else
+                    ImGui::TextColored(orange, "parkour: %.0f high (%.0f over the slope), %.0f deep, %.0f ahead - %s", pk.height, pk.aboveSlope,
+                                       pk.depth, pk.distance, pk.refused);
             }
             ImGui::End();
         }
@@ -427,6 +525,22 @@ namespace CB::feature::controller::hud {
         std::scoped_lock lock(s.lock);
         s.match   = m;
         s.matchAt = Now();
+    }
+
+    void Publish(const Affordances& a)
+    {
+        Store& s = S();
+        std::scoped_lock lock(s.lock);
+        s.affordances   = a;
+        s.affordancesAt = Now();
+    }
+
+    void Publish(const Parkour& p)
+    {
+        Store& s = S();
+        std::scoped_lock lock(s.lock);
+        s.parkour   = p;
+        s.parkourAt = Now();
     }
 
 }  // namespace CB::feature::controller::hud

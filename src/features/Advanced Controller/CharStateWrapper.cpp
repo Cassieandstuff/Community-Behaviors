@@ -5,6 +5,8 @@
 #include "CharFall.h"
 #include "CharGround.h"
 #include "CharJumpTakeoff.h"
+#include "CharAffordance.h"
+#include "CharLaunch.h"
 
 #include <Physics/Utilities/CharacterControl/StateMachine/hkpCharacterContextAccess.h>
 #include <core/debug/Settings.h>
@@ -20,6 +22,7 @@
 #include <Physics/Utilities/CharacterControl/StateMachine/Util/hkpCharacterMovementUtil.h>
 
 #include <hky/locomotion/Grounding.h>
+#include <hky/locomotion/Route.h>
 
 #include <algorithm>
 #include <array>
@@ -171,6 +174,13 @@ namespace CB::feature {
             bool     chargeLaunch = false;   ///< this flight is a charged launch's, until landing
             bool     chargeApex   = false;   ///< the charged launch has stopped rising
             float    toApex       = 0.0f;    ///< seconds to the apex, predicted at the charged launch
+            /// @brief Solved launches (CharLaunch.h): a press held for its takeoff, and the launch coming (for the
+            ///        predictor), while Grounded.
+            hky::locomotion::RouteMemory route;
+            float    launchIn     = -1.0f;   ///< seconds to a decided launch, -1 for none
+            float    launchVz     = 0.0f;    ///< its vertical speed, Havok units/s
+            std::uint64_t refusedBody = 0;        ///< the last ledge a launch refused, logged once
+            const char*   refusedWhy  = nullptr;
         };
 
         /// @brief Vertical speed `vz` against what following the ground `g` gives at horizontal velocity (vx, vy).
@@ -874,6 +884,125 @@ namespace CB::feature {
             ch::hud::Publish(h);
         }
 
+        /// @brief The HUD's Parkour part from one step of the launch trigger: the ledge seen, and the solved arc flown
+        ///        from its takeoff along the run (rising and falling as the plan does).
+        void PublishParkour(const ch::Hull& hull, const ch::launch::Ahead& seen, const hky::locomotion::Route& route,
+                            const hky::locomotion::Affordance* reach, float reachDistance, const hky::locomotion::LaunchTunables& tun, float hx,
+                            float hy, float speed, bool held)
+        {
+            const hky::locomotion::LaunchPlan& plan = route.plan;
+            constexpr float  k = kGameUnitsPerHavok;
+            ch::hud::Parkour p;
+            p.seen = seen.seen;
+            if (seen.seen) {
+                p.interactable = plan.found;
+                p.refused      = *seen.refused ? seen.refused : plan.failed;
+                p.frontLedge   = { seen.front[0] / k, seen.front[1] / k, seen.front[2] / k };
+                p.backLedge    = { seen.back[0] / k, seen.back[1] / k, seen.back[2] / k };
+                p.frontNormal  = { seen.normal[0], seen.normal[1], 0.0f };
+                p.hasBack      = seen.hasBack;
+                p.height = seen.height, p.depth = seen.depth, p.distance = seen.distance, p.aboveSlope = seen.aboveSlope;
+            }
+            p.launchIn   = route.pendingIn;
+            p.autoLaunch = route.pendingIn >= 0.0f && !held;
+            p.offers     = route.offers;
+            if (reach) {
+                p.haveReach     = true;
+                p.reachFrom     = { reach->from.x / k, reach->from.y / k, reach->from.z / k };
+                p.reachTo       = { reach->to.x / k, reach->to.y / k, reach->to.z / k };
+                p.reachHeight   = reach->height;
+                p.reachDistance = reachDistance;
+                p.reachFence    = reach->kind == hky::locomotion::AffordanceKind::Fence;
+                const hky::physics::Vec3 hold = hky::locomotion::HoldPoint(*reach, { hull.cx * k, hull.cy * k, hull.feetZ * k });
+                p.handHold      = { hold.x / k, hold.y / k, hold.z / k };
+            }
+            if (plan.found && seen.obstacle) {
+                p.vz = plan.vz, p.apex = plan.apex, p.takeoff = plan.takeoff;
+                const float h  = std::hypot(hx, hy);
+                const float ux = hx / h, uy = hy / h;
+                const float out = (seen.obstacle->distance - plan.takeoff) / k;
+                const float x0 = hull.cx + ux * out, y0 = hull.cy + uy * out;
+                const float up = plan.vz / tun.riseGravity;
+                p.arcCount = ch::hud::Parkour::kArc;
+                for (int i = 0; i < p.arcCount; i++) {
+                    const float t = plan.airTime * static_cast<float>(i) / static_cast<float>(p.arcCount - 1);
+                    const float z = t <= up ? plan.vz * t - 0.5f * tun.riseGravity * t * t
+                                            : plan.apex - 0.5f * tun.fallGravity * (t - up) * (t - up);
+                    const float run = speed * t / k;
+                    p.arc[static_cast<std::size_t>(i)] = { x0 + ux * run, y0 + uy * run, hull.feetZ + z / k };
+                }
+            }
+            ch::hud::Publish(p);
+        }
+
+        /// @brief The routed jump on the ground (traversal plan §1b): the traversal check along the run and the ring's
+        ///        record in reach, then locomotion::RouteJump. Returns whether it ran the step (launched, or held a press
+        ///        for the takeoff); false leaves the step to the ordinary ground path, a plain jump's wind-up included.
+        /// @note The request is the game's (`want` Jumping, made only while kCanJump is set): the button is never read.
+        /// @note Traversal routes are offered (the HUD shows them) but not taken: the state does not exist yet.
+        /// @note A held press plays the wind-up's jump start (takeoff::Begin) and launches at the solved takeoff instead of
+        ///       the clip's; an auto launch has no wind-up: the predictor flies it ahead (GroundNote::jumpIn), so the
+        ///       pose search sees it coming.
+        /// @note A solved launch never takes the variable jump's release: letting go would cut the arc under the top.
+        bool SolvedLaunch(::bhkCharacterController& c, Track& t, const ch::Hull& hull, const ch::FloorVerdict& fv, int want, float dt)
+        {
+            namespace lc = hky::locomotion;
+            t.launchIn          = -1.0f;
+            const bool  pressed = want == ::HK_CHARACTER_JUMPING && t.windup < 0.0f && t.route.launch.waiting < 0.0f;
+            float       hx = c.m_outVelocity(0), hy = c.m_outVelocity(1);
+            if (t.springInit) hx = t.vx + t.sx, hy = t.vy + t.sy;
+            const float speed  = std::hypot(hx, hy) * kGameUnitsPerHavok;
+            const lc::LaunchTunables tun = ch::launch::Tunables(c, hull, LaunchSpeed(c), JumpWindup(true));
+            const ch::launch::Ahead seen = speed >= tun.minSpeed ? ch::launch::Probe(hull, fv, hx, hy) : ch::launch::Ahead{};
+            const std::optional<lc::LaunchObstacle>& ahead = seen.obstacle;
+            lc::Affordance reachRecord;
+            float          reachDistance = 0.0f;
+            const RE::NiPointer<RE::Actor> actor = ch::ManagedActor(c);
+            const float    facing  = actor ? actor->GetAngleZ() : std::atan2(hx, hy);
+            const bool     inReach = ch::affordance::InReach(hull, facing, reachRecord, reachDistance);
+            const bool     wasWaiting = t.route.launch.waiting >= 0.0f;
+            lc::RouteContext rc;
+            rc.requested = pressed;
+            rc.ahead     = ahead ? &*ahead : nullptr;
+            rc.reach     = inReach ? &reachRecord : nullptr;
+            rc.speed     = speed;
+            const lc::Route route = lc::RouteJump(t.route, rc, tun, dt);
+            const lc::LaunchPlan& plan = route.plan;
+            /// @note A refused ledge is logged once (by its body and reason), with what it measured.
+            if (seen.seen) {
+                const char* why = seen.refused;
+                if (!*why && !plan.found) why = plan.failed;
+                if (*why && (seen.body != t.refusedBody || why != t.refusedWhy) && LogBudget())
+                    LOG_INFO("solved launch: none - {:.0f} high ({:.0f} over the slope), {:.0f} deep, {:.0f} ahead at {:.0f}/s, ground n.z {:.2f}: {}",
+                             seen.height, seen.aboveSlope, seen.depth, seen.distance, speed, fv.groundNz, why);
+                if (*why) t.refusedBody = seen.body, t.refusedWhy = why;
+            }
+            if (ch::hud::On()) PublishParkour(hull, seen, route, rc.reach, reachDistance, tun, hx, hy, speed, t.route.launch.waiting >= 0.0f);
+            if (route.kind == lc::RouteKind::Launch) {
+                if (LogBudget())
+                    LOG_INFO("solved launch: {} - {:.0f} high, {:.0f} deep, {:.0f} ahead at {:.0f}/s: vz {:.0f} (the jump's {:.0f})",
+                             route.autoRoute ? "auto" : "pressed", ahead->height, ahead->depth, ahead->distance, speed, route.vz, tun.maxSpeed);
+                Launch(c, t, AirEntry::Jumped, fv, dt, 0.0f, route.vz / kGameUnitsPerHavok);
+                t.variableJump = false;
+                return true;
+            }
+            if (route.kind == lc::RouteKind::Plain && wasWaiting) {
+                if (LogBudget()) LOG_INFO("solved launch: the held press lost its obstacle - the plain jump");
+                Launch(c, t, AirEntry::Jumped, fv, dt);
+                return true;
+            }
+            if (route.kind != lc::RouteKind::None) return false;
+            if (route.pendingIn >= 0.0f) t.launchIn = route.pendingIn, t.launchVz = route.pendingVz / kGameUnitsPerHavok;
+            if (t.route.launch.waiting < 0.0f) return false;
+            if (pressed) {
+                ch::takeoff::Begin();
+                if (LogBudget()) LOG_INFO("solved launch: press held {:.3f} s for the takeoff", route.pendingIn);
+            }
+            if (ch::Supported(fv)) SetSupportFrom(c, fv);
+            GroundStep(c, t, fv, dt);
+            return true;
+        }
+
         /// @brief CB's Simulate for the player in OnGround / Jumping / InAir.
         /// @note Contract outputs each step: m_outVelocity (Havok units, what the proxy integrates), the committed
         ///       state, kCanJump, kJumping, the support body when Grounded, the fall data (m_fallStartHeight,
@@ -904,6 +1033,9 @@ namespace CB::feature {
                 t.chargeLaunch = false;
                 t.chargeApex   = false;
                 t.windup     = -1.0f;
+                if (t.route.launch.waiting >= 0.0f && ch::IsPlayer(&c)) ch::takeoff::End();
+                t.route      = {};
+                t.launchIn   = -1.0f;
                 t.airTime    = 0.0f;
                 t.pogoRate   = 0.0f;
                 t.pogoHeld   = false;
@@ -984,8 +1116,9 @@ namespace CB::feature {
                     } else if (t.charging) {
                         if (ch::Supported(fv)) SetSupportFrom(c, fv);
                         GroundStep(c, t, fv, dt, true);
+                    } else if (player && ch::launch::On() && hull.valid && SolvedLaunch(c, t, hull, fv, want, dt)) {
                     } else {
-                        if (want == ::HK_CHARACTER_JUMPING && t.windup < 0.0f) {
+                        if (want == ::HK_CHARACTER_JUMPING && t.windup < 0.0f && t.route.launch.waiting < 0.0f) {
                             t.windup = JumpWindup(player);
                             if (player && t.windup > kWindupDone) ch::takeoff::Begin();
                             if (LogBudget()) LOG_INFO("ground states: jump requested - winding up {:.3f} s at most", t.windup);
@@ -1059,11 +1192,20 @@ namespace CB::feature {
                 if (t.mode == Mode::Grounded && ch::Supported(decided)) c.m_flags |= ch::kSupport;
                 else                                                    c.m_flags &= ~ch::kSupport;
             }
+            /// @note Off the ground, or solved launches switched off: a press held for its takeoff is dropped.
+            if (t.mode != Mode::Grounded || !ch::launch::On()) {
+                if (t.route.launch.waiting >= 0.0f && ch::IsPlayer(&c)) ch::takeoff::End();
+                t.route    = {};
+                t.launchIn = -1.0f;
+            }
             ch::GroundNote note;
             note.slideX = t.sx, note.slideY = t.sy;
             if (t.windup >= 0.0f && t.mode == Mode::Grounded) {
                 note.jumpIn    = t.windup;
                 note.jumpSpeed = LaunchSpeed(c);
+            } else if (t.launchIn >= 0.0f && t.mode == Mode::Grounded) {
+                note.jumpIn    = t.launchIn;
+                note.jumpSpeed = t.launchVz;
             }
             if (t.mode == Mode::Grounded && t.pogoHeld) {
                 note.pogo     = true;

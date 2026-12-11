@@ -537,7 +537,9 @@ namespace CB::feature::controller {
             /// @note The intent (turn, move, at which gait) from the stick's history, not this frame's length alone: a turn
             ///       gesture that crosses the move threshold for a moment stays a turn (hky::locomotion::StickIntent).
             d.ringClock += (std::max)(deltaTime, 0.0f);
-            d.ring.Push(d.ringClock, haveStick ? deflection * std::sin(stickHeading) : 0.0f, haveStick ? deflection * std::cos(stickHeading) : 0.0f);
+            /// @note With the camera yaw that turned it: the intent reads the thumb's motion apart from the camera's turn.
+            d.ring.Push(d.ringClock, haveStick ? deflection * std::sin(stickHeading) : 0.0f, haveStick ? deflection * std::cos(stickHeading) : 0.0f,
+                        haveStick ? cameraYaw : 0.0f);
             const Gait                    toggle = GaitOf(player);
             const hky::locomotion::Intent intent = hky::locomotion::StickIntent(d.intent, d.ring, heading, std::hypot(d.state.vx, d.state.vy), toggle,
                                                                                IntentRulesOf(player), deltaTime);

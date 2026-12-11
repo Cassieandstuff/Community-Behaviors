@@ -113,6 +113,47 @@ namespace CB::feature::controller::hud {
         float blend    = 0;   ///< seconds left in the dead blend across the last switch, 0 when none runs
     };
 
+    /// @brief Parkour's part (drawn in the HUD's one orange, which nothing else uses): the ledge the launch probe saw
+    ///        ahead (CharLaunch.h), what the trigger made of it, and the solved arc.
+    struct Parkour {
+        static constexpr int kArc = 16;
+        bool        seen         = false;   ///< a ledge ahead
+        bool        interactable = false;   ///< a launch clears it (locomotion::SolveLaunch found one)
+        const char* refused      = "";      ///< why not, a literal
+        Point       frontLedge, backLedge;  ///< on the ledges, at their tops
+        Point       frontNormal;            ///< horizontal unit, out of the face toward the character
+        bool        hasBack = false;
+        float       height = 0, depth = 0, distance = 0, aboveSlope = 0;   ///< game units
+        float       launchIn = -1;          ///< seconds to a decided launch (a held press or an auto launch), -1 for none
+        bool        autoLaunch = false;     ///< it would go with no press (fLaunchAutoSpeed)
+        float       vz = 0, apex = 0, takeoff = 0;   ///< the plan: launch speed, the arc's top, takeoff before the ledge (game units)
+        std::array<Point, kArc> arc{};      ///< the planned arc from its takeoff to its touchdown
+        int         arcCount = 0;
+        std::uint8_t offers = 0;            ///< the routes on offer (locomotion::RouteOffer bits): the predicted actions
+        /// @brief The ring's record in reach of the facing (affordance::InReach), if any.
+        bool        haveReach = false;
+        Point       reachFrom, reachTo;
+        float       reachHeight = 0, reachDistance = 0;   ///< game units
+        bool        reachFence  = false;
+        Point       handHold;               ///< locomotion::HoldPoint on the record in reach (TR_HandHold), when haveReach
+    };
+
+    /// @brief The affordance ring (CharAffordance.h) as painted with bDebugAffordances: every record's front edge, in
+    ///        kParkour's orange, faded by how long since it was confirmed.
+    struct Affordances {
+        static constexpr int kMax = 32;
+        struct Edge {
+            Point from, to;          ///< the front edge's ends, at the top
+            Point normal;            ///< horizontal unit, out of the face
+            float depth  = 0;        ///< Havok units back from the edge (to the back ledge for a fence)
+            float height = 0;        ///< Havok units, the top above the floor it was seen from
+            bool  fence  = false;    ///< a back ledge within reach (else a top)
+            float fresh  = 1;        ///< 1 just confirmed, 0 about to expire
+        };
+        std::array<Edge, kMax> edges{};
+        int                    count = 0;
+    };
+
     /// @brief Whether the HUD runs (char_debug_hud at launch, then SetOn); publishers skip their work when it does not.
     bool On();
 
@@ -124,5 +165,7 @@ namespace CB::feature::controller::hud {
     void Publish(const Prediction& p);
     void Publish(const Movement& m);
     void Publish(const Matching& m);
+    void Publish(const Parkour& p);
+    void Publish(const Affordances& a);
 
 }  // namespace CB::feature::controller::hud

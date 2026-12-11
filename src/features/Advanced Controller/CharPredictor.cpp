@@ -2,6 +2,8 @@
 
 #include "CharGraph.h"
 
+#include "CharAffordance.h"
+
 #include "CharDebugHud.h"
 #include "CharFacing.h"
 #include "CharGround.h"
@@ -143,6 +145,7 @@ namespace CB::feature {
             float      forward = 0, side = 0, up = 0;   ///< Havok units; side runs along the axis a sideways request moves the character (MovementAxes)
             float      facing  = 0;   ///< radians relative to the current facing
             float      vForward = 0, vSide = 0;   ///< velocity, Havok units/s (query samples only)
+            float      vUp      = 0;              ///< vertical velocity, Havok units/s, up (query samples and now)
             ch::Ground ground  = ch::Ground::Airborne;
             float      support = 0;   ///< how much the ground there holds the character (FloorVerdict::support), 0 airborne
             bool       valid   = false;
@@ -434,6 +437,7 @@ namespace CB::feature {
                     const float dt = static_cast<float>(e.t - before.t);
                     out.vForward   = ((e.x - before.x) * tangent.x + (e.y - before.y) * tangent.y) / dt;
                     out.vSide      = ((e.x - before.x) * sideAxis.x + (e.y - before.y) * sideAxis.y) / dt;
+                    out.vUp        = (e.z - before.z) / dt;
                 }
                 toLocal(e.x - hull.cx, e.y - hull.cy, out);
                 out.up      = e.z - hull.feetZ;
@@ -488,6 +492,7 @@ namespace CB::feature {
             tr.now.facing   = WrapAngle(f - heading);
             tr.now.vForward = (vx + sx) * tangent.x + (vy + sy) * tangent.y;
             tr.now.vSide    = (vx + sx) * sideAxis.x + (vy + sy) * sideAxis.y;
+            tr.now.vUp      = vz;
             tr.now.ground   = prevFloor.ground;
             tr.now.support  = prevFloor.support;
             tr.now.valid    = true;
@@ -503,6 +508,7 @@ namespace CB::feature {
                 float frac  = 0;   ///< how far into the leg, by time
                 float facing = 0;
                 float vx = 0, vy = 0;   ///< the velocity then, world, Havok units/s
+                float vz = 0;           ///< and its vertical part
             };
             std::array<Due, kQuerySamples> due{};
             int                             dueCount = 0;
@@ -563,7 +569,7 @@ namespace CB::feature {
                     }
                     const float t = static_cast<float>(i * kSubstepsPerPoint + k + 1) * h;
                     while (query < kQuerySamples && queryTimes[query] > 0.0f && queryTimes[query] <= t + 0.5f * h) {
-                        due[dueCount++] = { query, (t - i * kPathStep) / kPathStep, f, vx + sx, vy + sy };
+                        due[dueCount++] = { query, (t - i * kPathStep) / kPathStep, f, vx + sx, vy + sy, airborne ? vz : 0.0f };
                         ++query;
                     }
                 }
@@ -691,6 +697,7 @@ namespace CB::feature {
                     out.facing  = WrapAngle(due[d].facing - heading);
                     out.vForward = due[d].vx * tangent.x + due[d].vy * tangent.y;
                     out.vSide    = due[d].vx * sideAxis.x + due[d].vy * sideAxis.y;
+                    out.vUp      = due[d].vz;
                     out.ground  = floor.ground;
                     out.support = floor.support;
                     out.valid   = true;
@@ -894,6 +901,9 @@ namespace CB::feature {
             }
             const Trajectory tr = Predict(s, ctrl, hull, tangent, sideAxis, v, note, drive, iState, queryTimes, pastTimes, world, path);
             const bool blocked  = tr.blockedAt >= 0.0f;
+            /// @note The player's affordance ring surveys one leg of this path a step.
+            if (ch::affordance::On() && ch::IsPlayer(self))
+                ch::affordance::Survey(hull, path.at.data(), kPathPoints, kPathStep, std::atan2(tangent.x, tangent.y));
             /// @note GASP's TrajectoryCollision.TimeToLand from the path: its first grounded point's time. The horizon is
             ///       1 s, so a longer fall reads kNoLanding (GASP's "long fall" rows ask for 1.2 s or more).
             if (matches && ch::motion::On()) {
@@ -926,6 +936,7 @@ namespace CB::feature {
                     to.vx   = from.vSide * kGameUnitsPerHavok;
                     to.vy   = from.vForward * kGameUnitsPerHavok;
                     to.z    = from.up * kGameUnitsPerHavok;
+                    to.vz   = from.vUp * kGameUnitsPerHavok;
                 }
                 q.desiredX = tr.desiredWorld.x * kGameUnitsPerHavok;
                 q.desiredY = tr.desiredWorld.y * kGameUnitsPerHavok;

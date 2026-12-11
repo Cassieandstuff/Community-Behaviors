@@ -207,6 +207,8 @@ namespace CB::feature::controller::motion {
         int computeCurrentIndex() const;
         /// @brief Cross the output pose from the switched-from child's extrapolated motion into the live child's.
         void deadBlend(const ::hkbContext& context, ::hkbGeneratorOutput& output);
+        /// @brief The crossfade (settings.ini [Character] bMMCrossfade) in place of deadBlend.
+        void crossFade(const ::hkbContext& context, const ::hkbGeneratorOutput** activeChildrenOutput, ::hkbGeneratorOutput& output);
     };
     HKY_LAYOUT_CHECK(PoseSearchGenerator, hky::layout::CBPoseSearchGenerator);
 

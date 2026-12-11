@@ -170,6 +170,9 @@ namespace CB::feature::controller::tuning {
         if (auto* player = RE::PlayerCharacter::GetSingleton(); player && player->GetFormID() == actor)
             for (std::size_t i = 0; i < kFields.size(); ++i)
                 if (s.overridden[i]) p.*kFields[i].member = s.override_.*kFields[i].member;
+        /// @note settings.ini [Character] bTurnSolve turns the solve on for every character (only a stick's intent carves).
+        static const bool turnSolve = core::debug::FlagOn("char_turn_solve");
+        if (turnSolve) p.turnSolve = true;
         return p;
     }
 

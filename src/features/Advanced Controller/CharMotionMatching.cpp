@@ -210,7 +210,11 @@ namespace CB::feature {
         constexpr Inputs InitialInputs() { return ps::InitialChooserInputs(); }
 
         /// @brief GASP's thresholds (its AnimBP's), centimetres at 0.7 game units each.
-        constexpr float kLandHold        = 0.2f;          ///< seconds JustLanded* stays true after touching down
+        /// @brief Seconds JustLanded* stays true after touching down.
+        /// @note  Only long enough to get into a landing clip: its own cost keeps it after that (AL's Lands weigh on the loops'
+        ///        profile). While it holds only Lands are searched, so at 0.4 a turn on landing waited out the window
+        ///        (mm-blend --landing: 1.05 s of landing through a 90 degree turn, 0.35 s at 0.2).
+        constexpr float kLandHold        = 0.2f;
         /// @brief JustLanded* follows only a real fall: airborne this long, or touching down at kFallingSpeed or faster.
         /// @note  Why: air mode says air after kAirDebounce (or a jump, or kFallingSpeed), so a stair or a kerb dropped
         ///        off opened a JustLanded window where only Idle_Lands was searchable, and a stop played a land. GASP
@@ -629,6 +633,7 @@ namespace CB::feature {
             bool  heavy = false;
             float turnHold = 0;       ///< seconds ShouldTurnInPlace stays raised
             ps::InputSteadying steady;    ///< SteadyInputs' gait hold
+            ps::LandingSteadying landing; ///< SteadyTimeToLand's held landing
             float slideExitHold = 0;  ///< seconds MM_SlidePhase still reads Exiting
             bool  traversing = false;     ///< the traversal node ran without the motion matching node, until either changes
             float traversedHold = 0;      ///< seconds MM_JustTraversed may still read true
@@ -783,7 +788,9 @@ namespace CB::feature {
                 io[kJustTraversed] = m.traversedHold > 0.0f && ps::RequestTurnAngle(s, in) <= kTraversedTurn ? 1 : 0;
             }
             io[kDatabaseLOD]          = DatabaseLod();
-            io.real[kTimeToLand]      = air ? match.timeToLand.load(std::memory_order_relaxed) : 0.0f;
+            io.real[kTimeToLand] = air ? ps::SteadyTimeToLand(m.landing, match.timeToLand.load(std::memory_order_relaxed), controller::motion::kNoLanding, dt)
+                                       : 0.0f;
+            if (!air) m.landing = ps::LandingSteadying{};
             return true;
         }
 
@@ -840,7 +847,7 @@ namespace CB::feature {
         ///       10 (kNow) MM_Now and MM_NowMotion.
         struct QueryNames {
             RE::BSFixedString have{ "MM_HaveQuery" }, rate{ "MM_PlayRate" }, desired{ "MM_Desired" };
-            std::array<RE::BSFixedString, hky::anim::features::kQuerySamples> where, how;
+            std::array<RE::BSFixedString, hky::anim::features::kQuerySamples> where, how, vz;
             QueryNames()
             {
                 constexpr int ahead = static_cast<int>(hky::anim::features::kAhead.size());
@@ -849,9 +856,11 @@ namespace CB::feature {
                     const std::string k      = std::to_string(future ? s : s - ahead);
                     where[s] = RE::BSFixedString((future ? "MM_Future" : "MM_Past") + k);
                     how[s]   = RE::BSFixedString((future ? "MM_FutureMotion" : "MM_PastMotion") + k);
+                    vz[s]    = RE::BSFixedString((future ? "MM_FutureVz" : "MM_PastVz") + k);
                 }
                 where[hky::anim::features::kNow] = RE::BSFixedString("MM_Now");
                 how[hky::anim::features::kNow]   = RE::BSFixedString("MM_NowMotion");
+                vz[hky::anim::features::kNow]    = RE::BSFixedString("MM_NowVz");
             }
         };
         const QueryNames& QueryVariables()
@@ -882,6 +891,7 @@ namespace CB::feature {
                 ch::SetGraphPoint(player, names.where[s], p);
                 p = { t.vx, t.vy, t.z };
                 ch::SetGraphPoint(player, names.how[s], p);
+                ch::SetGraphFloat(player, names.vz[s], t.vz);
             }
             p = { q.desiredX, q.desiredY, 0.0f };
             ch::SetGraphPoint(player, names.desired, p);
@@ -915,6 +925,9 @@ namespace CB::feature {
                     continue;
                 }
                 t.vx = p.x, t.vy = p.y, t.z = p.z;
+                /// @note A graph whose bundle predates MM_*Vz reads 0 (level).
+                float vz = 0.0f;
+                t.vz     = ch::GetGraphFloat(actor, names.vz[s], vz) ? vz : 0.0f;
             }
             if (!ch::GetGraphPoint(actor, names.desired, p)) return;
             out.desiredX = p.x, out.desiredY = p.y;
@@ -1264,6 +1277,7 @@ namespace CB::feature {
         request.stance        = in[kStance];
         request.gait          = in[kGait];
         request.pivoting      = in[kIsPivoting] == 1;
+        request.airborne      = in[kMovementMode] == 1;
         request.reselectTime  = ReselectTimeOf(node);
         request.rules         = RulesOf(node);
         if (isPlayer) g_searchInterval.store(static_cast<float>(request.rules.searchInterval), std::memory_order_relaxed);
