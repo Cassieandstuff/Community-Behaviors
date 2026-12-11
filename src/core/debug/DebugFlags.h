@@ -306,6 +306,13 @@ namespace CB::core::debug {
           "Foot IK: ground tilt",
           "With bEnable: a creature with a hind and a fore anchor tilts toward the slope between its hind and fore hooves "
           "at the graph's align gain (through vanilla's channel into the controller's pitch). Off = vanilla's tilt." },
+        { "hand_ik", FlagKind::IniBool, "HandIk", "bEnable", false, false,
+          "Hand IK and root docking",
+          "CBHandIkModifier: each enabled hand reaches for its bound target, its arm (the character data's "
+          "handIkDriverInfo: shoulder, elbow, wrist) solved with FABRIK after foot IK, fading in and out; with a "
+          "dockWeight the root also travels over dockDuration so the hands land, while the graph drives the actor "
+          "(bAnimationDriven / bIsSynced). Characters without foot IK data get no arm solve yet. Logs each character's "
+          "arms once. Off = the modifier does nothing. Unproven in game." },
         { "runtime_trace", FlagKind::IniBool, "Debug", "bRuntimeTrace", false, false,
           "Runtime graph-variable trace",
           "Log live behavior-graph variable values (the classes/vars a debug/*.yaml probe names via its "
