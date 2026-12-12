@@ -257,6 +257,8 @@ namespace CB::core::serve {
         src.roster        = adsf.roster;
         src.clips         = adsf.clips;
         src.behaviorUnits = adsf.behaviorUnits;
+        src.references    = adsf.references;
+        src.clusters      = adsf.clusters;
         src.prefetch      = [&](const std::vector<std::string>& paths) {
             std::vector<std::optional<hky::anim::AnimationDef>> parsed(paths.size());
             std::atomic<std::size_t> next{ 0 };

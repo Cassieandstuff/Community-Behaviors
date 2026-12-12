@@ -255,6 +255,8 @@ namespace CB {
             return clips;
         };
         adsf.behaviorUnits = [] { return g_resolver.BehaviorUnitKeys(); };
+        adsf.references    = [](const std::string& key) { return g_resolver.MergedReferences(key); };
+        adsf.clusters      = [](const std::string& key) { return g_resolver.MergedClusterInputs(key); };
         CB::core::serve::ServeResult ad;
         try {
             ad = CB::core::serve::ServeAnimData("Data", "Data/community_behaviors/loadorder.txt", adsf, exec);
