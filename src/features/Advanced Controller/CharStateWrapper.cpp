@@ -7,6 +7,7 @@
 #include "CharJumpTakeoff.h"
 #include "CharAffordance.h"
 #include "CharLaunch.h"
+#include "CharMovementModel.h"
 
 #include <Physics/Utilities/CharacterControl/StateMachine/hkpCharacterContextAccess.h>
 #include <core/debug/Settings.h>
@@ -21,6 +22,7 @@
 #include <Physics/Utilities/CharacterControl/StateMachine/hkpCharacterStateManager.h>
 #include <Physics/Utilities/CharacterControl/StateMachine/Util/hkpCharacterMovementUtil.h>
 
+#include <hky/locomotion/Places.h>
 #include <hky/locomotion/Grounding.h>
 #include <hky/locomotion/Route.h>
 
@@ -114,7 +116,7 @@ namespace CB::feature {
         constexpr ::hkUint32 kChaseOrRagdoll = 0x1800;   ///< kChaseBip | kFollowRagdoll: left to vanilla
 
         /// @note No Sliding mode: ground too steep to stand on is Grounded with low support, where the slide velocity
-        ///       (ch::SlideStep) drags the character down and the player cannot climb (ch::ClipUphill).
+        ///       gravity carries the character down and the player cannot climb (locomotion::GroundBodyStep).
         enum class Mode : std::uint8_t { Grounded, Airborne };
         enum class AirEntry : std::uint8_t { None, WalkedOff, Jumped, Launched, OutOfWater, Charged };
 
@@ -132,8 +134,9 @@ namespace CB::feature {
         }
 
         /// @brief One managed controller's state between steps.
-        /// @invariant `vx`/`vy` is the Grounded spring's commanded horizontal velocity relative to the surface (Havok
-        ///            units), BEFORE the proxy's collision: the jump launch reads it (G5's wall-jump fix).
+        /// @invariant `vx`/`vy` is her one Grounded velocity relative to the surface (Havok units), the legs' push and
+        ///            gravity's pull both in it. Where the ground holds her it is BEFORE the proxy's collision: the jump launch
+        ///            reads it (G5's wall-jump fix).
         struct Track {
             bool     init = false;
             Mode     mode = Mode::Grounded;
@@ -142,8 +145,10 @@ namespace CB::feature {
             float    airTime = 0.0f;
             bool     springInit = false;
             float    vx = 0, vy = 0, ax = 0, ay = 0;
-            float    sx = 0, sy = 0;   ///< the slide velocity (horizontal, Havok units/s), added to the spring's on the ground
-            float    grip = 1.0f;      ///< the support the slide and the uphill clip read: the verdict's, faded over kGripFade
+            float    grip = 1.0f;      ///< how much the ground holds her: the verdict's support, faded over kGripFade
+            bool     sliding = false;  ///< the ground cannot hold her: gravity carries her down it
+            float    toldX = 0, toldY = 0;       ///< the horizontal velocity the last Grounded step asked the body for, off the surface's
+            hky::locomotion::Surface laidOn;     ///< and the ground it was laid along
             ch::Ground lastVerdict = ch::Ground::Airborne;
             bool     variableJump = false;   ///< this jump was pressed by the player, so its release shapes it
             bool     hopDecided   = false;   ///< iJumpMode 2: short or full is settled
@@ -167,6 +172,7 @@ namespace CB::feature {
             hky::locomotion::GroundMemory ground;   ///< DecideGround's: a launch still rising, the time held up
             /// @brief The charge jump (CharChargeJump.h): Grounded and held still while `charging`.
             bool     charging     = false;
+            float    chargeHold   = -1.0f;   ///< seconds Jump has stayed held since the landing, waiting for charge::Tunables::delay; -1 for none
             float    chargeTime   = 0.0f;    ///< seconds since the charge started
             float    chargeMeter  = 0.0f;    ///< 0-1, capped at lock 1 without Kest
             int      chargeWord   = 0;       ///< the word reached: 0 Wuld, 1 Nah, 2 Kest
@@ -181,6 +187,7 @@ namespace CB::feature {
             float    launchVz     = 0.0f;    ///< its vertical speed, Havok units/s
             std::uint64_t refusedBody = 0;        ///< the last ledge a launch refused, logged once
             const char*   refusedWhy  = nullptr;
+            const char*   refusedVault = nullptr;   ///< and why no vault went by itself
         };
 
         /// @brief Vertical speed `vz` against what following the ground `g` gives at horizontal velocity (vx, vy).
@@ -512,54 +519,45 @@ namespace CB::feature {
             t.airTime += dt;
         }
 
-        /// @brief P2 + step 7: one Grounded step. Each horizontal component springs toward the desired velocity (its
-        ///        uphill part cut by the ground's lack of support), the slide velocity is added, the sum is laid along
-        ///        the ground plane at the same speed (as vanilla's surface frame does), plus one step of gravity
+        /// @brief P2 + step 7: one Grounded step. Her one velocity is pushed by her legs toward the desired velocity and by
+        ///        gravity down the slope, as much of each as the ground's grip leaves (locomotion::GroundBodyStep), then laid
+        ///        along the ground plane at the same speed (as vanilla's surface frame does), plus one step of gravity
         ///        pressing into the floor (vanilla OnGround's pressure, never its 4x).
-        /// @param still the character is held in place (a charge): the spring heads for no horizontal velocity.
+        /// @param still the character is held in place (a charge): the legs push for no horizontal velocity.
         void GroundStep(::bhkCharacterController& c, Track& t, const ch::FloorVerdict& fv, float dt, bool still = false)
         {
             const ::hkVector4 v    = c.m_outVelocity;
             const ::hkVector4 surf = c.m_surfaceInfo.m_surfaceVelocity;
             if (!t.springInit) {
-                t.vx = v(0) - surf(0) - t.sx, t.vy = v(1) - surf(1) - t.sy, t.ax = t.ay = 0.0f;
+                t.vx = v(0) - surf(0), t.vy = v(1) - surf(1), t.ax = t.ay = 0.0f;
                 t.springInit = true;
+            } else {
+                ::hkVector4 body;
+                c.GetLinearVelocityImpl(body);
+                hky::locomotion::TakeBody(t.laidOn, t.grip, t.toldX, t.toldY, body(0) - surf(0), body(1) - surf(1), t.vx, t.vy);
             }
             float dx, dy;
             DesiredHorizontal(c, dx, dy);
             if (still) dx = dy = 0.0f;
             /// @note Box3D's slideDuration: the grip follows the verdict's support at most 1/kGripFade per second, so a
-            ///       steep ray or two on rough ground cannot flip the character between walking and sliding.
+            ///       steep ray or two on rough ground cannot flip the character between walking and sliding. With no floor at
+            ///       the feet (riding down to one) there is no support to follow.
             const float gripStep = dt / kGripFade;
-            t.grip               = std::clamp(fv.support, t.grip - gripStep, t.grip + gripStep);
-            ch::FloorVerdict held = fv;
-            held.support          = t.grip;
-            ch::ClipUphill(held, dx, dy);
-            ch::GroundVelocityStep(t.vx, t.vy, t.ax, t.ay, dx, dy, dt);
-
-            /// @note A slide the body is not making (a wall or a ledge lip stopped it) does not keep growing: along its
-            ///       own direction it is held to the body's actual speed before this step's gain.
-            const float slide = std::sqrt(t.sx * t.sx + t.sy * t.sy);
-            if (slide > 1.0e-6f) {
-                ::hkVector4 body;
-                c.GetLinearVelocityImpl(body);
-                const float made = (std::max)(0.0f, ((body(0) - surf(0)) * t.sx + (body(1) - surf(1)) * t.sy) / slide);
-                if (made < slide) t.sx *= made / slide, t.sy *= made / slide;
-            }
+            if (fv.ground == ch::Ground::Grounded) t.grip = std::clamp(fv.support, t.grip - gripStep, t.grip + gripStep);
+            t.laidOn         = ch::SurfaceOf(fv);
+            t.laidOn.support = t.grip;
             float gx, gy, gz;
             WorldGravity(c, gx, gy, gz);
-            ch::SlideStep(held, gx * c.m_gravity, gy * c.m_gravity, gz * c.m_gravity, t.sx, t.sy, dt);
+            const bool slid = t.sliding;
+            t.sliding = hky::locomotion::GroundBodyStep(t.laidOn, gx * c.m_gravity, gy * c.m_gravity, gz * c.m_gravity, dx, dy, t.vx, t.vy, t.ax, t.ay, dt);
+            if (t.sliding != slid && ch::IsPlayer(&c) && LogBudget())
+                LOG_INFO("slide: {} on {:.0f} deg ground (grip {:.2f}, support {:.2f}, {} of {} rays walkable) at {:.0f}/s, stick {:.0f}/s", t.sliding ? "starts" : "ends",
+                         std::acos(std::clamp(fv.groundNz, -1.0f, 1.0f)) * 57.29578f, t.grip, fv.support, fv.walkableHits, fv.supportHits,
+                         std::hypot(t.vx, t.vy) * kGameUnitsPerHavok, std::hypot(dx, dy) * kGameUnitsPerHavok);
 
-            float hx = t.vx + t.sx, hy = t.vy + t.sy, hz = 0.0f;
-            const float nz = fv.groundNz;
-            if (nz > 1.0e-3f) {
-                hz = -(fv.groundNx * hx + fv.groundNy * hy) / nz;
-                const float h2 = hx * hx + hy * hy, l2 = h2 + hz * hz;
-                if (l2 > 1.0e-12f) {
-                    const float s = std::sqrt(h2 / l2);
-                    hx *= s, hy *= s, hz *= s;
-                }
-            }
+            float hx, hy, hz;
+            hky::locomotion::LayAlong(t.laidOn, t.vx, t.vy, hx, hy, hz);
+            t.toldX = hx, t.toldY = hy;
             /// @note Under the pogo the spring holds the height instead of gravity's press into the floor (the floating
             ///       shape touches no floor to stop it); its rate moves the feet this step and is taken out of the
             ///       velocity at the next (pogoApplied).
@@ -629,13 +627,14 @@ namespace CB::feature {
         void EnterAirborne(::bhkCharacterController& c, Track& t, AirEntry entry, const ch::FloorVerdict& fv, float vz)
         {
             if (entry != AirEntry::Charged) CancelCharge(t, Name(entry));
+            t.chargeHold = -1.0f;
             LogTransition(t, Mode::Airborne, Name(entry), fv, vz);
             t.mode       = Mode::Airborne;
             t.entry      = entry;
             t.airTime    = 0.0f;
             t.variableJump = false;
             t.ax = t.ay  = 0.0f;
-            t.sx = t.sy  = 0.0f;
+            t.sliding    = false;
             t.springInit = false;
             t.pogoRate   = 0.0f;
             t.pogoHeld   = false;
@@ -694,7 +693,7 @@ namespace CB::feature {
             const ::hkVector4 v    = c.m_outVelocity;
             const ::hkVector4 surf = c.m_surfaceInfo.m_surfaceVelocity;
             float hx = v(0) - surf(0), hy = v(1) - surf(1);
-            if (t.mode != Mode::Airborne && t.springInit) hx = t.vx + t.sx, hy = t.vy + t.sy;
+            if (t.mode != Mode::Airborne && t.springInit) hx = t.vx, hy = t.vy;
             const float            speed  = speedOverride >= 0.0f ? speedOverride : LaunchSpeed(c);
             /// @note A charged launch goes straight up whatever the slope (BotW's updraft, not Sonic's).
             const ch::FloorVerdict ground = t.mode != Mode::Airborne && entry != AirEntry::Charged ? fv : ch::FloorVerdict{};
@@ -740,6 +739,7 @@ namespace CB::feature {
         void StartCharge(Track& t, int max)
         {
             t.charging     = true;
+            t.chargeHold   = -1.0f;
             t.chargeTime   = 0.0f;
             t.chargeMeter  = 0.0f;
             t.chargeWord   = 0;
@@ -748,7 +748,22 @@ namespace CB::feature {
             t.chargeApex   = false;
             t.windup       = -1.0f;
             ch::charge::Post(ch::charge::Signal::Start);
-            if (LogBudget()) LOG_INFO("charge jump: landed with Jump held - charging (up to word {})", max);
+            if (LogBudget()) LOG_INFO("charge jump: Jump held since the landing - charging (up to word {})", max);
+        }
+
+        /// @brief One grounded step of a landing's held Jump, before its charge: released, it is nothing; held for the
+        ///        delay, the charge starts.
+        void WaitForCharge(const ::bhkCharacterController& c, Track& t, float dt)
+        {
+            if (t.chargeHold < 0.0f || t.charging) return;
+            if (!JumpInput::Get().Held()) {
+                t.chargeHold = -1.0f;
+                return;
+            }
+            t.chargeHold += dt;
+            if (t.chargeHold < ch::charge::Tune().delay) return;
+            t.chargeHold = -1.0f;
+            if (const int max = ChargeOnLanding(c); max > 0) StartCharge(t, max);
         }
 
         /// @brief One step of a charge: the meter and its locks. Returns whether Jump was released (the launch).
@@ -840,7 +855,7 @@ namespace CB::feature {
             h.supportHits  = fv.supportHits;
             h.walkableHits = fv.walkableHits;
             h.support      = fv.support;
-            h.slide        = { t.sx, t.sy, 0.0f };
+            if (t.sliding) h.slide = { t.vx, t.vy, 0.0f };
             h.jumpIn       = t.mode == Mode::Grounded ? t.windup : -1.0f;
             h.airTime      = t.airTime;
             h.variableJump = t.variableJump;
@@ -887,7 +902,8 @@ namespace CB::feature {
         /// @brief The HUD's Parkour part from one step of the launch trigger: the ledge seen, and the solved arc flown
         ///        from its takeoff along the run (rising and falling as the plan does).
         void PublishParkour(const ch::Hull& hull, const ch::launch::Ahead& seen, const hky::locomotion::Route& route,
-                            const hky::locomotion::Affordance* reach, float reachDistance, const hky::locomotion::LaunchTunables& tun, float hx,
+                            const hky::locomotion::Affordance* reach, float reachDistance, const hky::locomotion::EdgeSpot& reachSpot,
+                            const hky::locomotion::LaunchTunables& tun, float hx,
                             float hy, float speed, bool held)
         {
             const hky::locomotion::LaunchPlan& plan = route.plan;
@@ -908,13 +924,22 @@ namespace CB::feature {
             p.offers     = route.offers;
             if (reach) {
                 p.haveReach     = true;
-                p.reachFrom     = { reach->from.x / k, reach->from.y / k, reach->from.z / k };
-                p.reachTo       = { reach->to.x / k, reach->to.y / k, reach->to.z / k };
-                p.reachHeight   = reach->height;
+                /// @note A path longer than the HUD holds is shown from a few points before the nearest one on.
+                int skip = 0;
+                for (float s = 0.0f; static_cast<int>(reach->edge.size()) - skip > ch::hud::Parkour::kReachPoints; ++skip) {
+                    s += std::hypot(reach->edge[skip + 1].at.x - reach->edge[skip].at.x, reach->edge[skip + 1].at.y - reach->edge[skip].at.y);
+                    if (s > reachSpot.s - 200.0f) break;
+                }
+                for (std::size_t i = static_cast<std::size_t>(skip); i < reach->edge.size() && p.reachCount < ch::hud::Parkour::kReachPoints; ++i) {
+                    const hky::physics::Vec3& e = reach->edge[i].at;
+                    p.reachEdge[static_cast<std::size_t>(p.reachCount++)] = { e.x / k, e.y / k, e.z / k };
+                }
+                p.reachHeight   = reachSpot.at.z - hull.feetZ * k;
                 p.reachDistance = reachDistance;
                 p.reachFence    = reach->kind == hky::locomotion::AffordanceKind::Fence;
-                const hky::physics::Vec3 hold = hky::locomotion::HoldPoint(*reach, { hull.cx * k, hull.cy * k, hull.feetZ * k });
+                const hky::physics::Vec3 hold = hky::locomotion::HoldPoint(*reach, reachSpot.at);
                 p.handHold      = { hold.x / k, hold.y / k, hold.z / k };
+                p.holdWeight    = ch::affordance::HoldWeight(reachDistance);
             }
             if (plan.found && seen.obstacle) {
                 p.vz = plan.vz, p.apex = plan.apex, p.takeoff = plan.takeoff;
@@ -950,16 +975,35 @@ namespace CB::feature {
             t.launchIn          = -1.0f;
             const bool  pressed = want == ::HK_CHARACTER_JUMPING && t.windup < 0.0f && t.route.launch.waiting < 0.0f;
             float       hx = c.m_outVelocity(0), hy = c.m_outVelocity(1);
-            if (t.springInit) hx = t.vx + t.sx, hy = t.vy + t.sy;
+            if (t.springInit) hx = t.vx, hy = t.vy;
             const float speed  = std::hypot(hx, hy) * kGameUnitsPerHavok;
-            const lc::LaunchTunables tun = ch::launch::Tunables(c, hull, LaunchSpeed(c), JumpWindup(true));
+            lc::LaunchTunables tun = ch::launch::Tunables(c, hull, LaunchSpeed(c), JumpWindup(true));
             const ch::launch::Ahead seen = speed >= tun.minSpeed ? ch::launch::Probe(hull, fv, hx, hy) : ch::launch::Ahead{};
             const std::optional<lc::LaunchObstacle>& ahead = seen.obstacle;
             lc::Affordance reachRecord;
             float          reachDistance = 0.0f;
+            lc::EdgeSpot   reachSpot;
             const RE::NiPointer<RE::Actor> actor = ch::ManagedActor(c);
             const float    facing  = actor ? actor->GetAngleZ() : std::atan2(hx, hy);
-            const bool     inReach = ch::affordance::InReach(hull, facing, reachRecord, reachDistance);
+            /// @note The vault (the user's rule, 2026-12-12): in the sprint state, whatever her speed, a fence she means to go
+            ///       over is gone over by itself. Out of it, or running along the fence, nothing leaves without a press. How much
+            ///       she means it is the place query's reading (ScoreFront), so what it shows is what happens.
+            /// @note Its launch may be stronger than the jump's: a vault has the hands on the top to push off. With the jump's
+            ///       own budget (76 high) every fence in Riverwood (74 to 93) was refused as too tall.
+            const lc::PlaceTunables places;
+            const float into  = seen.seen && speed > 1.0f ? -(hx * seen.normal[0] + hy * seen.normal[1]) / std::hypot(hx, hy) : 0.0f;
+            float       push = into;
+            if (ch::move::Snapshot snap; seen.seen && actor && ch::move::Current(actor->GetFormID(), snap) && snap.input.haveStick)
+                push = -(snap.input.stickX * seen.normal[0] + snap.input.stickY * seen.normal[1]);
+            const lc::FrontScore front = lc::ScoreFront(push, into, 1.0f, places);
+            const char* noVault = !seen.seen ? "" : !actor || !actor->AsActorState()->IsSprinting() ? "not in the sprint state"
+                                : front.over <= places.bar ? front.weak : front.over < front.onto ? "running along it" : "";
+            const bool  vault = seen.seen && !*noVault;
+            if (vault) tun.maxSpeed = (std::max)(tun.maxSpeed, std::sqrt(2.0f * tun.riseGravity * (places.classes.fence + tun.clearance + 4.0f)));
+            tun.autoSpeed = vault && tun.autoSpeed > 0.0f ? tun.minSpeed : 0.0f;
+            /// @note The HUD is shown what lies up to twice the reach away (red past it); a route takes only what is in reach.
+            const bool     seenNear = ch::affordance::InReach(hull, facing, 2.0f * ch::affordance::kReach, reachRecord, reachDistance, reachSpot);
+            const bool     inReach  = seenNear && reachDistance <= ch::affordance::kReach;
             const bool     wasWaiting = t.route.launch.waiting >= 0.0f;
             lc::RouteContext rc;
             rc.requested = pressed;
@@ -972,12 +1016,15 @@ namespace CB::feature {
             if (seen.seen) {
                 const char* why = seen.refused;
                 if (!*why && !plan.found) why = plan.failed;
-                if (*why && (seen.body != t.refusedBody || why != t.refusedWhy) && LogBudget())
-                    LOG_INFO("solved launch: none - {:.0f} high ({:.0f} over the slope), {:.0f} deep, {:.0f} ahead at {:.0f}/s, ground n.z {:.2f}: {}",
-                             seen.height, seen.aboveSlope, seen.depth, seen.distance, speed, fv.groundNz, why);
-                if (*why) t.refusedBody = seen.body, t.refusedWhy = why;
+                if (*why && (seen.body != t.refusedBody || why != t.refusedWhy || noVault != t.refusedVault) && LogBudget())
+                    LOG_INFO("solved launch: none - {:.0f} high ({:.0f} over the slope), {:.0f} deep, {:.0f} ahead at {:.0f}/s, ground n.z {:.2f}: {}; "
+                             "vault {:.2f} (over {:.2f} goes; stick {:.2f}, run {:.2f} square): {}",
+                             seen.height, seen.aboveSlope, seen.depth, seen.distance, speed, fv.groundNz, why, front.over, places.bar, push, into,
+                             vault ? "meant" : noVault);
+                if (*why) t.refusedBody = seen.body, t.refusedWhy = why, t.refusedVault = noVault;
             }
-            if (ch::hud::On()) PublishParkour(hull, seen, route, rc.reach, reachDistance, tun, hx, hy, speed, t.route.launch.waiting >= 0.0f);
+            if (ch::hud::On())
+                PublishParkour(hull, seen, route, seenNear ? &reachRecord : nullptr, reachDistance, reachSpot, tun, hx, hy, speed, t.route.launch.waiting >= 0.0f);
             if (route.kind == lc::RouteKind::Launch) {
                 if (LogBudget())
                     LOG_INFO("solved launch: {} - {:.0f} high, {:.0f} deep, {:.0f} ahead at {:.0f}/s: vz {:.0f} (the jump's {:.0f})",
@@ -1027,7 +1074,7 @@ namespace CB::feature {
                 t.mode       = cur == ::HK_CHARACTER_IN_AIR ? Mode::Airborne : Mode::Grounded;
                 t.entry      = t.mode == Mode::Airborne ? AirEntry::Launched : AirEntry::None;
                 t.springInit = false;
-                t.sx = t.sy  = 0.0f;
+                t.sliding    = false;
                 if (t.windup >= 0.0f && ch::IsPlayer(&c)) ch::takeoff::End();
                 CancelCharge(t, "vanilla state resync");
                 t.chargeLaunch = false;
@@ -1094,7 +1141,7 @@ namespace CB::feature {
                     grounded = false;
                 } else if (fv.ground != ch::Ground::Airborne) {
                     /// @note Any ground under the feet keeps the character Grounded; how much it holds them up is the
-                    ///       verdict's support, which the slide and the uphill clip read.
+                    ///       verdict's support, which GroundStep reads.
                     t.riding = false;
                 } else {
                     /// @note G4/M8: walked off support, ground within the probe: stick to it, however the solver pushes
@@ -1110,6 +1157,7 @@ namespace CB::feature {
                 if (grounded) {
                     if (fv.ground == ch::Ground::Grounded) t.lastGround = fv;
                     const bool player = ch::IsPlayer(&c);
+                    WaitForCharge(c, t, dt);
                     /// @note A charge holds the character still and takes no jump request until its release launches.
                     if (t.charging && StepCharge(t, dt)) {
                         ChargeLaunch(c, t, fv, dt);
@@ -1144,7 +1192,7 @@ namespace CB::feature {
                     ///       up within the step height (a hull caught on an edge); steep ground lands too, and slides.
                     if (fv.supportHits == 0 && !pogo) Stick(c, fv.stickDz);
                     EnterGrounded(c, t, Mode::Grounded, hky::locomotion::Name(land.change), fv, vz);
-                    if (const int max = ChargeOnLanding(c); max > 0) StartCharge(t, max);
+                    if (ChargeOnLanding(c) > 0) t.chargeHold = 0.0f;
                     if (ch::Supported(fv)) SetSupportFrom(c, fv);
                     GroundStep(c, t, fv, dt, t.charging);
                 } else if (want == ::HK_CHARACTER_ON_GROUND && (fv.supportHits > 0 || fv.stickable)) {
@@ -1199,7 +1247,6 @@ namespace CB::feature {
                 t.launchIn = -1.0f;
             }
             ch::GroundNote note;
-            note.slideX = t.sx, note.slideY = t.sy;
             if (t.windup >= 0.0f && t.mode == Mode::Grounded) {
                 note.jumpIn    = t.windup;
                 note.jumpSpeed = LaunchSpeed(c);

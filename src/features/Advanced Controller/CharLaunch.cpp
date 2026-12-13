@@ -99,6 +99,7 @@ namespace CB::feature::controller::launch {
         /// @note No floor found behind (a drop deeper than the floor sweep): counted as level, which only shortens the
         ///       landing the plan reports.
         o.landHeight = !o.overTop ? o.height : r.hasBackFloor ? r.backFloorZ - feetZ : 0.0f;
+        o.square     = std::clamp(-(vx * r.frontNormal.x + vy * r.frontNormal.y) / h, 0.2f, 1.0f);
         a.obstacle   = o;
         return a;
     }

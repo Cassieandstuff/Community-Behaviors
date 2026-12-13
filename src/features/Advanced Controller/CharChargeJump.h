@@ -4,7 +4,8 @@
 
 /// @file
 /// @brief The Whirlwind Sprint charge jump (shout_charge_jump, under shout_movement and char_ground_states): landing with
-///        Jump held charges a launch straight up, its height set by how far the charge got.
+///        Jump held, and holding it fChargeJumpDelay longer, charges a launch straight up, its height set by how far the
+///        charge got.
 /// @note  Split by thread. The physics step (CharStateWrapper) runs the charge: it asks WordMax once at the landing that
 ///        starts it and holds the answer, reads the graph's scale, posts signals and publishes values. The main thread
 ///        (Tick, after each input dispatch) writes the graph variables, raises the graph events, speaks the words, fires
@@ -28,6 +29,9 @@ namespace CB::feature::controller::charge {
 
     /// @brief settings.ini [Shouts] tunables, read once.
     struct Tunables {
+        /// @brief fChargeJumpDelay: seconds Jump stays held after the landing before the charge starts; she moves freely
+        ///        until then. Why: started at the landing, it took every early press in a run of jumps.
+        float delay   = 3.0f;
         float time    = 1.0f;      ///< fChargeJumpTime: seconds from the charge's start to lock 2
         float lock1   = 0.5f;      ///< fChargeJumpLock1: the meter (0-1) at lock 1
         float height  = 1000.0f;   ///< fChargeJumpHeight: game units of the full (Kest) launch

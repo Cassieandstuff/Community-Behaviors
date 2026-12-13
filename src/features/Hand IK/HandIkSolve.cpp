@@ -16,15 +16,21 @@
 #include <Behavior/Behavior/Character/hkbCharacterSetup.h>
 #include <Behavior/Behavior/Context/hkbContext.h>
 #include <Behavior/Behavior/Driver/FootIk/hkbFootIkDriver.h>
+#include <Behavior/Behavior/Driver/HandIk/hkbHandIkDriver.h>
 #include <Behavior/Behavior/Driver/HandIk/hkbHandIkDriverInfo.h>
 #include <Behavior/Behavior/Generator/hkbGeneratorOutput.h>
 
 #include <PluginLogger.h>
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cmath>
 #include <mutex>
+#include <chrono>
+#include <string>
+#include <format>
+#include <cstring>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -62,7 +68,14 @@ namespace CB::feature::handik {
         struct Table {
             std::mutex                                         lock;
             std::unordered_map<const ::hkbCharacter*, Entry> entries;
+            /// @brief When the post-graph pass (doFootIk) last ran for each character, steady seconds.
+            std::unordered_map<const ::hkbCharacter*, double> footIkAt;
         };
+
+        /// @brief Seconds without a doFootIk for a character before its hands are solved in the graph instead.
+        constexpr double kFootIkStale = 0.25;
+
+        double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
         /// @note Never destroyed: a graph may still run during static destruction at exit.
         Table& Hands()
@@ -96,9 +109,9 @@ namespace CB::feature::handik {
         /// @brief The output's pose in model space, scaled by the world-from-model's scale as vanilla's foot IK works.
         class Pose {
         public:
-            Pose(const ::hkaSkeleton& skeleton, ::hkbGeneratorOutput& output) :
-                m_parents(skeleton.m_parentIndices), m_out(output.accessPoseLocal()),
-                m_scale(output.accessWorldFromModel().m_scale.getQuad().m128_f32[0])
+            /// @param scale the world-from-model's scale (the output's own track is not valid inside the graph)
+            Pose(const ::hkaSkeleton& skeleton, ::hkbGeneratorOutput& output, float scale) :
+                m_parents(skeleton.m_parentIndices), m_out(output.accessPoseLocal()), m_scale(scale)
             {
                 const int n = std::min(output.getNumPoseLocal(), skeleton.m_parentIndices.getSize());
                 m_t.resize(n);
@@ -218,12 +231,9 @@ namespace CB::feature::handik {
             }
         }
 
-        void OnDoFootIk(DoFootIk::Next next, ::hkbFootIkDriver* driver, const ::hkbContext& context, ::hkbGeneratorOutput& output)
+        /// @brief Fades `character`'s stated hands and reaches each arm on `output`, the world-from-model `wfm`.
+        void SolveHands(const ::hkbCharacter* character, ::hkbGeneratorOutput& output, const ::hkQsTransform& wfm)
         {
-            next(driver, context, output);
-            const ::hkbCharacter* character = context.m_character;
-            if (!character || !HandIkOn()) return;
-
             Entry entry;
             {
                 Table&           table = Hands();
@@ -245,11 +255,10 @@ namespace CB::feature::handik {
             const ::hkbCharacterData*    data     = setup ? setup->m_data.val() : nullptr;
             const ::hkbHandIkDriverInfo* info     = data ? data->m_handIkDriverInfo.val() : nullptr;
             const ::hkaSkeleton*         skeleton = setup ? setup->m_animationSkeleton.val() : nullptr;
-            if (!info || !skeleton || !output.isValid(::hkbGeneratorOutput::TRACK_WORLD_FROM_MODEL)) return;
+            if (!info || !skeleton) return;
             LogOnce(info, *skeleton);
 
-            Pose                   pose(*skeleton, output);
-            const ::hkQsTransform& wfm = output.accessWorldFromModel();
+            Pose pose(*skeleton, output, wfm.m_scale.getQuad().m128_f32[0]);
             for (int i = 0; i < kMaxHands && i < info->m_hands.getSize(); ++i) {
                 const HandState& h = entry.hands[i];
                 if (h.on <= 0.0f) continue;
@@ -257,6 +266,66 @@ namespace CB::feature::handik {
                     static_cast<hky::locomotion::BlendCurve>(static_cast<::hkbBlendCurveUtils::BlendCurve>(info->m_fadeInOutCurve)), h.on);
                 SolveArm(pose, info->m_hands[i], wfm, h.request.targetWS, fraction);
             }
+        }
+
+        /// @brief Runs `context`'s character's own hkbHandIkDriver on the final output, as Havok's hkbHandIkSceneModifier
+        ///        would: it solves the hands toward the targets hkbHandIkControlsModifier left in the hand IK tracks.
+        /// @note  Skyrim builds the driver (for a character whose data has a handIkDriverInfo) but never runs it: its world
+        ///        step runs foot IK and stops. hkbHandIkModifier, the graph-side solve, is Havok's deprecated path.
+        /// @brief One hand IK control track made safe to drive: no handle, a sane on-fraction, off when it has no room.
+        /// @note  The driver reads the non-blendable copies (17+) and follows a non-null targetHandle (control data +0x30,
+        ///        hkbHandle::m_rigidBody at +0x18). A track nothing wrote this frame (TR_Root's side of the gesture blend
+        ///        carries no controls) held garbage there and crashed it (2026-12-11). CB's controls never set a handle.
+        void CleanHandTrack(::hkbGeneratorOutput& output, int track)
+        {
+            if (!output.isValid(track)) return;
+            ::hkbGeneratorOutput::TrackHeader& h = output.getTrackHeader(track);
+            if (h.m_capacity * h.m_elementSizeBytes < 0x38) {
+                h.m_onFraction = 0.0f;
+                return;
+            }
+            if (!(h.m_onFraction >= 0.0f && h.m_onFraction <= 1.0f)) h.m_onFraction = 0.0f;
+            *reinterpret_cast<void**>(static_cast<char*>(output.getTrackData(track)) + 0x30) = nullptr;
+        }
+
+        void DriveHands(const ::hkbContext& context, ::hkbGeneratorOutput& output)
+        {
+            ::hkbCharacter*    character = context.m_character;
+            ::hkbHandIkDriver* hands     = character ? character->m_handIkDriver.val() : nullptr;
+            if (!hands || !output.isValid(::hkbGeneratorOutput::TRACK_WORLD_FROM_MODEL)) return;
+            float timestep = 1.0f / 60.0f;
+            {
+                static std::mutex                                     lock;
+                static std::unordered_map<const ::hkbCharacter*, double> last;
+                std::scoped_lock                                      guard(lock);
+                const double                                          now = Now();
+                auto [it, first]                                          = last.try_emplace(character, now);
+                if (!first) timestep = static_cast<float>(std::clamp(now - it->second, 0.0, 0.1));
+                it->second = now;
+            }
+            for (int i = 0; i < 4; ++i) {
+                CleanHandTrack(output, ::hkbGeneratorOutput::TRACK_HAND_IK_CONTROLS_0 + i);
+                CleanHandTrack(output, ::hkbGeneratorOutput::TRACK_HAND_IK_CONTROLS_NON_BLENDABLE_0 + i);
+            }
+            TraceHandTracks("at the driver", character, output);
+            hands->drive(context, output, timestep, false);
+            static std::atomic<bool> logged{ false };
+            if (!logged.exchange(true)) LOG_INFO("hand IK: the vanilla hand IK driver runs after foot IK (character {})", static_cast<const void*>(character));
+        }
+
+        void OnDoFootIk(DoFootIk::Next next, ::hkbFootIkDriver* driver, const ::hkbContext& context, ::hkbGeneratorOutput& output)
+        {
+            next(driver, context, output);
+            DriveHands(context, output);
+            const ::hkbCharacter* character = context.m_character;
+            if (!character || !HandIkOn()) return;
+            {
+                Table&           table = Hands();
+                std::scoped_lock guard(table.lock);
+                table.footIkAt[character] = Now();
+            }
+            if (!output.isValid(::hkbGeneratorOutput::TRACK_WORLD_FROM_MODEL)) return;
+            SolveHands(character, output, output.accessWorldFromModel());
         }
 
         /// @note Early: around CB's foot IK subscriber (Normal), so this runs once foot IK has returned.
@@ -274,6 +343,26 @@ namespace CB::feature::handik {
         HandState& h           = entry.hands[handIndex];
         h.request              = request;
         h.refreshed            = true;
+    }
+
+    void SolveInGraph(const ::hkbCharacter* character, ::hkbGeneratorOutput& output)
+    {
+        if (!character || !HandIkOn() || !character->m_worldFromModel) return;
+        {
+            Table&           table = Hands();
+            std::scoped_lock guard(table.lock);
+            const auto       seen = table.footIkAt.find(character);
+            if (seen != table.footIkAt.end() && Now() - seen->second < kFootIkStale) return;
+            if (!table.entries.count(character)) return;
+        }
+        static std::mutex                             logLock;
+        static std::unordered_set<const void*>        logged;
+        {
+            std::scoped_lock guard(logLock);
+            if (logged.insert(character).second)
+                LOG_INFO("hand IK: no post-graph foot IK pass for character {} - its hands are solved in the graph", static_cast<const void*>(character));
+        }
+        SolveHands(character, output, *character->m_worldFromModel);
     }
 
     bool HandIkOn()

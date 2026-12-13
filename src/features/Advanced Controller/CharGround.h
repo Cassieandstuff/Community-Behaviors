@@ -201,19 +201,13 @@ namespace CB::feature::controller {
     ///        slidePullStart degrees (default 5) below the controller's max slope (acos WalkableZ), easing to 0 at its
     ///        slidePullFull degrees (default 10) past it.
     /// @note Why a number and not a threshold: a hard walkable/too-steep line gave two movement models a degree apart
-    ///       (and needed a hysteresis delay on rough ground); the slide below scales with it instead.
+    ///       (and needed a hysteresis delay on rough ground); the legs' push scales with it instead.
     float Support(const ::bhkCharacterController& ctrl, float groundNz);
 
     /// @brief The ground of `v` as the engine's slope helpers read it.
     inline hky::locomotion::Surface SurfaceOf(const FloorVerdict& v)
     {
         return { v.ground == Ground::Grounded, v.support, v.groundNx, v.groundNy, v.groundNz };
-    }
-
-    /// @brief locomotion::SlideStep on the ground of `v`.
-    inline void SlideStep(const FloorVerdict& v, float gx, float gy, float gz, float& sx, float& sy, float dt)
-    {
-        hky::locomotion::SlideStep(SurfaceOf(v), gx, gy, gz, sx, sy, dt);
     }
 
     /// @brief locomotion::SlopeRise on the ground of `v`.
@@ -243,12 +237,8 @@ namespace CB::feature::controller {
         hky::locomotion::JumpLaunch(SurfaceOf(g), hx, hy, speed, ox, oy, oz);
     }
 
-    /// @brief locomotion::ClipUphill on the ground of `v`.
-    inline void ClipUphill(const FloorVerdict& v, float& dx, float& dy) { hky::locomotion::ClipUphill(SurfaceOf(v), dx, dy); }
-
     /// @brief What the ground states hand the predictor each step.
     struct GroundNote {
-        float slideX = 0, slideY = 0;   ///< the slide velocity (Havok units/s, horizontal)
         float jumpIn    = -1;           ///< seconds until a pending ground jump launches (its wind-up), -1 for none
         float jumpSpeed = 0;            ///< that launch's vertical speed (Havok units/s) from the ground now under the feet
         bool  pogo     = false;         ///< the pogo held the feet this step (Grounded under char_pogo)

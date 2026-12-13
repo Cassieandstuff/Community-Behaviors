@@ -236,6 +236,38 @@ namespace CB::feature::controller::config {
             bool paint = affordance::PaintOn();
             if (ImGuiMCP::Checkbox("Paint affordances", &paint)) affordance::SetPaint(paint);
             ImGuiMCP::TextDisabled("Draws the ring's edges in orange on the debug HUD. Saved to [Character] bDebugAffordances.");
+
+            /// @note Hand IK's knobs (affordance::HandTuning): live, for this session; Log writes them for baking into AL.
+            ImGuiMCP::Separator();
+            ImGuiMCP::TextColored(ImGuiMCP::ImVec4{ 1.0f, 0.47f, 0.0f, 1.0f }, "Hand IK (vanilla hkbHandIkModifier)");
+            affordance::HandTuning t  = affordance::GetHandTuning();
+            bool                   ch = false;
+            static const char* const kSpaces[] = { "Model (the 3D root's frame)", "World (game units)", "World (Havok units)" };
+            ch |= ImGuiMCP::Combo("Target space", &t.space, kSpaces, 3);
+            ch |= ImGuiMCP::DragFloat3("Palm offset (hand bone frame)", t.palm, 0.05f, -20.0f, 20.0f, "%.2f");
+            ch |= ImGuiMCP::Checkbox("Mirror the palm's x for the right hand", &t.mirrorPalm);
+            ch |= ImGuiMCP::DragFloat3("Back of hand normal (hand bone frame)", t.back, 0.01f, -1.0f, 1.0f, "%.2f");
+            ch |= ImGuiMCP::Checkbox("Mirror the normal's x for the right hand", &t.mirrorBack);
+            ch |= ImGuiMCP::SliderFloat("Turn the back of the hand toward the target", &t.normalOn, 0.0f, 1.0f, "%.2f");
+            ch |= ImGuiMCP::DragFloat3("Target back-of-hand direction (world)", t.normal, 0.01f, -1.0f, 1.0f, "%.2f");
+            ch |= ImGuiMCP::DragFloat3("Elbow hinge axis (forearm frame)", t.elbow, 0.01f, -1.0f, 1.0f, "%.2f");
+            ch |= ImGuiMCP::Checkbox("Mirror the hinge's x for the right hand", &t.mirrorElbow);
+            ch |= ImGuiMCP::SliderFloat("Elbow angle min", &t.elbowMin, 0.0f, 180.0f, "%.0f deg");
+            ch |= ImGuiMCP::SliderFloat("Elbow angle max", &t.elbowMax, 0.0f, 180.0f, "%.0f deg");
+            ch |= ImGuiMCP::SliderFloat("Hands apart (each way along the edge)", &t.spread, 0.0f, 40.0f, "%.1f");
+            ch |= ImGuiMCP::SliderFloat("Hold back from the lip", &t.inset, -10.0f, 20.0f, "%.1f");
+            ch |= ImGuiMCP::SliderFloat("Hold fully when the edge is closer than", &t.rest, 0.0f, affordance::kReach, "%.0f");
+            ch |= ImGuiMCP::SliderFloat("Stop reaching when the edge is farther than", &t.reach, 1.0f, affordance::kReach, "%.0f");
+            if (ch) affordance::SetHandTuning(t);
+            if (ImGuiMCP::Button("Reset hand IK")) affordance::SetHandTuning(affordance::HandTuning{});
+            if (ImGuiMCP::Button("Log the hand IK values")) {
+                LOG_INFO("hand IK tuning: palm ({:.2f} {:.2f} {:.2f}) mirror {}, back ({:.2f} {:.2f} {:.2f}) mirror {}, normal ({:.2f} {:.2f} {:.2f}) "
+                         "on {:.2f}, hinge ({:.2f} {:.2f} {:.2f}) mirror {}, elbow {:.0f}-{:.0f}, spread {:.1f}, inset {:.1f}, rest {:.0f}, reach {:.0f}, space {}",
+                         t.palm[0], t.palm[1], t.palm[2], t.mirrorPalm, t.back[0], t.back[1], t.back[2], t.mirrorBack, t.normal[0], t.normal[1],
+                         t.normal[2], t.normalOn, t.elbow[0], t.elbow[1], t.elbow[2], t.mirrorElbow, t.elbowMin, t.elbowMax, t.spread, t.inset,
+                         t.rest, t.reach, t.space);
+            }
+            ImGuiMCP::TextDisabled("AL's vanilla hand IK nodes run whatever [HandIk] bEnable says; the holds come from the affordance ring.");
         }
 
         /// @brief CB's camera zoom and the rule files, live; Save writes settings.ini [Camera].

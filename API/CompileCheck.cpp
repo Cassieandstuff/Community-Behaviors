@@ -221,8 +221,11 @@ namespace {
         float lrise  = cb::locomotion::SlopeRise(lg, 1.f, 0.f); (void)lrise;
         float lscale = cb::locomotion::SlopeSpeedScale(lg, 1.f, 0.f, ltune); (void)lscale;
         float lsx = 0.f, lsy = 0.f, lox = 0.f, loy = 0.f, loz = 0.f;
-        cb::locomotion::SlideStep(lg, 0.f, 0.f, -9.8f, lsx, lsy, 1.f / 60.f);
-        cb::locomotion::ClipUphill(lg, lsx, lsy);
+        float lax = 0.f, lay = 0.f;
+        (void)cb::locomotion::GroundBodyStep(lg, 0.f, 0.f, -9.8f, 0.f, 0.f, lsx, lsy, lax, lay, 1.f / 60.f);
+        cb::locomotion::LayAlong(lg, lsx, lsy, lox, loy, loz);
+        cb::locomotion::TakeBody(lg, cb::locomotion::SlopeSupport(1.f, 0.68f, 0.1f, 0.2f), lox, loy, 0.f, 0.f, lsx, lsy);
+        (void)cb::locomotion::LegPush(1.f, 9.8f);
         cb::locomotion::JumpLaunch(lg, 0.f, 0.f, 1.f, lox, loy, loz);
         cb::locomotion::DeadBlend lblend;
         cb::locomotion::DeadBlendTuning lbt;

@@ -24,7 +24,8 @@ namespace CB::feature::controller::launch {
     void SetOn(bool on);
 
     /// @brief The trigger's numbers for `ctrl`: its jump's budget and gravity, the press window (fJumpWindup), and
-    ///        settings.ini [Character] fLaunchClearance and fLaunchAutoSpeed (0 = no launch without a press).
+    ///        settings.ini [Character] fLaunchClearance and fLaunchAutoSpeed (0 = no launch without a
+    ///        press; else a sprint's vault goes by itself: CharStateWrapper's SolvedLaunch).
     hky::locomotion::LaunchTunables Tunables(const ::bhkCharacterController& ctrl, const Hull& hull, float jumpSpeed, float pressWindow);
 
     /// @brief What the probe saw ahead.

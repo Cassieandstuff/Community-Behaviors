@@ -7,6 +7,7 @@
 ///        the arm solve after foot IK (HandIkSolve.cpp) consumes it and fades each hand in and out.
 
 class hkbCharacter;
+class hkbGeneratorOutput;
 
 namespace CB::feature::handik {
 
@@ -25,6 +26,18 @@ namespace CB::feature::handik {
     /// @note  A hand no modifier states in a frame fades out from where it last reached, over the last fade-out duration
     ///        it was given.
     void Submit(const ::hkbCharacter* character, int handIndex, const HandRequest& request, float timestep);
+
+    /// @brief The solve inside the graph, for a character the post-graph pass (doFootIk) has not run for in the last
+    ///        kFootIkStale: fades and solves `character`'s stated hands on `output` now, in the modifier's modify.
+    /// @note  Why: vanilla runs doFootIk only while the animation update asks for foot IK (BSAnimationUpdateData +0x2E,
+    ///        copied to the graph's +0x249 in BShkbAnimationGraph_Update; AE 1.6.1170), so a moving player got no arm
+    ///        solve at all. In the graph the pose is the one the engine copies out after it; foot IK, when it does run,
+    ///        solves after it as before.
+    void SolveInGraph(const ::hkbCharacter* character, ::hkbGeneratorOutput& output);
+
+    /// @brief Logs `output`'s hand IK tracks at `site` when track 13 or 17 turned on or off for `character` (a temporary
+    ///        trace, HandIkTrace.cpp).
+    void TraceHandTracks(const char* site, const ::hkbCharacter* character, const ::hkbGeneratorOutput& output);
 
     /// @brief settings.ini [HandIk] bEnable.
     bool HandIkOn();

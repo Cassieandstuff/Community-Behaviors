@@ -160,12 +160,13 @@ namespace CB::feature::controller::charge {
     {
         static const Tunables t = [] {
             Tunables j;
+            j.delay   = std::clamp(ReadFloat("fChargeJumpDelay", j.delay), 0.0f, 30.0f);
             j.time    = std::clamp(ReadFloat("fChargeJumpTime", j.time), 0.05f, 10.0f);
             j.lock1   = std::clamp(ReadFloat("fChargeJumpLock1", j.lock1), 0.05f, 0.95f);
             j.height  = std::clamp(ReadFloat("fChargeJumpHeight", j.height), 0.0f, 20000.0f);
             j.holdMin = std::clamp(ReadFloat("fChargeJumpHoldMin", j.holdMin), 0.0f, 1.0f);
-            LOG_INFO("charge jump: {:.2f} s to Kest, Nah at {:.2f} of it, full launch {:.0f} game units, Nah launch {:.2f}-1 of half",
-                     j.time, j.lock1, j.height, j.holdMin);
+            LOG_INFO("charge jump: starts after {:.2f} s held, {:.2f} s to Kest, Nah at {:.2f} of it, full launch {:.0f} game units, Nah launch {:.2f}-1 of half",
+                     j.delay, j.time, j.lock1, j.height, j.holdMin);
             return j;
         }();
         return t;

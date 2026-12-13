@@ -76,6 +76,7 @@ namespace CB::feature::controller {
         return platform::physics::GameGraph(GraphActor(actor)).SetVariable(name, hky::runtime::Variable{ value });
     }
 
+    /// @note Through the game's SetGraphVariableNiPoint3: x, y and z only, whatever the Float4's w (see SetGraphPosition).
     template <class A>
     bool SetGraphPoint(const A& actor, std::string_view name, const RE::NiPoint3& value)
     {

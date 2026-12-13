@@ -20,8 +20,11 @@
 #include <PluginLogger.h>
 
 #include <algorithm>
+#include <format>
+#include <mutex>
 #include <new>
 #include <string>
+#include <unordered_set>
 
 namespace CB::feature::handik {
 
@@ -121,23 +124,56 @@ namespace CB::feature::handik {
 
     void HandIkModifier::update(const ::hkbContext& context, ::hkReal timestep) { m_timestep = timestep; }
 
+    namespace {
+        /// @brief Logs `text` once per character and `what`: the gates hand IK passes or stops at, for the first test.
+        void Once(const void* character, const std::string& what, const std::string& text)
+        {
+            static std::mutex                      lock;
+            static std::unordered_set<std::string> seen;
+            {
+                std::scoped_lock guard(lock);
+                if (!seen.insert(std::format("{}|{}", character, what)).second) return;
+            }
+            LOG_INFO("hand IK: {}", text);
+        }
+    }
+
     void HandIkModifier::modify(const ::hkbContext& context, ::hkbGeneratorOutput& inOut)
     {
-        if (!HandIkOn() || !context.m_character) return;
+        if (!context.m_character) return;
         const ::hkbCharacter&        character = *context.m_character;
+        RE::Actor*                   actor     = platform::game::ActorOf(&character);
+        const std::string            who       = actor ? std::format("{:08X}", actor->GetFormID()) : std::string("(no actor)");
+        Once(&character, "ran", std::format("{}'s modify runs for {} (bEnable {})", kClassName, who, HandIkOn()));
+        if (!HandIkOn()) return;
         const ::hkbCharacterSetup*   setup     = character.m_setup.val();
         const ::hkbCharacterData*    data      = setup ? setup->m_data.val() : nullptr;
         const ::hkbHandIkDriverInfo* info      = data ? data->m_handIkDriverInfo.val() : nullptr;
         const ::hkaSkeleton*         skeleton  = setup ? setup->m_animationSkeleton.val() : nullptr;
-        RE::Actor*                   actor     = platform::game::ActorOf(&character);
         Frame                        frame;
-        if (!info || !skeleton || !FrameOf(character, frame)) return;
+        if (!info || !skeleton || !FrameOf(character, frame)) {
+            Once(&character, "gate", std::format("{} stops: handIkDriverInfo {}, skeleton {}, world-from-model {}", who, info ? "yes" : "NO",
+                                                 skeleton ? "yes" : "NO", character.m_worldFromModel ? "yes" : "NO"));
+            return;
+        }
+        Once(&character, "info", std::format("{}: {} hand(s) in handIkDriverInfo, {} on the node", who, info->m_hands.getSize(), m_hands.getSize()));
 
         ik::Vec3 gap;
         int      docked = 0;
         for (int i = 0; i < m_hands.getSize() && i < kMaxHands; ++i) {
             const HandIkModifierHand& hand = m_hands[i];
-            if (!hand.m_enable || hand.m_handIndex < 0 || hand.m_handIndex >= info->m_hands.getSize()) continue;
+            /// @note `enable` is read by name when bound, as `target` and `onFraction` are: clones share the node, so the
+            ///       member holds only its authored value (a bound enable left false never submitted a hand).
+            bool enable = hand.m_enable;
+            if (actor)
+                if (const std::string var = controller::motion::BoundVariable(context, *this, Path(i, "enable")); !var.empty())
+                    controller::GetGraphBool(actor, var, enable);
+            if (!enable || hand.m_handIndex < 0 || hand.m_handIndex >= info->m_hands.getSize()) {
+                Once(&character, std::format("off{}", i),
+                     std::format("{} hand {}: not stated (enable {} via '{}', handIndex {})", who, i, enable,
+                                 actor ? controller::motion::BoundVariable(context, *this, Path(i, "enable")) : std::string("-"), hand.m_handIndex));
+                continue;
+            }
 
             ik::Vec3 target = V(hand.m_target);
             float    on     = hand.m_onFraction;
@@ -150,6 +186,10 @@ namespace CB::feature::handik {
                     controller::GetGraphFloat(actor, var, on);
             }
             if (hand.m_targetSpace == kModel) target = frame.ToWorld(target);
+            Once(&character, std::format("on{}", i),
+                 std::format("{} hand {}: stated, target ({:.0f}, {:.0f}, {:.0f}) via '{}', onFraction {:.2f} via '{}'", who, i, target.x, target.y,
+                             target.z, actor ? controller::motion::BoundVariable(context, *this, Path(i, "target")) : std::string("-"), on,
+                             actor ? controller::motion::BoundVariable(context, *this, Path(i, "onFraction")) : std::string("-")));
             Submit(&character, hand.m_handIndex, { target, std::clamp(on, 0.0f, 1.0f), hand.m_fadeInDuration, hand.m_fadeOutDuration },
                    m_timestep);
 
@@ -161,6 +201,9 @@ namespace CB::feature::handik {
             gap += target - handWS;
             ++docked;
         }
+
+        /// @note The arms reach here when no post-graph pass will (HandIk.h SolveInGraph), after every hand has stated.
+        SolveInGraph(&character, inOut);
 
         float weight = m_dockWeight;
         if (actor)

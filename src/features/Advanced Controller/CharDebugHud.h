@@ -132,26 +132,83 @@ namespace CB::feature::controller::hud {
         std::uint8_t offers = 0;            ///< the routes on offer (locomotion::RouteOffer bits): the predicted actions
         /// @brief The ring's record in reach of the facing (affordance::InReach), if any.
         bool        haveReach = false;
-        Point       reachFrom, reachTo;
-        float       reachHeight = 0, reachDistance = 0;   ///< game units
+        static constexpr int kReachPoints = 64;
+        std::array<Point, kReachPoints> reachEdge{};      ///< its front edge, a path
+        int         reachCount = 0;
+        float       reachHeight = 0, reachDistance = 0;   ///< game units, at the edge's nearest point
         bool        reachFence  = false;
         Point       handHold;               ///< locomotion::HoldPoint on the record in reach (TR_HandHold), when haveReach
+        float       holdWeight = 0;         ///< TR_HandHoldWeight for it: 0 past reach (shown red) to 1 resting on it (green)
     };
 
     /// @brief The affordance ring (CharAffordance.h) as painted with bDebugAffordances: every record's front edge, in
     ///        kParkour's orange, faded by how long since it was confirmed.
     struct Affordances {
-        static constexpr int kMax = 32;
+        static constexpr int kMax = 32, kMaxPoints = 512;
+        struct EdgePoint {
+            Point at;                ///< on the front edge, at the top
+            Point normal;            ///< horizontal unit, out of the face there
+            bool  gap = false;       ///< no edge between the point before and this one
+        };
         struct Edge {
-            Point from, to;          ///< the front edge's ends, at the top
-            Point normal;            ///< horizontal unit, out of the face
+            int   first = 0, count = 0;   ///< its path in `points`
+            bool  fromEnds = false, toEnds = false;   ///< known to end there, else still being followed
             float depth  = 0;        ///< Havok units back from the edge (to the back ledge for a fence)
             float height = 0;        ///< Havok units, the top above the floor it was seen from
             bool  fence  = false;    ///< a back ledge within reach (else a top)
             float fresh  = 1;        ///< 1 just confirmed, 0 about to expire
         };
-        std::array<Edge, kMax> edges{};
-        int                    count = 0;
+        std::array<Edge, kMax>            edges{};
+        int                               count = 0;
+        std::array<EdgePoint, kMaxPoints> points{};
+        int                               pointCount = 0;
+        std::array<Point, kMax>           posts{};      ///< tops too small for an edge
+        int                               postCount = 0;
+    };
+
+    /// @brief The place query's answer (locomotion::FindPlace): where the player's input would take her from what she
+    ///        stands on, and the shape of that. Shown only; nothing follows it yet.
+    struct Places {
+        static constexpr int kWays = 16, kArc = 16, kOptions = 12;
+        const char* footing = "-";              ///< what she stands on (a literal)
+        Point       at;                         ///< the top underfoot
+        struct Way {
+            Point at;                           ///< the last of the top that way
+            bool  drop = false, wall = false;
+        };
+        std::array<Way, kWays> ways{};
+        int         wayCount = 0;               ///< 0: open all round
+        const char* move  = "-";                ///< a literal
+        const char* place = "-";
+        bool        moves = false;              ///< the answer goes somewhere (not stay or walk)
+        bool        needsJump = false, atEnd = false, nowhere = false;   ///< nowhere: the leap with no place to land on
+        Point       from, to;
+        /// @brief One thing she could do (locomotion::PlaceOption): an arrow, with its move, score and why it lost beside it.
+        struct Option {
+            const char* move  = "-";            ///< a literal, as `why`
+            const char* why   = "";             ///< why it is not the pick, or what it would take
+            float       score = 0;
+            bool        possible = true, picked = false;
+            std::array<Point, kArc> arc{};      ///< from where it leaves to where it goes
+        };
+        std::array<Option, kOptions> options{}; ///< highest score first, the pick among them
+        int         optionCount = 0;
+        float       distance = 0, rise = 0;     ///< game units
+        const char* height = "-";               ///< its height class (a literal)
+        bool        facing = false;             ///< something stands in front, `frontRise` up, whether or not it can be gone onto
+        float       frontRise = 0;
+        bool        hands  = false;             ///< a wall to climb: her hands would go on it
+        bool        sprint = false;
+    };
+
+    /// @brief Hand IK's targets as the graph holds them (read back after it ran, so an expression's rewrite shows):
+    ///        TR_HandHoldL / R and the weights that drive the gesture blend and the controls.
+    struct HandTargets {
+        bool  have = false;          ///< TR_HasHandHold
+        Point left, right;           ///< TR_HandHoldL / R (Havok units, world)
+        float weight  = 0;           ///< TR_HandHoldWeight (the controls' transform fraction)
+        float gesture = 0;           ///< TR_GestureWeight (the gesture blend)
+        float missL = -1, missR = -1;   ///< each palm to its target, game units, as last drawn; -1 = no hand bone
     };
 
     /// @brief Whether the HUD runs (char_debug_hud at launch, then SetOn); publishers skip their work when it does not.
@@ -167,5 +224,7 @@ namespace CB::feature::controller::hud {
     void Publish(const Matching& m);
     void Publish(const Parkour& p);
     void Publish(const Affordances& a);
+    void Publish(const HandTargets& h);
+    void Publish(const Places& p);
 
 }  // namespace CB::feature::controller::hud

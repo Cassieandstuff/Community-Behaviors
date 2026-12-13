@@ -493,19 +493,14 @@ namespace CB::feature::controller {
         const tuning::Extras pull  = tuning::PlayerExtras();
         const float          start = std::clamp(pull.slidePullStart, 0.0f, 45.0f * kDegToRad);
         const float          full  = std::clamp(pull.slidePullFull, 0.5f * kDegToRad, 45.0f * kDegToRad);
-        const float        maxSlope = std::acos(std::clamp(WalkableZ(ctrl), -1.0f, 1.0f));
-        static const bool  logged   = [&] {
+        static const bool    logged = [&] {
+            const float maxSlope = std::acos(std::clamp(WalkableZ(ctrl), -1.0f, 1.0f));
             LOG_INFO("slide: support eases from 1 at {:.1f} deg to 0 at {:.1f} deg (max slope {:.1f} deg)", (maxSlope - start) / kDegToRad,
                      (maxSlope + full) / kDegToRad, maxSlope / kDegToRad);
             return true;
         }();
         (void)logged;
-        const float slope = std::acos(std::clamp(groundNz, -1.0f, 1.0f));
-        const float lo = maxSlope - start, hi = maxSlope + full;
-        if (slope <= lo) return 1.0f;
-        if (slope >= hi) return 0.0f;
-        const float u = (slope - lo) / (hi - lo);
-        return 1.0f - u * u * (3.0f - 2.0f * u);
+        return hky::locomotion::SlopeSupport(groundNz, WalkableZ(ctrl), start, full);
     }
 
     namespace {

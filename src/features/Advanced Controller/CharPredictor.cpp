@@ -386,10 +386,10 @@ namespace CB::feature {
         ///       the leg falls from its start. In the air, gravity is 1x rising and fInAirFallingCharGravityMult:HAVOK
         ///       falling (the Airborne state's), a held jump is assumed, and the horizontal velocity holds (air control
         ///       is weak and not modelled).
-        /// @note Steep ground: the ground states' own slide (ch::SlideStep from the last resolved point's floor, starting
-        ///       from the published slide velocity) and uphill clip (ch::ClipUphill) run here too.
-        /// @param note the ground states' note (PublishedGroundNote): the slide velocity, and a pending jump that launches
-        ///        at note.jumpIn seconds with note.jumpSpeed upward; empty without them.
+        /// @note Steep ground: the ground states' own step (locomotion::GroundBodyStep, on the last resolved point's floor)
+        ///       runs here too, so a slide is predicted.
+        /// @param note the ground states' note (PublishedGroundNote): a pending jump that launches at note.jumpIn seconds with
+        ///        note.jumpSpeed upward; empty without one.
         /// @param worldOut the future samples' positions in Havok world space, for the gate.
         /// @param queryTimes seconds ahead for Trajectory::query, ascending, each at most kMaxPathPoints * kPathStep; 0 = none.
         /// @param pastTimes seconds back for Trajectory::queryPast; 0 = none.
@@ -480,18 +480,28 @@ namespace CB::feature {
             ch::move::Caps  caps  = drive.caps;
             float f = drive.model ? kHalfPi - model.yaw : heading, fv = 0.0f;
             float slopeMul = drive.slope, slopeRate = 0.0f;
-            /// @note On the ground the velocity is the player's (the spring) plus the slide, as in the ground states.
-            float sx = airborne ? 0.0f : note.slideX, sy = airborne ? 0.0f : note.slideY;
-            float vx = velocity(0) - sx, vy = velocity(1) - sy, vz = airborne ? velocity(2) : 0.0f, ax = 0, ay = 0;
+            /// @brief How much of a velocity along the ground `g` is horizontal, counted only as far as the ground gives way:
+            ///        a slide's is, or it would be predicted a good half too far.
+            /// @note  On ground that holds, the speed along the slope still passes for the horizontal one, as it always has.
+            const auto level = [](const ch::FloorVerdict& g, float x, float y) {
+                const float h = std::sqrt(x * x + y * y);
+                if (g.ground == ch::Ground::Airborne || g.support >= 1.0f || h < 1.0e-4f) return 1.0f;
+                float hx, hy, hz;
+                hky::locomotion::LayAlong(ch::SurfaceOf(g), x, y, hx, hy, hz);
+                return 1.0f + (std::sqrt(hx * hx + hy * hy) / h - 1.0f) * (1.0f - g.support);
+            };
+            /// @note The body's velocity is horizontal; the steps ahead run the one along the ground, as the ground states do.
+            const float start = airborne ? 1.0f : level(prevFloor, velocity(0), velocity(1));
+            float vx = velocity(0) / start, vy = velocity(1) / start, vz = airborne ? velocity(2) : 0.0f, ax = 0, ay = 0;
             float px = 0, py = 0, z = held ? note.pogoDz : 0.0f, fz = 0.0f;
             /// @note Now, as the samples ahead report theirs: the facing f relative to the heading, and the body's velocity
-            ///       (the spring's state, which starts on the capsule's, plus the slide), not the model's it follows. Motion
+            ///       (which the steps ahead start from), not the model's it follows. Motion
             ///       matching's t=0 velocity reads it as is; before it, t=0 blended the history's -0.05 s velocity with
             ///       the 0.2 s prediction and lagged about 0.04 s while braking.
             tr.now.time     = 0.0f;
             tr.now.facing   = WrapAngle(f - heading);
-            tr.now.vForward = (vx + sx) * tangent.x + (vy + sy) * tangent.y;
-            tr.now.vSide    = (vx + sx) * sideAxis.x + (vy + sy) * sideAxis.y;
+            tr.now.vForward = velocity(0) * tangent.x + velocity(1) * tangent.y;
+            tr.now.vSide    = velocity(0) * sideAxis.x + velocity(1) * sideAxis.y;
             tr.now.vUp      = vz;
             tr.now.ground   = prevFloor.ground;
             tr.now.support  = prevFloor.support;
@@ -522,13 +532,11 @@ namespace CB::feature {
                 for (int k = 0; k < kSubstepsPerPoint; k++) {
                     const float h = kSubstep;
                     /// @note A jump winding up launches when its wind-up runs out, as the ground states will (ch::JumpLaunch):
-                    ///       the ground velocity (slide included) carries into the air, plus the push off the ground.
+                    ///       the ground velocity carries into the air, plus the push off the ground.
                     if (!launched && !airborne && note.jumpIn >= 0.0f && static_cast<float>(i * kSubstepsPerPoint + k) * h >= note.jumpIn) {
                         launched = true;
                         airborne = true;
                         z        = prevFz;
-                        vx += sx, vy += sy;
-                        sx = sy = 0.0f;
                         const float gx0 = vx, gy0 = vy;
                         ch::JumpLaunch(prevFloor, gx0, gy0, note.jumpSpeed, vx, vy, vz);
                     }
@@ -554,22 +562,22 @@ namespace CB::feature {
                     } else {
                         ch::SpringDamperExact(f, fv, facingGoal, drive.profile.facingHalflife, h);
                     }
-                    const float ox = vx + sx, oy = vy + sy, oz = vz;
+                    const float was = airborne ? 1.0f : level(prevFloor, vx, vy), ox = vx * was, oy = vy * was, oz = vz;
                     if (!airborne) {
-                        ch::ClipUphill(prevFloor, d.x, d.y);
-                        ch::GroundVelocityStep(vx, vy, ax, ay, d.x, d.y, h);
-                        if (!blocked) ch::SlideStep(prevFloor, gx, gy, gz, sx, sy, h);
+                        if (blocked) ch::GroundVelocityStep(vx, vy, ax, ay, d.x, d.y, h);
+                        else hky::locomotion::GroundBodyStep(ch::SurfaceOf(prevFloor), gx, gy, gz, d.x, d.y, vx, vy, ax, ay, h);
                     } else {
                         vz -= gravity * (vz > 0.0f ? 1.0f : fallMult) * h;
                         z += (oz + vz) * 0.5f * h;
                     }
+                    const float is = airborne ? 1.0f : level(prevFloor, vx, vy), nowX = vx * is, nowY = vy * is;
                     if (!blocked) {
-                        px += (ox + vx + sx) * 0.5f * h;
-                        py += (oy + vy + sy) * 0.5f * h;
+                        px += (ox + nowX) * 0.5f * h;
+                        py += (oy + nowY) * 0.5f * h;
                     }
                     const float t = static_cast<float>(i * kSubstepsPerPoint + k + 1) * h;
                     while (query < kQuerySamples && queryTimes[query] > 0.0f && queryTimes[query] <= t + 0.5f * h) {
-                        due[dueCount++] = { query, (t - i * kPathStep) / kPathStep, f, vx + sx, vy + sy, airborne ? vz : 0.0f };
+                        due[dueCount++] = { query, (t - i * kPathStep) / kPathStep, f, nowX, nowY, airborne ? vz : 0.0f };
                         ++query;
                     }
                 }
@@ -585,8 +593,8 @@ namespace CB::feature {
                     floor = SettleFloor(ctrl, hull, at.x, at.y, prevZ + ch::SlopeRise(prevFloor, at.x - prev.x, at.y - prev.y), prevZ, z, pogo);
                     if (floor.ground == ch::Ground::Airborne) {
                         airborne = true;
-                        vx += sx, vy += sy;
-                        sx = sy = 0.0f;
+                        const float off = level(prevFloor, vx, vy);
+                        vx *= off, vy *= off;
                         vz       = -gravity * fallMult * kPathStep;
                         z        = prevFz - 0.5f * gravity * fallMult * kPathStep * kPathStep;
                     }
@@ -643,7 +651,6 @@ namespace CB::feature {
                             };
                             unInto(rest.x, rest.y);
                             unInto(vx, vy);
-                            unInto(sx, sy);
                         }
                         const float after = std::sqrt(rest.x * rest.x + rest.y * rest.y);
                         if (before < kMinSlide) {
@@ -666,7 +673,7 @@ namespace CB::feature {
                             floor = SettleFloor(ctrl, hull, at.x, at.y, prevZ + ch::SlopeRise(prevFloor, at.x - prev.x, at.y - prev.y), prevZ, z, pogo);
                     }
                     if (blocked) {
-                        vx = vy = ax = ay = sx = sy = 0.0f;
+                        vx = vy = ax = ay = 0.0f;
                         blockedNow = true;
                     }
                 }
@@ -903,7 +910,16 @@ namespace CB::feature {
             const bool blocked  = tr.blockedAt >= 0.0f;
             /// @note The player's affordance ring surveys one leg of this path a step.
             if (ch::affordance::On() && ch::IsPlayer(self))
-                ch::affordance::Survey(hull, path.at.data(), kPathPoints, kPathStep, std::atan2(tangent.x, tangent.y));
+            {
+                const float facing = std::atan2(tangent.x, tangent.y);
+                ch::affordance::Survey(hull, path.at.data(), kPathPoints, kPathStep, facing);
+                ch::affordance::Wish wish;
+                wish.pushing = drive.model ? drive.input.haveStick : wanted > kStillSpeed;
+                wish.stick   = drive.model ? std::atan2(drive.input.stickX, drive.input.stickY) : std::atan2(drive.desired.x, drive.desired.y);
+                wish.vx = v(0) * kGameUnitsPerHavok, wish.vy = v(1) * kGameUnitsPerHavok;
+                wish.sprint = actor->AsActorState()->IsSprinting();
+                ch::affordance::Query(hull, wish, facing);
+            }
             /// @note GASP's TrajectoryCollision.TimeToLand from the path: its first grounded point's time. The horizon is
             ///       1 s, so a longer fall reads kNoLanding (GASP's "long fall" rows ask for 1.2 s or more).
             if (matches && ch::motion::On()) {

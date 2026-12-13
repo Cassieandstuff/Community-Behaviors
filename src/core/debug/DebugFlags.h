@@ -120,8 +120,8 @@ namespace CB::core::debug {
           "Airborne from the floor query (landing, stick-to-floor, gravity, jump launch, air control, velocity "
           "springs). Grounded means any ground under the feet: the player lands on it, and jumps from it while it is walkable. How "
           "much it holds them up is its support, easing from 1 at fSlidePullStart degrees (default 5) below the max "
-          "slope to 0 at fSlidePullFull degrees (default 10) past it; as it drops, a slide velocity drags the player "
-          "downhill and the uphill part of their steering is cut. Rising off the ground, landing and sticking to it are "
+          "slope to 0 at fSlidePullFull degrees (default 10) past it; as it drops, her legs push less against "
+          "gravity, which carries her downhill once they cannot hold her, stick or no stick. Rising off the ground, landing and sticking to it are "
           "judged against the slope, not the world. A jump from the ground winds up for fJumpWindup seconds (default "
           "0.033) while the player keeps moving, then launches with the whole ground velocity (the run's slope "
           "momentum kept) plus a full-height push off the ground: straight up running uphill, along the ground's "
@@ -137,8 +137,8 @@ namespace CB::core::debug {
           "Solved launches",
           "For the player under bGroundStates: running at a fence or a low wall the jump can clear, the jump leaves at the "
           "spot and speed whose arc clears the top by fLaunchClearance (default 6 units): a press up to fJumpWindup early "
-          "is held for that spot, and at fLaunchAutoSpeed (default 450 units/s, a sprint; 0 = never) it leaves with no "
-          "press. Nothing too tall for the jump is touched. Unproven in game." },
+          "is held for that spot. Sprinting at one head on she vaults it with no press, up to 100 units high "
+          "(fLaunchAutoSpeed=0 = never). Nothing taller is touched. Unproven in game." },
         { "char_affordances", FlagKind::IniBool, "Character", "bAffordances", false, false,
           "Affordance ring",
           "For the player: what the world offers near the predicted path (fences and tops, each a ledge's whole front "
@@ -191,7 +191,8 @@ namespace CB::core::debug {
           "Unproven in game." },
         { "shout_charge_jump", FlagKind::IniBool, "Shouts", "bChargeJump", false, false,
           "Whirlwind Sprint charge jump",
-          "For the player under bGroundStates and bShoutMovement: landing with Jump held charges a launch straight up, "
+          "For the player under bGroundStates and bShoutMovement: landing with Jump held, and holding it "
+          "fChargeJumpDelay seconds more (default 3), charges a launch straight up, "
           "if two or more of Whirlwind Sprint's words are unlocked (it need not be equipped, and no shout timer runs). "
           "Wuld comes as the charge starts, Nah at lock 1 (fChargeJumpLock1 of fChargeJumpTime), Kest at lock 2 "
           "(fChargeJumpTime seconds, with Kest unlocked); the launch fires the reached word's spell, sound and "
