@@ -139,6 +139,12 @@ namespace CB::core::debug {
           "spot and speed whose arc clears the top by fLaunchClearance (default 6 units): a press up to fJumpWindup early "
           "is held for that spot. Sprinting at one head on she vaults it with no press, up to 100 units high "
           "(fLaunchAutoSpeed=0 = never). Nothing taller is touched. Unproven in game." },
+        { "char_parkour", FlagKind::IniBool, "Character", "bParkour", true, true,
+          "Parkour (beams)",
+          "For the player under bGroundStates: on a top too thin to walk about on (a fence, a beam, a post) she moves along "
+          "its middle and stops at its ends. Jump goes up onto a fence close in front, with no stick the one she faces, and off "
+          "a beam to the next place that way; at a sprint she leaves one by herself. Runs the affordance ring. Unproven in "
+          "game." },
         { "char_affordances", FlagKind::IniBool, "Character", "bAffordances", false, false,
           "Affordance ring",
           "For the player: what the world offers near the predicted path (fences and tops, each a ledge's whole front "

@@ -361,6 +361,16 @@ namespace CB::feature::controller::hud {
                 if (proj(w.at, end)) dl->AddCircleFilled(end, 3.0f, c);
             }
             Labels labels;
+            /// @note The beam she is on: white, a ring at each end, and what it ends in.
+            for (int i = 1; i < p.railCount && i < Places::kRail; i++)
+                Line(dl, proj, p.rail[static_cast<std::size_t>(i - 1)], p.rail[static_cast<std::size_t>(i)], kVelocity, 5.0f);
+            if (p.railCount > 1)
+                for (const bool last : { false, true }) {
+                    const Point& tip = p.rail[static_cast<std::size_t>(last ? p.railCount - 1 : 0)];
+                    ImVec2       st;
+                    if (proj(tip, st)) dl->AddCircle(st, 9.0f, kVelocity, 16, 3.0f);
+                    labels.Add(dl, proj, tip, { { std::string(last ? p.railTo : p.railFrom), kVelocity } });
+                }
             /// @note The pick last, over the rest; its label first, so it is the one that stays put.
             for (const bool text : { false, true })
                 for (const bool picked : { text, !text })
@@ -582,6 +592,10 @@ namespace CB::feature::controller::hud {
                                    ht.have ? "yes" : "no", ht.weight, ht.gesture, ht.missL, ht.missR);
             if (haveAffordances)
                 ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kParkour), "affordances: %d edges, %d posts in the ring", af.count, af.postCount);
+            if (havePlaces && pl.tilt != 0.0f)
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kReachable), "looking %s: her level is tilted %.0f deg", pl.tilt > 0.0f ? "up" : "down", std::atan(std::fabs(pl.tilt)) * kRadToDeg);
+            if (havePlaces && pl.railCount > 0)
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kReachable), "on a %s, %.0f long: %s to %s", pl.footing, pl.railLength, pl.railFrom, pl.railTo);
             if (havePlaces) {
                 const std::string next = !pl.moves ? std::string(pl.move)
                                                    : std::format("{} to {}{}, {:.0f} away, {:+.0f} up - {}", pl.move, pl.nowhere ? "wherever it lands" : pl.place,

@@ -70,7 +70,8 @@ namespace CB::feature::controller::affordance {
     };
     /// @brief One step of the place query (traversal plan 2d: locomotion::ReadFooting, FindPlace), after Survey. Reads the
     ///        shape underfoot, keeps the path she stands on, looks out level for other tops toward the stick, and shows the
-    ///        place her input picks and the move there on the HUD (bDebugAffordances). Nothing follows it: it moves no one.
+    ///        place her input picks and the move there on the HUD (bDebugAffordances). Parkour takes its answer on Jump, or at a
+    ///        sprint (CharRail.h); without it nothing follows.
     /// @note  Two steps a round: the shape and the query on one, the look out on the other.
     void Query(const Hull& hull, const Wish& wish, float facing);
 

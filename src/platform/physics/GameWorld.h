@@ -31,14 +31,23 @@ namespace CB::platform::physics {
 /// @note  A live shape keeps its collidable's rotation whatever the cast's `from` says: the hull turns with its body.
 class LiveShape final : public hky::physics::IShape {
 public:
-    explicit LiveShape(const ::hkpCollidable* collidable) : m_collidable(collidable) {}
+    /// @param shape cast in place of the collidable's own, with its filter (Foot); null = its own
+    explicit LiveShape(const ::hkpCollidable* collidable, const ::hkpShape* shape = nullptr) : m_collidable(collidable), m_shape(shape) {}
     [[nodiscard]] const ::hkpCollidable* Collidable() const { return m_collidable; }
+    [[nodiscard]] const ::hkpShape* Shape() const { return m_shape; }
     /// @note Not read from the game: empty.
     [[nodiscard]] hky::physics::Aabb LocalBounds() const override { return {}; }
 
 private:
     const ::hkpCollidable* m_collidable;
+    const ::hkpShape*      m_shape;
 };
+
+/// @brief A foot: a flat disc about a foot across, its origin at its sole, for asking where ground is level enough to rest on
+///        (hky::locomotion::ReadIncline). Null where the runtime has no pin for the game's cylinder.
+/// @note  One for the process, made on first use by the game's own constructor in memory of CB's, never freed: it belongs to no
+///        body, so nothing in the game holds or releases it.
+[[nodiscard]] const ::hkpShape* FootShape();
 
 class GameWorld final : public hky::physics::IPhysicsWorld {
 public:
@@ -61,6 +70,7 @@ public:
     void ReadBodies(std::vector<hky::physics::BodyState>& out) const override { out.clear(); }
     float Step(float) override { return 0.0f; }
 
+    /// @note What `ignoreLayers` passes over never hides what is behind it: the pick goes on from past it, a few times at most.
     /// @brief bhkWorld::PickObject from `from` to `to`, with `filter.native` as the ray's Havok filter info (else the
     ///        filter's layer); `ignoreLayers`, `maxNormalZ` and `accept` are applied to its one hit. A pick the game skips
     ///        for its frame budget is no hit, counted as skipped.

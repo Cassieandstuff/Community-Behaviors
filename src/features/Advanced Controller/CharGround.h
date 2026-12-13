@@ -3,6 +3,7 @@
 #include <Common/Base/hkBase.h>
 #include <BSHavok/bhkCharProxyController.h>
 
+#include <hky/runtime/Physics.h>
 #include <hky/locomotion/Movement.h>
 #include <hky/locomotion/Pogo.h>
 #include <hky/locomotion/Slope.h>
@@ -179,6 +180,10 @@ namespace CB::feature::controller {
     ///        steps the other end down); Airborne when neither is. Its hits are the fore end's.
     /// @pre Called where vanilla OnGround::Simulate calls PickObject: inside UpdatePhysics, outside the physics step.
     /// @param tag the caller, whose counters the rays land in.
+    /// @brief What parkour's queries see: what `self` collides with but for people, living or dead, what they carry, and the sensor
+    ///        volumes she walks through. A man leaning on a fence is neither its end nor somewhere to climb.
+    hky::physics::QueryFilter SceneryFilter(const ::hkpCollidable& self);
+
     FloorVerdict QueryFloor(platform::physics::QueryTag& tag, ::bhkCharacterController& ctrl, const Hull& hull, const FloorTunables& t = {});
     /// @brief Where the floor query casts ray `i` (0 = the axis, 1-8 = the ring at the perch radius), Havok units; for a
     ///        long body, under its fore end, or its hind end with `hind`.

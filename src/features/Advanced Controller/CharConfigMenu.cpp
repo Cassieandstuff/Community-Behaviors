@@ -1,5 +1,6 @@
 #include "PCH.h"
 
+#include "CharRail.h"
 #include "CharAffordance.h"
 #include "CharDebugHud.h"
 #include "CharLaunch.h"
@@ -229,6 +230,10 @@ namespace CB::feature::controller::config {
             if (ImGuiMCP::Checkbox("Solved launches", &launches)) launch::SetOn(launches);
             ImGuiMCP::TextDisabled("Jumps at a fence or low wall leave where their arc clears it; a sprint goes over with no press.");
             ImGuiMCP::TextDisabled("Needs Ground States. Saved to settings.ini [Character] bSolvedLaunch.");
+            bool parkour = rail::On();
+            if (ImGuiMCP::Checkbox("Parkour (beams)", &parkour)) rail::SetOn(parkour);
+            ImGuiMCP::TextDisabled("On a fence's top or a beam she walks along it and stops at its ends. Jump goes up onto a fence, or off to the next place.");
+            ImGuiMCP::TextDisabled("Needs Ground States. Saved to settings.ini [Character] bParkour.");
             bool ring = affordance::OwnOn();
             if (ImGuiMCP::Checkbox("Affordance ring", &ring)) affordance::SetOn(ring);
             ImGuiMCP::TextDisabled(launches ? "Runs anyway while solved launches are on. Saved to [Character] bAffordances."

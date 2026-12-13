@@ -1,8 +1,10 @@
 #include "PCH.h"
 
 #include "CharAffordance.h"
+#include "CharFacing.h"
 #include "CharGraph.h"
 #include "CharLaunch.h"
+#include "CharRail.h"
 
 #include <Physics/Collide/Agent/Collidable/hkpCollidable.h>
 
@@ -29,8 +31,8 @@ namespace CB::feature::controller::affordance {
         platform::physics::QueryTag kSurveyTag{ "char.affordance.survey" };
         platform::physics::QueryTag kGrowTag{ "char.affordance.grow" };
         platform::physics::QueryTag kPlaceTag{ "char.affordance.place" };
-        /// @brief How far Query looks out for tops (game units): a little past a sprinting leap.
-        constexpr float kLookReach = 420.0f;
+        /// @brief How far Query looks out for tops (game units): a little past a sprint's step (some 525).
+        constexpr float kLookReach = 620.0f;
 
         /// @brief A leg shorter than this (game units) is standing still: the reach fan is checked instead.
         constexpr float kMinLeg = 4.0f;
@@ -102,7 +104,7 @@ namespace CB::feature::controller::affordance {
     }
 
     bool OwnOn() { return OwnFlag().load(std::memory_order_relaxed); }
-    bool On() { return OwnOn() || launch::On(); }
+    bool On() { return OwnOn() || launch::On() || rail::On(); }
 
     void SetOn(bool on)
     {
@@ -132,7 +134,7 @@ namespace CB::feature::controller::affordance {
         const platform::physics::LiveShape live(hull.collidable);
         lc::TraversalQuery                 q;
         q.world         = &game;
-        q.filter.native = hull.collidable->getCollisionFilterInfo();
+        q.filter        = SceneryFilter(*hull.collidable);
         /// @note The live shape sits on the stack, shared through an aliasing pointer that owns nothing.
         q.hull         = ph::ShapeRef(ph::ShapeRef{}, &live);
         q.hullOffset   = (hull.collidable->getTransform().getTranslation()(2) - hull.feetZ) * k;
@@ -184,8 +186,7 @@ namespace CB::feature::controller::affordance {
         r.ring.Expire(feet, now);
         if (hull.world && hull.collidable) {
             const platform::physics::GameWorld game(hull.world, kGrowTag);
-            ph::QueryFilter                    filter;
-            filter.native = hull.collidable->getCollisionFilterInfo();
+            const ph::QueryFilter              filter = SceneryFilter(*hull.collidable);
             if (found.post && !found.edge.empty()) r.ring.NotePost(game, filter, found.edge.front(), now);
             r.ring.Grow(lc::EdgeTracer(game, filter), feet, kGrowSteps);
         }
@@ -194,39 +195,83 @@ namespace CB::feature::controller::affordance {
 
     void Query(const Hull& hull, const Wish& wish, float facing)
     {
-        if (!hull.valid || !hull.world || !hull.collidable || !hud::On() || !PaintOn()) return;
+        const bool draw = hud::On() && PaintOn();
+        if (!hull.valid || !hull.world || !hull.collidable || (!draw && !rail::On())) return;
         constexpr float                    k = ph::kHavokToGame;
         const platform::physics::GameWorld game(hull.world, kPlaceTag);
-        ph::QueryFilter                    filter;
-        filter.native = hull.collidable->getCollisionFilterInfo();
+        const ph::QueryFilter              filter = SceneryFilter(*hull.collidable);
         const lc::EdgeTracer tracer(game, filter);
-        const ph::Vec3       feet{ hull.cx * k, hull.cy * k, hull.feetZ * k };
+        const ph::Vec3       body{ hull.cx * k, hull.cy * k, hull.feetZ * k };
         const double         now = Now();
         Ring&                r   = R();
-        std::scoped_lock     lock(r.lock);
+        /// @note On a rail the stick is asked for as she holds it: the model's is turned along the rail (rail::Steer).
+        rail::Grow(hull);
+        lc::Rail   track;
+        const bool on     = rail::Current(track);
+        Wish       ask    = wish;
+        if (on) rail::Stick(ask.pushing, ask.stick);
+        /// @note With room across it a rail is asked about as the ground it is: its sides are cliffs like any other.
+        const bool riding = on && !rail::Roomy();
+        /// @note How far one step of hers reaches: the speed the stick asks for, whatever she really goes.
+        FrameSpeed pace;
+        if (CurrentSpeed(pace)) rail::SetPace(pace.full);
+        /// @note In the air toward a foothold, all is asked from there: the step after it is known before she comes down.
+        rail::Flight flight;
+        const bool   flying = !on && rail::Flying(flight);
+        if (flying) rail::Stick(ask.pushing, ask.stick);
+        const ph::Vec3 feet = flying ? flight.to : body;
+        std::scoped_lock lock(r.lock);
         r.asking = !r.asking;
         if (!r.asking) {
             /// @note Round the stick (or the facing, at rest), the middle of it most often.
-            static constexpr float kLook[] = { 0.0f, 0.26f, -0.26f, 0.09f, 0.52f, -0.52f, -0.09f, 0.79f, -0.79f };
-            const float            toward  = wish.pushing ? wish.stick : facing;
-            r.look = (r.look + 1) % static_cast<int>(std::size(kLook));
-            r.ring.Look(game, filter, tracer, feet, toward + kLook[r.look], kLookReach, now);
+            /// @note A post some steps off is a degree or two wide, so the looks must not fall on the same few lines: they step round by the
+            ///       golden ratio, half of them within 20 deg and the rest out to 50, and no line is looked along twice for long.
+            constexpr int   kLooks = 4;
+            constexpr float kGolden = 0.61803399f, kNarrow = 0.35f, kWide = 0.87f;
+            const float            toward  = ask.pushing ? ask.stick : facing;
+            for (int i = 0; i < kLooks; ++i) {
+                r.look = (r.look + 1) % 4096;
+                const float at = std::fmod(static_cast<float>(r.look) * kGolden, 1.0f) * 2.0f - 1.0f;
+                r.ring.Look(game, filter, tracer, feet, toward + at * (r.look % 2 ? kNarrow : kWide), kLookReach, now);
+            }
             return;
         }
-        const lc::Footing under = lc::ReadFooting(game, filter, feet);
-        r.ring.Hold(game, filter, tracer, under, now);
+        lc::Footing under;
+        under.at = feet;
+        if (!riding && !flying) {
+            under = lc::ReadFooting(game, filter, feet);
+            rail::NoteFooting(under);
+            r.ring.Hold(game, filter, tracer, under, now);
+        }
         lc::PlaceQuery q;
-        q.feet = feet, q.footing = &under;
-        q.pushing = wish.pushing, q.stick = wish.stick, q.velX = wish.vx, q.velY = wish.vy, q.sprint = wish.sprint;
+        q.feet = feet, q.footing = &under, q.rail = flying ? &flight.rail : riding ? &track : nullptr, q.facing = facing;
+        q.tilt = rail::LookTilt();
+        q.pushing = ask.pushing, q.stick = ask.stick, q.velX = ask.vx, q.velY = ask.vy, q.sprint = flying ? flight.sprint : ask.sprint;
+        q.pace = flying ? flight.pace : pace.full;
         q.last = r.last, q.lastMove = r.lastMove;
-        lc::LaunchTunables launch;
+        /// @note Her own hull, floating as it does: what does not fit it on the way to a place, or there, rules the place out.
+        const platform::physics::LiveShape shape(hull.collidable);
+        q.body   = ph::ShapeRef(ph::ShapeRef{}, &shape);
+        q.bodyUp = (hull.collidable->getTransform().getTranslation()(2) - hull.feetZ) * k;
+        lc::LaunchTunables launch = rail::On() ? rail::Launch() : lc::LaunchTunables{};
         launch.radius = hull.radius * k;
         const lc::PlaceAnswer a = lc::FindPlace(game, filter, r.ring, q, launch);
+        if (rail::On()) rail::Answer(a);
         r.last = a.place, r.lastMove = a.move;
+        if (!draw) return;
 
         const auto  at = [](const ph::Vec3& p) { return hud::Point{ p.x / k, p.y / k, p.z / k }; };
         hud::Places p;
-        p.footing = lc::Name(under.kind);
+        p.footing = !on ? lc::Name(under.kind) : !riding ? "wide beam" : track.points.size() > 1 ? "beam" : "post";
+        p.tilt    = q.tilt;
+        if (on) {
+            for (const lc::RailPoint& on : track.points) {
+                if (p.railCount >= hud::Places::kRail) break;
+                p.rail[static_cast<std::size_t>(p.railCount++)] = at(on.at);
+            }
+            p.railFrom = lc::Name(track.from), p.railTo = lc::Name(track.to);
+            p.railLength = lc::RailLength(track);
+        }
         p.at      = at(under.at);
         for (const lc::Way& w : under.ways) {
             if (p.wayCount >= hud::Places::kWays) break;
@@ -372,7 +417,7 @@ namespace CB::feature::controller::affordance {
                 lc::EdgeSpot       spot;
                 if (const lc::Affordance* a = r.ring.InReach({ at.x, at.y, at.z }, player->GetAngleZ(), tune.reach, 0.7854f, distance, &spot);
                     /// @note A fence's top at most: a wall's is over her head, and its hands go on the face (not built yet).
-                    a && lc::ClassOf(spot.at.z - at.z) <= lc::HeightClass::Fence) {
+                    a && !rail::Riding() && lc::ClassOf(spot.at.z - at.z) <= lc::HeightClass::Fence) {
                     const lc::Holds h = lc::HoldPoints(*a, spot.at, tune.spread, tune.inset);
                     have   = true;
                     hold   = h.middle;

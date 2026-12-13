@@ -1,5 +1,6 @@
 #include "PCH.h"
 
+#include "CharRail.h"
 #include "CharGraph.h"
 
 #include "CharDebugHud.h"
@@ -691,6 +692,8 @@ namespace CB::feature::controller {
             component::Apply(*player, cf);
             in   = cf.input;
             caps = cf.caps;
+            /// @note On a beam the stick means a way along it (or a turn on the spot), whatever it points at between.
+            if (rail::On()) rail::Steer(pos, gait == Gait::Sprint, s, in, caps);
             move::Step(s, in, caps, cf.profile, pos.x, pos.y, deltaTime);
             /// @note The capsule turns the body: the movement model's facing (speed-gated: it turns with the ground covered),
             ///       which the animation follows and never drives. The graph scales it (CBMotionModifier turnRateScale: an

@@ -167,7 +167,7 @@ namespace CB::feature::controller::hud {
     };
 
     /// @brief The place query's answer (locomotion::FindPlace): where the player's input would take her from what she
-    ///        stands on, and the shape of that. Shown only; nothing follows it yet.
+    ///        stands on, and the shape of that. Parkour takes it on Jump or at a sprint (CharRail.h).
     struct Places {
         static constexpr int kWays = 16, kArc = 16, kOptions = 12;
         const char* footing = "-";              ///< what she stands on (a literal)
@@ -193,6 +193,12 @@ namespace CB::feature::controller::hud {
         };
         std::array<Option, kOptions> options{}; ///< highest score first, the pick among them
         int         optionCount = 0;
+        static constexpr int kRail = 160;
+        std::array<Point, kRail> rail{};        ///< the rail she is on (CharRail.h), down its middle
+        int         railCount = 0;              ///< 0: on none
+        const char* railFrom = "", *railTo = "";   ///< what ends it, at its first point and its last
+        float       railLength = 0;             ///< game units
+        float       tilt = 0;                   ///< how the player's look tilts her level (locomotion::PlaceQuery::tilt)
         float       distance = 0, rise = 0;     ///< game units
         const char* height = "-";               ///< its height class (a literal)
         bool        facing = false;             ///< something stands in front, `frontRise` up, whether or not it can be gone onto

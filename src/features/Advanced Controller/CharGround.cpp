@@ -14,6 +14,7 @@
 #include <Physics/Collide/Shape/Convex/Capsule/hkpCapsuleShape.h>
 #include <Physics/Dynamics/Phantom/hkpCachingShapePhantom.h>
 #include <Physics/Utilities/CharacterControl/StateMachine/Util/hkpCharacterMovementUtil.h>
+#include <BSHavok/bhkCollisionFilter.h>
 
 #include <algorithm>
 #include <core/debug/Settings.h>
@@ -396,6 +397,17 @@ namespace CB::feature::controller {
         lc::FloorRayXY(BodyOf(hull), i, TunablesOf(t), x, y, hind);
     }
 
+    hky::physics::QueryFilter SceneryFilter(const ::hkpCollidable& self)
+    {
+        /// @brief Skyrim's collision layers: weapons, bipeds, character controllers, dead bipeds, bipeds without controllers.
+        constexpr std::uint64_t kPeople = 1ull << 5 | 1ull << 8 | 1ull << kCharControllerLayer | 1ull << 32 | 1ull << 33;
+        const ::bhkCollisionFilter* filter = ::bhkCollisionFilter::s_singleton;
+        hky::physics::QueryFilter   q;
+        q.native       = self.getCollisionFilterInfo();
+        q.ignoreLayers = kPeople | (filter ? static_cast<std::uint64_t>(filter->m_sensorField) : 0ull);
+        return q;
+    }
+
     FloorVerdict QueryFloor(platform::physics::QueryTag& tag, ::bhkCharacterController& ctrl, const Hull& hull, const FloorTunables& t)
     {
         return QueryFloorAt(tag, ctrl, hull, 0.0f, 0.0f, 0.0f, t);
@@ -416,6 +428,9 @@ namespace CB::feature::controller {
         q.stepHeight     = ctrl.m_stepHeight;
         q.walkableZ      = WalkableZ(ctrl);
         q.characterLayer = kCharControllerLayer;
+        /// @note Shared through an aliasing pointer that owns nothing: it lives as long as the query.
+        const platform::physics::LiveShape foot(hull.collidable, platform::physics::FootShape());
+        if (foot.Shape() && hull.collidable) q.foot = hky::physics::ShapeRef(hky::physics::ShapeRef{}, &foot);
         q.support        = [&ctrl](float groundNz) { return Support(ctrl, groundNz); };
         const lc::FloorVerdict v = lc::QueryFloorAt(q, BodyOf(hull), dx, dy, dz, TunablesOf(t));
         CountFootprint(v.ringCast);

@@ -1,5 +1,6 @@
 #include "PCH.h"
 
+#include "CharRail.h"
 #include "CharGraph.h"
 
 #include "CharAffordance.h"
@@ -506,6 +507,10 @@ namespace CB::feature {
             tr.now.ground   = prevFloor.ground;
             tr.now.support  = prevFloor.support;
             tr.now.valid    = true;
+            /// @note On a rail the path is the rail: each step ahead is brought back onto it, its velocity and the stick with it,
+            ///       so a bend is seen coming and the end is where she stops.
+            hky::locomotion::Rail track;
+            const bool            onRail = ch::IsPlayer(&ctrl) && ch::rail::Current(track);
             Vec2  prev{};
             float prevZ = z, prevFz = 0, prevT = 0;
             bool  blocked = false;
@@ -575,6 +580,21 @@ namespace CB::feature {
                         px += (ox + nowX) * 0.5f * h;
                         py += (oy + nowY) * 0.5f * h;
                     }
+                    if (onRail && !airborne && !blocked) {
+                        const hky::physics::Vec3 on{ (hull.cx + px) * kGameUnitsPerHavok, (hull.cy + py) * kGameUnitsPerHavok, 0.0f };
+                        const hky::locomotion::RailSpot spot = hky::locomotion::RailNearest(track, on);
+                        /// @note With room across it she walks as on any ground.
+                        if (spot.width <= hky::locomotion::RailTunables{}.thin) {
+                            px = spot.at.x / kGameUnitsPerHavok - hull.cx, py = spot.at.y / kGameUnitsPerHavok - hull.cy;
+                            const float was = vx * spot.dirX + vy * spot.dirY, run = model.vx * spot.dirX + model.vy * spot.dirY;
+                            vx = spot.dirX * was, vy = spot.dirY * was;
+                            model.vx = spot.dirX * run, model.vy = spot.dirY * run;
+                            if (input.haveStick && !input.turnInPlace) {
+                                const float way = input.stickX * spot.dirX + input.stickY * spot.dirY < 0.0f ? -1.0f : 1.0f;
+                                input.stickX = way * spot.dirX, input.stickY = way * spot.dirY;
+                            }
+                        }
+                    }
                     const float t = static_cast<float>(i * kSubstepsPerPoint + k + 1) * h;
                     while (query < kQuerySamples && queryTimes[query] > 0.0f && queryTimes[query] <= t + 0.5f * h) {
                         due[dueCount++] = { query, (t - i * kPathStep) / kPathStep, f, nowX, nowY, airborne ? vz : 0.0f };
@@ -591,6 +611,18 @@ namespace CB::feature {
                     z     = prevZ;
                 } else if (!airborne) {
                     floor = SettleFloor(ctrl, hull, at.x, at.y, prevZ + ch::SlopeRise(prevFloor, at.x - prev.x, at.y - prev.y), prevZ, z, pogo);
+                    /// @note On a rail the rail is the floor where the rays slip past it, as in the ground states (rail::Stand).
+                    if (floor.ground == ch::Ground::Airborne && onRail) {
+                        const hky::locomotion::RailSpot spot =
+                            hky::locomotion::RailNearest(track, { (hull.cx + at.x) * kGameUnitsPerHavok, (hull.cy + at.y) * kGameUnitsPerHavok, 0.0f });
+                        const float dz = spot.at.z / kGameUnitsPerHavok - hull.feetZ - prevZ;
+                        if (std::fabs(dz) < ctrl.m_stepHeight) {
+                            z              = prevZ + dz;
+                            floor.ground   = ch::Ground::Grounded;
+                            floor.support  = 1.0f;
+                            floor.groundNx = floor.groundNy = 0.0f, floor.groundNz = 1.0f;
+                        }
+                    }
                     if (floor.ground == ch::Ground::Airborne) {
                         airborne = true;
                         const float off = level(prevFloor, vx, vy);

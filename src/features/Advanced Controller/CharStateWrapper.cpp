@@ -8,6 +8,7 @@
 #include "CharAffordance.h"
 #include "CharLaunch.h"
 #include "CharMovementModel.h"
+#include "CharRail.h"
 
 #include <Physics/Utilities/CharacterControl/StateMachine/hkpCharacterContextAccess.h>
 #include <core/debug/Settings.h>
@@ -149,6 +150,14 @@ namespace CB::feature {
             bool     sliding = false;  ///< the ground cannot hold her: gravity carries her down it
             float    toldX = 0, toldY = 0;       ///< the horizontal velocity the last Grounded step asked the body for, off the surface's
             hky::locomotion::Surface laidOn;     ///< and the ground it was laid along
+            /// @brief A leap to somewhere (CharRail.h), in the air: steered so she is over the place when the arc comes down to
+            ///        it, or held on its way when it goes to none. The stick has no say until it is over.
+            bool     leaping = false, leapAimed = false;
+            float    leapX = 0, leapY = 0;       ///< the place, Havok units
+            float    leapLeft = 0.0f;            ///< seconds until the arc comes down to it
+            bool     leapOver = false;           ///< up onto something thin: at the top, Jump still held goes on over it
+            float    overX = 0, overY = 0;       ///< ... at this velocity, Havok units/s
+            float    overFor = 0.0f;             ///< seconds left in which going over, what is gone over is not landed on
             ch::Ground lastVerdict = ch::Ground::Airborne;
             bool     variableJump = false;   ///< this jump was pressed by the player, so its release shapes it
             bool     hopDecided   = false;   ///< iJumpMode 2: short or full is settled
@@ -475,7 +484,28 @@ namespace CB::feature {
         {
             const ::hkVector4 v = c.m_outVelocity;
             float ox = v(0), oy = v(1), oz = v(2);
-            if (steer && c.m_acrobatics > 0.0f) {
+            if (t.leaping && t.leapOver && oz <= 0.0f) {
+                /// @brief Long enough to be past a fence's top and the body with it.
+                constexpr float kPast = 0.3f;
+                t.leapOver = false;
+                const bool held = JumpInput::Get().Held();
+                if (held) t.leapAimed = false, t.leapLeft = kPast, t.overFor = kPast, ox = t.overX, oy = t.overY;
+                if (LogBudget()) LOG_INFO("parkour: at the top, Jump {} - {}", held ? "held" : "let go", held ? "over" : "onto it");
+            }
+            t.overFor = (std::max)(0.0f, t.overFor - dt);
+            if (t.leaping) {
+                /// @brief The fastest the flight is steered (Havok units/s, about 560 game units/s), and how long past its time it
+                ///        still holds before the stick has her again (seconds): it missed.
+                constexpr float kMost = 8.0f, kLate = 0.35f;
+                if (t.leapAimed) {
+                    const ch::Hull hull = ch::GetHull(c);
+                    const float    in   = (std::max)(t.leapLeft, dt), dx = (t.leapX - hull.cx) / in, dy = (t.leapY - hull.cy) / in;
+                    const float    s    = (std::min)(1.0f, kMost / (std::max)(std::hypot(dx, dy), 1.0e-3f));
+                    if (hull.valid) ox = dx * s, oy = dy * s;
+                }
+                t.leapLeft -= dt;
+                if (t.leapLeft < -kLate) t.leaping = false;
+            } else if (steer && c.m_acrobatics > 0.0f) {
                 static const float base = GmstFloat("fJumpMoveBase", 0.0f);
                 static const float mult = GmstFloat("fJumpMoveMult", 0.0f);
                 float gain = (c.m_flags & kChaseOrRagdoll) ? 1.0f : c.m_acrobatics * mult + base;
@@ -546,6 +576,7 @@ namespace CB::feature {
             if (fv.ground == ch::Ground::Grounded) t.grip = std::clamp(fv.support, t.grip - gripStep, t.grip + gripStep);
             t.laidOn         = ch::SurfaceOf(fv);
             t.laidOn.support = t.grip;
+            const bool onRail = ch::rail::Riding() && ch::IsPlayer(&c);
             float gx, gy, gz;
             WorldGravity(c, gx, gy, gz);
             const bool slid = t.sliding;
@@ -557,6 +588,10 @@ namespace CB::feature {
 
             float hx, hy, hz;
             hky::locomotion::LayAlong(t.laidOn, t.vx, t.vy, hx, hy, hz);
+            if (onRail) {
+                const auto actor = ch::ManagedActor(c);
+                ch::rail::Move(ch::GetHull(c), t.laidOn, dt, actor && actor->AsActorState()->IsSprinting(), t.vx, t.vy, hx, hy, hz);
+            }
             t.toldX = hx, t.toldY = hy;
             /// @note Under the pogo the spring holds the height instead of gravity's press into the floor (the floating
             ///       shape touches no floor to stop it); its rate moves the feet this step and is taken out of the
@@ -627,6 +662,8 @@ namespace CB::feature {
         void EnterAirborne(::bhkCharacterController& c, Track& t, AirEntry entry, const ch::FloorVerdict& fv, float vz)
         {
             if (entry != AirEntry::Charged) CancelCharge(t, Name(entry));
+            if (ch::IsPlayer(&c)) ch::rail::Leave(Name(entry));
+            t.leaping = false;
             t.chargeHold = -1.0f;
             LogTransition(t, Mode::Airborne, Name(entry), fv, vz);
             t.mode       = Mode::Airborne;
@@ -655,6 +692,8 @@ namespace CB::feature {
                 c.m_flags &= ~ch::kJumping;
                 c.m_fallTime = 0.0f;
                 t.springInit = false;
+                t.leaping    = false;
+                t.overFor    = 0.0f;
                 t.pogoRate   = 0.0f;
                 t.chargeLaunch = false;
                 t.chargeApex   = false;
@@ -1050,6 +1089,45 @@ namespace CB::feature {
             return true;
         }
 
+        /// @brief The player's parkour on the ground (CharRail.h): onto the rail under her, and the next step off it, or Jump, or
+        ///        up onto a fence. Returns whether it ran the step (she leapt).
+        bool Parkour(::bhkCharacterController& c, Track& t, const ch::Hull& hull, const ch::FloorVerdict& fv, int want, float dt)
+        {
+            if (!ch::rail::On() || !hull.valid) return false;
+            ch::rail::SetLaunch(ch::launch::Tunables(c, hull, LaunchSpeed(c), JumpWindup(true)));
+            const auto actor = ch::ManagedActor(c);
+            if (!actor) return false;
+            ch::rail::Enter(hull, actor->GetAngleZ(), false);
+            ch::rail::Leap leap;
+            const bool     pressed = want == ::HK_CHARACTER_JUMPING && t.windup < 0.0f && t.route.launch.waiting < 0.0f;
+            const float    vx = t.vx * kGameUnitsPerHavok, vy = t.vy * kGameUnitsPerHavok;
+            if (ch::rail::Riding()) {
+                /// @note The prediction flies the next step ahead, as it does any launch decided on (GroundNote::jumpIn).
+                float soon = -1.0f, rise = 0.0f;
+                t.launchIn = -1.0f;
+                if (ch::rail::StepSoon(hull, std::hypot(vx, vy), soon, rise)) t.launchIn = soon, t.launchVz = rise / kGameUnitsPerHavok;
+            }
+            if (!(pressed && ch::rail::TakeJump(hull, vx, vy, leap)) && !ch::rail::TakeStep(hull, std::hypot(vx, vy), leap)) return false;
+            if (LogBudget())
+                LOG_INFO("parkour: {}{} - vz {:.0f}, {:.0f}/s along the ground, {:.2f} s in the air{}", leap.what, pressed ? "" : actor->AsActorState()->IsSprinting() ? " (sprinting)" : " (by itself)", leap.vz,
+                         std::hypot(leap.vx, leap.vy), leap.airTime, leap.aimed ? std::format(", to ({:.0f}, {:.0f})", leap.x, leap.y) : "");
+            Launch(c, t, AirEntry::Jumped, fv, dt, 0.0f, leap.vz / kGameUnitsPerHavok);
+            /// @note Launch leaves by the run and the ground's lean; a leap goes exactly where it was worked out to.
+            float gx, gy, gz;
+            WorldGravity(c, gx, gy, gz);
+            const ::hkVector4 surf = c.m_surfaceInfo.m_surfaceVelocity;
+            c.m_outVelocity.set(leap.vx / kGameUnitsPerHavok + surf(0), leap.vy / kGameUnitsPerHavok + surf(1),
+                                leap.vz / kGameUnitsPerHavok + surf(2) + gz * c.m_gravity * dt, 0.0f);
+            t.variableJump = false;
+            t.leaping = true, t.leapAimed = leap.aimed;
+            t.leapX = leap.x / kGameUnitsPerHavok, t.leapY = leap.y / kGameUnitsPerHavok;
+            t.leapLeft = leap.airTime;
+            ch::rail::Flew(hull, leap, actor->GetAngleZ(), actor->AsActorState()->IsSprinting());
+            t.leapOver = leap.over, t.overFor = 0.0f;
+            t.overX = leap.overX * leap.overSpeed / kGameUnitsPerHavok, t.overY = leap.overY * leap.overSpeed / kGameUnitsPerHavok;
+            return true;
+        }
+
         /// @brief CB's Simulate for the player in OnGround / Jumping / InAir.
         /// @note Contract outputs each step: m_outVelocity (Havok units, what the proxy integrates), the committed
         ///       state, kCanJump, kJumping, the support body when Grounded, the fall data (m_fallStartHeight,
@@ -1075,6 +1153,8 @@ namespace CB::feature {
                 t.entry      = t.mode == Mode::Airborne ? AirEntry::Launched : AirEntry::None;
                 t.springInit = false;
                 t.sliding    = false;
+                t.leaping    = false;
+                if (ch::IsPlayer(&c)) ch::rail::Leave("the engine took her", 0.0f);
                 if (t.windup >= 0.0f && ch::IsPlayer(&c)) ch::takeoff::End();
                 CancelCharge(t, "vanilla state resync");
                 t.chargeLaunch = false;
@@ -1119,7 +1199,9 @@ namespace CB::feature {
             ///       the shape floats through a jump, so landing needs no re-raise.
             const bool pogo = ch::PogoOn() && hull.valid;
             if (pogo && ch::RaiseLift(c, hull) != hull.lift) hull = ch::GetHull(c);
-            const ch::FloorVerdict fv = hull.valid ? ch::QueryFloor(kFloorTag, c, hull) : ch::FloorVerdict{};
+            ch::FloorVerdict fv = hull.valid ? ch::QueryFloor(kFloorTag, c, hull) : ch::FloorVerdict{};
+            /// @note On a rail the rail is the floor where the rays slip past it.
+            if (fv.ground == ch::Ground::Airborne && t.mode != Mode::Airborne && ch::IsPlayer(&c)) ch::rail::Stand(hull, fv);
             const float        vz   = c.m_outVelocity(2);
             if (fv.ground != t.lastVerdict) {
                 if (LogBudget())
@@ -1164,7 +1246,8 @@ namespace CB::feature {
                     } else if (t.charging) {
                         if (ch::Supported(fv)) SetSupportFrom(c, fv);
                         GroundStep(c, t, fv, dt, true);
-                    } else if (player && ch::launch::On() && hull.valid && SolvedLaunch(c, t, hull, fv, want, dt)) {
+                    } else if (player && Parkour(c, t, hull, fv, want, dt)) {
+                    } else if (player && ch::launch::On() && hull.valid && !ch::rail::Riding() && SolvedLaunch(c, t, hull, fv, want, dt)) {
                     } else {
                         if (want == ::HK_CHARACTER_JUMPING && t.windup < 0.0f && t.route.launch.waiting < 0.0f) {
                             t.windup = JumpWindup(player);
@@ -1187,11 +1270,14 @@ namespace CB::feature {
             } else {
                 const bool coyote = t.entry == AirEntry::WalkedOff && t.airTime <= kCoyoteTime && !(c.m_flags & ch::kJumping);
                 const hky::locomotion::GroundDecision land = DecideGround(c, t, fv, vz, dt);
-                if (land.grounded) {
+                if (land.grounded && t.overFor <= 0.0f) {
                     /// @note G3: lands with the floor within the foot tolerance unless a launch still rises off it, or held
                     ///       up within the step height (a hull caught on an edge); steep ground lands too, and slides.
                     if (fv.supportHits == 0 && !pogo) Stick(c, fv.stickDz);
                     EnterGrounded(c, t, Mode::Grounded, hky::locomotion::Name(land.change), fv, vz);
+                    /// @note At once, not at the next reading: a run carries her off a fence's top in three steps.
+                    if (ch::IsPlayer(&c))
+                        if (const auto actor = ch::ManagedActor(c)) ch::rail::Enter(hull, actor->GetAngleZ(), true);
                     if (ChargeOnLanding(c) > 0) t.chargeHold = 0.0f;
                     if (ch::Supported(fv)) SetSupportFrom(c, fv);
                     GroundStep(c, t, fv, dt, t.charging);
@@ -1210,7 +1296,7 @@ namespace CB::feature {
                         if (LogBudget()) LOG_INFO("ground states: dropped request {} in Airborne ({})", want, Name(t.entry));
                     }
                     AirStep(c, t, dt, true);
-                    ClampLanding(c, fv, dt);
+                    if (t.overFor <= 0.0f) ClampLanding(c, fv, dt);
                 }
             }
 
