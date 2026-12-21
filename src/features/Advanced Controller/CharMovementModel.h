@@ -38,6 +38,10 @@ namespace CB::feature::controller::move {
     bool Current(RE::FormID actor, Snapshot& out);
     /// @brief The player's Current.
     bool Current(Snapshot& out);
+    /// @brief An AI wants `actor` to face `yaw`, further off than its own turning shows: State::desiredYaw while it stands, until it
+    ///        faces there, sets off or asks for something else. Any thread.
+    /// @note  Why: a frame of the AI's holds this frame's turn alone, so nothing that asks how far a turn has to go (turn in place) saw one.
+    void WantFacing(RE::FormID actor, float yaw);
     /// @brief The frame's half of Current, for `actor`.
     void Publish(RE::FormID actor, const Snapshot& snap);
 

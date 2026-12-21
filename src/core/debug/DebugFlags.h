@@ -137,14 +137,51 @@ namespace CB::core::debug {
           "Solved launches",
           "For the player under bGroundStates: running at a fence or a low wall the jump can clear, the jump leaves at the "
           "spot and speed whose arc clears the top by fLaunchClearance (default 6 units): a press up to fJumpWindup early "
-          "is held for that spot. Sprinting at one head on she vaults it with no press, up to 100 units high "
-          "(fLaunchAutoSpeed=0 = never). Nothing taller is touched. Unproven in game." },
+          "is held for that spot. With the stick held straight at one for a moment, at any gait, she vaults it with no press, up to "
+          "100 units high (fLaunchAutoSpeed=0 = never); what her step height walks up is never vaulted. Nothing taller is touched. "
+          "Unproven in game." },
         { "char_parkour", FlagKind::IniBool, "Character", "bParkour", true, true,
           "Parkour (beams)",
           "For the player under bGroundStates: on a top too thin to walk about on (a fence, a beam, a post) she moves along "
           "its middle and stops at its ends. Jump goes up onto a fence close in front, with no stick the one she faces, and off "
-          "a beam to the next place that way; at a sprint she leaves one by herself. Runs the affordance ring. Unproven in "
-          "game." },
+          "a beam to the next place that way; with the stick held at the next foothold a moment she steps to it by herself, at "
+          "any gait, but never onto what her step height walks up. Holding Left Attack (bCarefulTrigger) and pushing off a side or "
+          "an end takes her down it; on a ledge, with the stick away from the wall, it lets go. Runs the affordance ring. "
+          "Unproven in game." },
+        { "char_careful", FlagKind::IniBool, "Character", "bCarefulTrigger", true, false,
+          "Left trigger: careful",
+          "For the player with her weapons away: holding Left Attack she walks, and a press of Jump off a top or a ledge takes the next "
+          "thing there is, not the leap that carries her on fastest. Pushing into an edge with it held takes her down it (to a hang "
+          "where the fall is long); on a ledge, with the stick away from the wall, she lets go. Left Attack no longer draws the "
+          "weapons then; Ready Weapon does." },
+        { "char_free_foot", FlagKind::IniBool, "Character", "bFreeFoot", true, false,
+          "Parkour: lands on the free foot",
+          "A jump comes down on the other foot than it pushed off with, as a stride does: the pose search is told when a foot is to come down, and "
+          "which. Needs an Advanced Locomotion with contact channels. Unproven in game." },
+        { "char_run_over", FlagKind::IniBool, "Character", "bRunOver", true, false,
+          "Parkour: runs over low things",
+          "For the player under bParkour: with the stick held at a low top in her way for a moment, at any gait, she goes on to it by herself "
+          "(a rock, a low fence, up to about knee high), on from one to the next, and off again with the speed she had. What her step height "
+          "walks up (a kerb) is walked, never strided on to. Unproven in game." },
+        { "char_through", FlagKind::IniBool, "Character", "bThrough", true, false,
+          "Parkour: through openings",
+          "For the player under bParkour: running straight at an opening she is too tall for, over an edge at her waist (a market stall, a "
+          "window), with the stick held at it for a moment, she rolls through it and drops off the far side. Any gait from a run. "
+          "Unproven in game." },
+        { "char_npc_pursuit", FlagKind::IniBool, "Character", "bNpcPursuit", true, false,
+          "NPCs follow their paths",
+          "A managed NPC walking its path heads for a point ahead along it, further the faster it goes, and slows before a bend for what "
+          "the bend lets its body take, rather than straight at the path's next point (which its acceleration carried it past: the drunken "
+          "walk). Off: the engine's own aim. Unproven in game." },
+        { "char_hang_graph", FlagKind::IniBool, "Character", "bHangByGraph", true, false,
+          "Parkour: her hang through the graph",
+          "For the player under bParkour: her catch, her hang and going along a hold play through Advanced Locomotion's step states "
+          "(TR_StepLeap, TR_OnCatch), as an NPC's do, her body still carried by the coded hang. Off: the coded hang's own clips (TR_Hang). "
+          "Unproven in game." },
+        { "char_leap_on", FlagKind::IniBool, "Character", "bLeapOn", true, false,
+          "Parkour: leaps on by herself",
+          "For the player under bParkour: hanging from a hold with the stick held on where no hand gets any further, she leaps to the "
+          "next hold that way as if Jump were pressed. Off, each leap takes a press. Unproven in game." },
         { "char_affordances", FlagKind::IniBool, "Character", "bAffordances", false, false,
           "Affordance ring",
           "For the player: what the world offers near the predicted path (fences and tops, each a ledge's whole front "
@@ -171,12 +208,6 @@ namespace CB::core::debug {
           "walkable ray nearest the feet (ledges, rails). A capsule hull keeps its top: its bottom moves up, and its "
           "height and radius come from the character file (characterControllerInfo) when it states them; any other hull "
           "(the horse's) floats whole, its top rising too. Unproven in game." },
-        { "char_variable_jump", FlagKind::IniBool, "Character", "bVariableJump", false, false,
-          "Variable jump height",
-          "For the player under bGroundStates: releasing Jump early cuts the jump short. iJumpMode=1 (default) "
-          "rises under fJumpReleaseGravity x gravity once released; iJumpMode=2 picks a short hop "
-          "(fShortHopFraction of the full height) when released within fShortHopWindow seconds of the press, else a "
-          "full hop. Holding Jump always reaches vanilla's height. Unproven in game." },
         { "adv_input", FlagKind::IniBool, "Input", "bAdvancedInput", false, false,
           "Advanced Input",
           "CB reads every input event before the game does (the dispatch in PollInputDevices) into its own buffer: "
@@ -292,7 +323,8 @@ namespace CB::core::debug {
           "Human NPCs on the Advanced Controller",
           "Every race with the NPC keyword is built on the proxy controller, and each NPC in high process runs the player's "
           "movement model, ground layer and predictor, with its AI package's movement frame in place of the stick. With "
-          "bMotionMatching on, those whose graph has the add-on also motion match. Creatures stay vanilla. Read once as the "
+          "bMotionMatching on, those whose graph has the add-on also motion match, and the AI's canned turns at the start "
+          "and end of a path stay out of their way. Creatures stay vanilla. Read once as the "
           "game starts: changing it needs a restart. An experiment: costly, and unproven in game." },
         { "char_sprint_free_out_of_combat", FlagKind::IniBool, "Character", "bSprintNoDrainOutOfCombat", true, true,
           "Free sprinting out of combat",
@@ -377,6 +409,10 @@ namespace CB::core::debug {
           "Animation float slots",
           "Log every float slot of the player's skeleton (its name and value, - when no clip writes it) when one changes, "
           "at most four times a second. Third person only." },
+        { "hitch_watch", FlagKind::IniBool, "Debug", "bHitchWatch", true, true,
+          "Hitch watch",
+          "Times every hook subscriber and the background workers. Once a second in which a frame took over 50 ms, the log names "
+          "what the plugin spent and by whom; once a minute, what it spent in all. Off = nothing timed." },
         { "tracy", FlagKind::IniBool, "Debug", "bTracy", false, false,
           "Tracy profiler",
           "Start the Tracy profiler client built into the plugin: zones on every hook subscriber, the warm-up and motion "

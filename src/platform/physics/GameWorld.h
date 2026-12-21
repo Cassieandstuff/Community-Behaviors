@@ -84,8 +84,11 @@ public:
     ///        `rejectLeaving`, `startTolerance` and `accept` apply, the collidable itself is never a hit.
     void CastShape(const hky::physics::ShapeRef& shape, const hky::physics::Transform& from, const hky::physics::Vec3& to,
                    const hky::physics::QueryFilter& filter, std::vector<hky::physics::Hit>& out) const override;
-    void Overlap(const hky::physics::ShapeRef&, const hky::physics::Transform&, const hky::physics::QueryFilter&,
-                 std::vector<hky::physics::Hit>& out) const override { out.clear(); }
+    /// @brief What a LiveShape placed at `at` is in, by more than `filter.startTolerance`, the deepest first: hkpWorld::linearCast's start
+    ///        points (the caster's second collector, real distances, below 0 inside), as vanilla's character proxy reads them.
+    /// @note  `at`'s rotation turns the shape further from the collidable's own (about z alone is read). A shape wholly inside a mesh touches none of its triangles and is in nothing.
+    void Overlap(const hky::physics::ShapeRef& shape, const hky::physics::Transform& at, const hky::physics::QueryFilter& filter,
+                 std::vector<hky::physics::Hit>& out) const override;
     void DebugTriangles(hky::physics::BodyId, std::vector<hky::physics::Vec3>& out) const override { out.clear(); }
 
 private:

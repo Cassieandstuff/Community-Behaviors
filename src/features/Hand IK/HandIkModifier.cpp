@@ -6,6 +6,7 @@
 #include "features/Advanced Controller/CharGraph.h"
 #include "features/Advanced Controller/CharPoseSearchSchema.h"
 
+#include <platform/profile/Hitch.h>
 #include <platform/classes/ClassRegistry.h>
 #include <platform/game/Character.h>
 #include <platform/ik/Math.h>
@@ -101,7 +102,11 @@ namespace CB::feature::handik {
 
     }  // namespace
 
-    HandIkModifier::HandIkModifier(::hkFinishLoadedObjectFlag flag) : hkbModifier(flag), m_hands(flag) { m_userData |= 2; }
+    /// @brief hkbNode::m_userData's bit for a modifier without a modify of its own: hkbModifier::callModify (its source) passes over one that has it.
+    /// @note  hkbModifier::modify sets it, so a class that only updates does well to; set on one that poses, the pose is never touched and nothing says so.
+    static constexpr ::hkUlong kNoModify = 2;
+
+    HandIkModifier::HandIkModifier(::hkFinishLoadedObjectFlag flag) : hkbModifier(flag), m_hands(flag) { m_userData &= ~kNoModify; }
 
     HandIkModifier::HandIkModifier(const HandIkModifier& other) :
         hkbModifier(other),
@@ -111,7 +116,7 @@ namespace CB::feature::handik {
         m_dockTranslate(other.m_dockTranslate)
     {
         m_hands = other.m_hands;
-        m_userData |= 2;
+        m_userData &= ~kNoModify;
     }
 
     const ::hkClass* HandIkModifier::getClassType() const
@@ -140,6 +145,7 @@ namespace CB::feature::handik {
 
     void HandIkModifier::modify(const ::hkbContext& context, ::hkbGeneratorOutput& inOut)
     {
+        CB_HITCH("HandIkModifier::modify");
         if (!context.m_character) return;
         const ::hkbCharacter&        character = *context.m_character;
         RE::Actor*                   actor     = platform::game::ActorOf(&character);

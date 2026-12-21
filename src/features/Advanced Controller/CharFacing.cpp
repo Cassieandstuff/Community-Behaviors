@@ -1,7 +1,12 @@
 #include "PCH.h"
 
+#include "CharCareful.h"
 #include "CharRail.h"
+#include "CharTravel.h"
+#include "CharWall.h"
 #include "CharGraph.h"
+#include "CharHang.h"
+#include "CharThrough.h"
 
 #include "CharDebugHud.h"
 #include "CharMovementTuning.h"
@@ -13,6 +18,7 @@
 #include "CharMoveRules.h"
 #include "CharSpeedProfile.h"
 
+#include <platform/profile/Hitch.h>
 #include <features/Camera/Camera.h>
 #include <features/Camera/CameraLock.h>
 #include <hky/locomotion/Horse.h>
@@ -133,9 +139,36 @@ namespace CB::feature::controller {
             std::unordered_map<RE::FormID, Published> byActor;
         };
         PublishedTable   g_published;
+
+        /// @brief WantFacing's yaws, by FormID.
+        struct Wanted {
+            float  yaw = 0.0f;
+            double at  = -1.0e9;
+        };
+        struct WantedTable {
+            std::mutex                             lock;
+            std::unordered_map<RE::FormID, Wanted> byActor;
+        };
+        WantedTable      g_wanted;
+        /// @brief The longest a wanted facing holds, and how near it is there (seconds, radians).
+        constexpr double kWantedFor = 3.0;
+        constexpr float  kFacesIt   = 0.09f;
         constexpr double kStale = 0.5;
 
         double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+        /// @brief The facing `actor` still has to turn to, standing at `yaw`; `yaw` itself when there is none.
+        float FacingWanted(RE::FormID actor, float yaw, bool standing)
+        {
+            std::scoped_lock lock(g_wanted.lock);
+            const auto       it = g_wanted.byActor.find(actor);
+            if (it == g_wanted.byActor.end()) return yaw;
+            if (!standing || Now() - it->second.at > kWantedFor || std::fabs(hky::locomotion::HeadingDelta(yaw, it->second.yaw)) < kFacesIt) {
+                g_wanted.byActor.erase(it);
+                return yaw;
+            }
+            return it->second.yaw;
+        }
 
         using hky::locomotion::kNoDirection;
 
@@ -480,6 +513,7 @@ namespace CB::feature::controller {
         void OnFrame(Frame::Next next, RE::MovementControllerNPC* controller, float deltaTime, game::MovementFrame* out)
         {
             RE::Actor* player   = out ? PlayerOf(controller) : nullptr;
+            if (player) ::CB::platform::profile::hitch::Frame(deltaTime);
             auto*      controls = player ? RE::PlayerControls::GetSingleton() : nullptr;
             auto*      process  = player ? player->GetActorRuntimeData().currentProcess : nullptr;
             auto*      mh       = process ? process->middleHigh : nullptr;
@@ -554,6 +588,7 @@ namespace CB::feature::controller {
             ///       the speed column is final, the slope's tuning before its factor; the component lays on the rest.
             const rules::ModifierState mods = hold ? rules::Step(*player, deltaTime) : rules::ModifierState{};
             gait                            = rules::CapGait(*player, mods, gait, full);
+            if (careful::Held() && gait == Gait::Run) gait = Gait::Walk, full = speed::WalkOfRun(player, full);
             const float engineDir = out->angles[2];
             const char* graphFlag   = hold ? GraphDrivesSpeed(player) : "";
             const bool  graphDrives = graphFlag[0] != 0;
@@ -693,8 +728,15 @@ namespace CB::feature::controller {
             in   = cf.input;
             caps = cf.caps;
             /// @note On a beam the stick means a way along it (or a turn on the spot), whatever it points at between.
-            if (rail::On()) rail::Steer(pos, gait == Gait::Sprint, s, in, caps);
+            if (rail::On()) {
+                rail::Steer(pos, gait == Gait::Sprint, s, in, caps);
+                /// @note And pushed at a wall she stops at it, as at a beam's end.
+                if (!rail::Riding()) wall::Steer(in, caps);
+                hang::Steer(s, in);
+                through::Steer(s, in);
+            }
             move::Step(s, in, caps, cf.profile, pos.x, pos.y, deltaTime);
+            if (rail::On()) hang::Face(s, heading, deltaTime), through::Face(s, heading, deltaTime);
             /// @note The capsule turns the body: the movement model's facing (speed-gated: it turns with the ground covered),
             ///       which the animation follows and never drives. The graph scales it (CBMotionModifier turnRateScale: an
             ///       attack or a state may hold the facing still).
@@ -702,14 +744,24 @@ namespace CB::feature::controller {
             ///       (bows, spells and the camera read the facing), and with distance-matched pivots the facing, the clip's
             ///       time and the reversal waited on each other (a pivot stuck turning slowly, in slow motion).
             if (deltaTime > 0.0f) {
-                const float turn = hky::locomotion::ComposeFacingTurn(WrapPi(s.yaw - heading), std::nullopt, tuning::Controls(player->GetFormID()));
-                s.yaw            = heading + turn;
-                s.yawRate        = turn / deltaTime;
+                const float wanted = WrapPi(s.yaw - heading);
+                const float turn   = hky::locomotion::ComposeFacingTurn(wanted, std::nullopt, tuning::Controls(player->GetFormID()));
+                s.yaw              = heading + turn;
+                /// @note The model's own rate, held back only as far as the graph holds the turn back (an attack): taken from the game's heading,
+                ///       which trails the model by a frame or two, it came out too fast and carried the facing past where it was going.
+                if (std::fabs(wanted) > 1.0e-5f) s.yawRate *= std::clamp(turn / wanted, 0.0f, 1.0f);
+                else if (std::fabs(turn) > 1.0e-5f) s.yawRate = turn / deltaTime;
             }
 
             const float speed = std::hypot(s.vx, s.vy);
             out->speed        = speed;
             out->angles[2]    = 0.0f;
+            /// @note Diagnostic: the game's heading more than 10 deg off the model's facing (an overshoot, or the game turning her itself).
+            if (static int strays = 0; std::fabs(WrapPi(s.yaw - heading)) > 0.17f && strays < 40) {
+                ++strays;
+                LOG_INFO("facing: the game has her at {:.1f} deg, the model at {:.1f} (rate {:.0f} deg/s, moving toward {:.1f} at {:.0f}/s, dt {:.4f})", heading * 57.29578f,
+                         s.yaw * 57.29578f, s.yawRate * 57.29578f, speed > 0.5f ? std::atan2(s.vx, s.vy) * 57.29578f : 0.0f, speed, deltaTime);
+            }
             Face(out, heading, s.yaw, speed > 0.5f ? std::atan2(s.vx, s.vy) : kNoDirection, deltaTime);
             es = EngineSpeed{ true, engineFull, speed, engineDir, out->angles[2] };
 
@@ -942,10 +994,13 @@ namespace CB::feature::controller {
             }
             PublishNpc(*npc);
 
+            /// @note On a way of its own (CharTravel.h) it goes where that goes, and its AI's walking is let be.
+            travel::Drive drive;
+            const bool    travels = travel::Steer(*npc, deltaTime, drive);
             const float heading   = npc->GetHeading(false);
             const float engineFull = out->speed;
-            const float full       = speed::Forward(npc, GaitOf(npc), engineFull);
-            const float engineDir  = out->angles[2];
+            const float full       = travels ? drive.speed : speed::Forward(npc, GaitOf(npc), engineFull);
+            const float engineDir  = travels ? WrapPi(drive.heading - heading) : out->angles[2];
             move::State& s = d.state;
             const bool graphDrives = GraphDrivesSpeed(npc)[0] != 0;
             if (!d.init || graphDrives || deltaTime <= 0.0f) {
@@ -961,7 +1016,7 @@ namespace CB::feature::controller {
             const RE::NiPoint3 pos = npc->GetPosition();
             move::Input        in;
             in.mode      = move::Mode::Orient;
-            in.gait      = GaitOf(npc);
+            in.gait      = travels ? Gait::None : GaitOf(npc);
             in.airborne  = Airborne(npc);
             in.haveStick = full > kNpcStillSpeed;
             /// @note An AI's walking need not raise the walk or run flag the way a stick does: its speed says which.
@@ -981,12 +1036,17 @@ namespace CB::feature::controller {
 
             move::Caps caps;
             caps.forward = full * sl.scale;
-            const float turned = heading + out->turn[2] * deltaTime;
+            /// @brief The fastest a traveller turns to where its way has it face (radians/s).
+            constexpr float kTravelTurn = 14.0f;
+            const float turned = !travels       ? heading + out->turn[2] * deltaTime
+                                 : drive.facing ? heading + std::clamp(hky::locomotion::HeadingDelta(*drive.facing, heading), -kTravelTurn * deltaTime, kTravelTurn * deltaTime)
+                                                : heading;
             const move::Profile profile = tuning::Current(npc->GetFormID());
             move::Step(s, in, caps, profile, pos.x, pos.y, deltaTime);
             /// @note The facing is the engine's, so the desired facing is too: the AI turns an NPC itself, and its last
-            ///       walking direction would hold ShouldTurnInPlace up while it faced anything else.
-            s.desiredYaw = turned;
+            ///       walking direction would hold ShouldTurnInPlace up while it faced anything else. Standing, with a turn
+            ///       still to go (WantFacing), it is where that ends.
+            s.desiredYaw = FacingWanted(npc->GetFormID(), turned, !in.haveStick);
 
             const float speed = std::hypot(s.vx, s.vy);
             out->speed        = speed;
@@ -1000,6 +1060,12 @@ namespace CB::feature::controller {
         [[maybe_unused]] const bool s_npcSubscribed = Frame::Subscribe(&OnNpcFrame, hooks::Priority::Late, "CharFacing NPC", "npc_controller");
 
     }  // namespace
+
+    void controller::move::WantFacing(RE::FormID actor, float yaw)
+    {
+        std::scoped_lock lock(g_wanted.lock);
+        g_wanted.byActor[actor] = { hky::locomotion::HeadingDelta(yaw, 0.0f), Now() };
+    }
 
     bool CurrentSpeed(RE::FormID actor, FrameSpeed& out)
     {

@@ -2,8 +2,10 @@
 
 #include "Dodge.h"
 
+#include <platform/hooks/VirtualSlot.h>
 #include <core/debug/Settings.h>
 #include <features/Advanced Controller/CharMovementModel.h>
+#include <features/Advanced Controller/CharRail.h>
 #include <features/Advanced Input/Actions.h>
 #include <hky/locomotion/ActionBuffer.h>
 #include <hky/locomotion/Movement.h>
@@ -63,7 +65,7 @@ namespace CB::feature::dodge {
         Settings Load()
         {
             Settings s;
-            s.trigger         = static_cast<loco::DodgeTrigger>(std::clamp<long>(ReadInt("iTrigger", 0), 0, 2));
+            s.trigger         = static_cast<loco::DodgeTrigger>(std::clamp<long>(ReadInt("iTrigger", static_cast<long>(s.trigger)), 0, 3));
             s.tapMaxHold      = std::clamp(ReadFloat("fTapMaxHold", s.tapMaxHold), 0.05f, 1.0f);
             s.doubleTapWindow = std::clamp(ReadFloat("fDoubleTapWindow", s.doubleTapWindow), 0.05f, 1.0f);
             const long key    = (std::max)(0L, ReadInt("iKeyboardKey", 0));
@@ -125,6 +127,8 @@ namespace CB::feature::dodge {
             if (state->GetKnockState() != RE::KNOCK_STATE_ENUM::kNormal) return "knocked down";
             if (state->GetFlyState() != RE::FLY_STATE::kNone) return "flying";
             if (state->IsBleedingOut()) return "bleeding out";
+            /// @note On a rail or hanging a dodge would throw her off.
+            if (controller::rail::Keeps()) return "on a rail or hanging";
             if (InAir(player)) return "airborne";
             const Settings s    = Snapshot();
             const float    cost = loco::DodgeStaminaCost(s.stamina, player->GetActorValueMax(RE::ActorValue::kStamina), 1.0f);
@@ -197,6 +201,49 @@ namespace CB::feature::dodge {
             input::PressAction(g_action, { s.bufferWindow, s.holdBuffer && s.trigger == loco::DodgeTrigger::DedicatedKey, s.stickMemory, true, s.graphBuffer });
         }
 
+        /// @brief DodgeTrigger::Careful: Sprint is the dodge's while the trigger is held, and the game never hears of that press.
+        std::atomic<bool> g_careful{ false };
+        /// @note The main thread's.
+        bool   g_meant  = false;       ///< Sprint was pressed with the trigger held
+        bool   g_before = false;       ///< whether she was sprinting before the last press without it, and when that was
+        double g_sprintAt = -1.0e9;
+
+        /// @brief PlayerInputHandler::ProcessButton of Sprint's handler.
+        struct SprintSlot {
+            static constexpr const char* name = "SprintHandler::ProcessButton";
+            static REL::VariantID        Table() { return RE::VTABLE_SprintHandler[0]; }
+            static std::size_t           Index() { return REL::Module::IsAtLeast(SKSE::RUNTIME_SSE_1_7_99) ? 6 : 4; }
+        };
+        using Sprint = platform::hooks::VirtualSlot<SprintSlot, void(RE::SprintHandler*, RE::ButtonEvent*, RE::PlayerControlsData*)>;
+
+        /// @note The whole press or none of it, as with the trigger itself (CharCareful).
+        void OnSprint(Sprint::Next next, RE::SprintHandler* handler, RE::ButtonEvent* event, RE::PlayerControlsData* data)
+        {
+            static bool ours  = false;
+            const auto* names = RE::UserEvents::GetSingleton();
+            auto*       player = RE::PlayerCharacter::GetSingleton();
+            if (!event || !names || !player || event->QUserEvent() != names->sprint || !g_careful.load(std::memory_order_relaxed)) return next(handler, event, data);
+            if (event->IsDown()) {
+                ours = input::ButtonDown(input::kAttackLeft);
+                if (ours) g_meant = true;
+                else g_before = player->GetPlayerFlags().isSprinting, g_sprintAt = Now();
+            }
+            if (!ours) return next(handler, event, data);
+            if (event->IsUp()) ours = false;
+        }
+        [[maybe_unused]] const bool s_sprint = Sprint::Subscribe(&OnSprint, platform::hooks::Priority::Normal, "Advanced Dodge", "adv_dodge");
+
+        /// @brief Whether Sprint was pressed with the trigger held, or the trigger just after it: two fingers are never down at once.
+        bool CarefulSprint(RE::PlayerCharacter* player, double now)
+        {
+            constexpr double kLate = 0.12;
+            static bool      was   = false;
+            const bool       held  = input::ButtonDown(input::kAttackLeft), late = held && !was && now - g_sprintAt < kLate;
+            was = held;
+            if (late) player->GetPlayerFlags().isSprinting = g_before, g_sprintAt = -1.0e9;
+            return std::exchange(g_meant, false) || late;
+        }
+
         void Tick()
         {
             /// @note Without Advanced Input's buffer no key ever reads down.
@@ -216,11 +263,13 @@ namespace CB::feature::dodge {
             if (player->Is3DLoaded()) player->SetGraphVariableFloat(bufferWindow, s.bufferWindow);
 
             g_sprintMode.store(s.trigger == loco::DodgeTrigger::SprintTap, std::memory_order_relaxed);
+            g_careful.store(s.trigger == loco::DodgeTrigger::Careful, std::memory_order_relaxed);
             switch (s.trigger) {
             case loco::DodgeTrigger::SprintTap: {
                 const auto r = g_tap.Step(input::ButtonDown(input::kSprint), now, s.tapMaxHold);
                 g_sprintHeld.store(r.holding, std::memory_order_relaxed);
-                if (r.tapped) Press(s);
+                /// @note Not buffered where it is refused: a tap on a beam would dodge as she stepped off it.
+                if (r.tapped && !controller::rail::Keeps()) Press(s);
                 break;
             }
             case loco::DodgeTrigger::DedicatedKey: {
@@ -232,6 +281,9 @@ namespace CB::feature::dodge {
             case loco::DodgeTrigger::DoubleTap:
                 if (g_double.Step(move.x, move.y, now, s.doubleTapWindow)) Press(s);
                 break;
+            case loco::DodgeTrigger::Careful:
+                if (CarefulSprint(player, now) && !controller::rail::Keeps()) Press(s);
+                return;
             }
         }
 

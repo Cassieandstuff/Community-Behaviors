@@ -297,6 +297,11 @@ namespace CB::platform::relay {
             return Value::Int(ActorOf(c) && ActorOf(c)->IsInCombat() ? 1 : 0);
         }
 
+        // WeaponDrawn -> Bool   (weapons, spells or fists out; sheathing counts until they are away)
+        Value Prim_WeaponDrawn(const EvalContext& c, std::span<const Value>) {
+            return Value::Bool(ActorOf(c) && ActorOf(c)->AsActorState()->IsWeaponDrawn());
+        }
+
         /// @return `name`'s declared hkbVariableInfo type in the actor's active root behavior graph, or
         ///         VARIABLE_TYPE_INVALID when that graph declares no such variable (or the actor has none)
         /// @note   The name is compared byte-exact. Cached per thread by (graph data, name) and re-checked against the
@@ -588,6 +593,17 @@ namespace CB::platform::relay {
         Value Fn_IsBleedingOut(const EvalContext& c, std::span<const Value>) { return Value::Bool(MoveFlagsOf(c) & kMB_BleedingOut); }
         Value Fn_IsFlying     (const EvalContext& c, std::span<const Value>) { return Value::Bool(MoveFlagsOf(c) & kMB_Flying); }
 
+        constinit std::atomic<bool (*)(const RE::Actor*)> g_motionMatching{ nullptr };
+        Value Fn_IsMotionMatching(const EvalContext& c, std::span<const Value>) {
+            const auto asks = g_motionMatching.load(std::memory_order_acquire);
+            return Value::Bool(asks && ActorOf(c) && asks(ActorOf(c)));
+        }
+
+        Value Fn_IsWeaponDrawn(const EvalContext& c, std::span<const Value>) {
+            static const PrimId p = LookupPrimitive("WeaponDrawn");
+            return Value::Bool(c.Primitive(p).AsBool());
+        }
+
         Value Fn_IsInCombat(const EvalContext& c, std::span<const Value>) {
             static const PrimId p = LookupPrimitive("CombatState");
             return Value::Bool(c.Primitive(p).AsInt() != 0);
@@ -647,6 +663,8 @@ namespace CB::platform::relay {
 
     }  // namespace
 
+    void ProvideMotionMatching(bool (*asks)(const RE::Actor*)) { g_motionMatching.store(asks, std::memory_order_release); }
+
     void RegisterBuiltins() {
         using V = VType;
         static bool registered = false;
@@ -684,6 +702,7 @@ namespace CB::platform::relay {
         RegisterPrimitive("GameTime",            V::Float,        {},         &Prim_GameTime);
         RegisterPrimitive("Mount",               V::Form,         {},         &Prim_Mount);
         RegisterPrimitive("CombatState",         V::Int,          {},         &Prim_CombatState);
+        RegisterPrimitive("WeaponDrawn",         V::Bool,         {},         &Prim_WeaponDrawn);      // supports IsWeaponDrawn()
         RegisterPrimitive("GraphVar",            V::Float,        kP_String,  &Prim_GraphVar);
         RegisterPrimitive("Global",              V::Float,        kP_Form,    &Prim_Global);
         RegisterPrimitive("FactionRank",         V::Int,          kP_Form,    &Prim_FactionRank); // supports FactionRank()
@@ -721,6 +740,7 @@ namespace CB::platform::relay {
         bind("IsUnique", &Fn_IsUnique);
         bind("IsPlayerTeammate", &Fn_IsPlayerTeammate);
         bind("IsSneaking", &Fn_IsSneaking);
+        bind("IsMotionMatching", &Fn_IsMotionMatching);
         bind("IsRunning", &Fn_IsRunning);
         bind("IsSprinting", &Fn_IsSprinting);
         bind("IsSwimming", &Fn_IsSwimming);
@@ -731,6 +751,7 @@ namespace CB::platform::relay {
         bind("IsBleedingOut", &Fn_IsBleedingOut);
         bind("IsFlying", &Fn_IsFlying);
         bind("IsInCombat", &Fn_IsInCombat);
+        bind("IsWeaponDrawn", &Fn_IsWeaponDrawn);
         bind("IsInInterior", &Fn_IsInInterior);
         bind("IsCurrentWeather", &Fn_IsCurrentWeather);
         bind("CurrentWeatherHasKeyword", &Fn_CurrentWeatherHasKeyword);

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstddef>
+#include <string>
+#include <string_view>
 
 namespace hky::schema { class SchemaRegistry; }
 
@@ -43,6 +45,13 @@ namespace CB::platform::classes {
 
     /// @brief Whether `name` was registered by RegisterAll.
     bool Registered(const char* name);
+
+    /// @brief Why the engine cannot load an object of class `name` as CB writes it; empty when it can, or when CB has no
+    ///        say over the class.
+    /// @note  Refused: a declared CB class not registered (RegisterAll has not run, or could not build it) or registered
+    ///        with a signature the engine computes otherwise, and a vanilla class whose `cb: true` extension failed. A
+    ///        behavior holding one must not be served: the engine crashes on an unregistered class or refuses the file.
+    std::string Refusal(std::string_view name);
 
     /// @brief The hkClass built for `name` (what its getClassType returns), or null before it is registered.
     const void* ClassOf(const char* name);

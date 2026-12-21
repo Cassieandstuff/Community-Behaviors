@@ -11,6 +11,7 @@
 #include "core/debug/DebugOverlay.h"
 #include "core/debug/RuntimeTrace.h"
 #include "core/debug/Settings.h"
+#include <platform/bench/Bench.h>
 #include <hky/exec/Parallel.h>
 #include "core/ui/UiHost.h"
 #include "core/ui/UiInput.h"
@@ -539,8 +540,10 @@ namespace CB {
     {
         if (!a_msg) return;
 
-        if (a_msg->type == SKSE::MessagingInterface::kPostLoad)
+        if (a_msg->type == SKSE::MessagingInterface::kPostLoad) {
             CB::core::bootstrap::compat::Postflight();
+            CB::platform::bench::Connect();
+        }
 
         if (a_msg->type == SKSE::MessagingInterface::kPostLoadGame || a_msg->type == SKSE::MessagingInterface::kNewGame)
             CB::platform::classes::ReportTypeRegistries();
@@ -567,6 +570,10 @@ namespace CB {
                           hky::schema::SharedRegistryError());
             CB::platform::classes::ReportTypeRegistries();
             CB::platform::startup::RunDataLoaded();
+            /// @note SKSE loads DevBench after us, so at kPostLoad it may not answer yet: ask again here.
+            CB::platform::bench::Connect();
+            if (!CB::platform::bench::Connected())
+                LOG_INFO("bench: DevBench is not installed - no tools on the bench");
         }
     }
 
