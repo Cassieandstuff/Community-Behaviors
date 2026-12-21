@@ -18,6 +18,7 @@
 #include "core/bootstrap/sequencer/CompileSequencer.h"   // CB::core::bootstrap::ThreadPool — parallel native-anim compile
 #include "core/resolve/LoadOrderReader.h"
 #include "core/resolve/Resolver.h"
+#include <platform/shared/SharedBehaviors.h>
 
 #include <platform/classes/ClassRegistry.h>
 #include <platform/classes/TypeRegistries.h>
@@ -534,6 +535,7 @@ namespace CB {
         }
         g_resolver.Init("Data", "Data/community_behaviors/loadorder.txt", warmReuse,
                         skelExec ? &skelExec : nullptr);   // ready-store at end
+        CB::platform::shared::Publish([]() -> const std::vector<hky::compile::SharedBehavior>& { return g_resolver.SharedBehaviors(); });
         return 0;
     }
 

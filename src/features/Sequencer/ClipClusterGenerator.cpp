@@ -10,6 +10,9 @@
 #include <platform/profile/Profile.h>
 #include <hky/relay/ClipCluster.h>
 
+#include <Animation/Animation/Animation/hkaAnimation.h>
+#include <Animation/Animation/Animation/hkaAnimationBinding.h>
+#include <Animation/Animation/Playback/Control/Default/hkaDefaultAnimationControl.h>
 #include <Behavior/Behavior/BehaviorGraph/hkbBehaviorGraph.h>
 #include <Behavior/Behavior/Character/hkbCharacter.h>
 #include <Behavior/Behavior/Context/hkbContext.h>
@@ -18,7 +21,9 @@
 #include <Behavior/Behavior/Generator/hkbGeneratorOutputUtils.h>
 #include <Common/Base/Reflection/hkClass.h>
 
+#include <cstring>
 #include <new>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -28,7 +33,42 @@ namespace CB::feature::sequencer {
 
         constexpr const char* kClassName = "CBClipClusterGenerator";
         constexpr int         kNone      = -1;
-        constexpr ::hkUint32  kWarnedRow = 1, kWarnedBind = 2;
+        constexpr ::hkUint32  kWarnedRow = 1, kWarnedBind = 2, kInScene = 4;
+
+        namespace loc = hky::locomotion;
+
+        loc::Bone ToBone(const ::hkQsTransform& t)
+        {
+            static_assert(sizeof(loc::Bone) == sizeof(::hkQsTransform));
+            loc::Bone b;
+            std::memcpy(&b, &t, sizeof(b));
+            return b;
+        }
+
+        loc::Bone WorldOf(const ::hkbContext& context)
+        {
+            const ::hkQsTransform* world = context.m_character ? context.m_character->m_worldFromModel : nullptr;
+            return world ? ToBone(*world) : loc::Bone{};
+        }
+
+        /// @return `clip`'s mark for `role`: the transform track of the annotation track named `role` (byte-exact), at
+        ///         time 0, as BSSynchronizedClipGenerator::sampleSyncMark takes it; identity when the animation has no such
+        ///         track; empty while the animation is not bound yet.
+        std::optional<loc::Bone> SampleMark(const ::hkbClipGenerator& clip, const std::string& role)
+        {
+            const ::hkaAnimationBinding* binding = clip.m_animationControl ? clip.m_animationControl->getAnimationBinding() : nullptr;
+            const ::hkaAnimation*        anim    = binding ? static_cast<const ::hkaAnimation*>(binding->m_animation) : nullptr;
+            if (!anim) return std::nullopt;
+            for (int i = 0; i < anim->m_annotationTracks.getSize(); ++i) {
+                const char* name = anim->m_annotationTracks[i].m_trackName.cString();
+                if (!name || role != name) continue;
+                const ::hkInt16 track = static_cast<::hkInt16>(i);
+                ::hkQsTransform mark;
+                anim->sampleIndividualTransformTracks(0.0f, &track, 1, &mark);
+                return ToBone(mark);
+            }
+            return loc::Bone{};
+        }
 
         void Finish(void* object)
         {
@@ -54,7 +94,7 @@ namespace CB::feature::sequencer {
     {
         m_template = this;
         m_current  = kNone;
-        m_warned   = 0;
+        m_state    = 0;
     }
 
     ClipClusterGenerator::ClipClusterGenerator(const ClipClusterGenerator& other) :
@@ -72,7 +112,7 @@ namespace CB::feature::sequencer {
         m_markErrorThreshold(other.m_markErrorThreshold),
         m_template(other.m_template ? other.m_template : &other),
         m_current(kNone),
-        m_warned(0)
+        m_state(0)
     {
     }
 
@@ -90,10 +130,18 @@ namespace CB::feature::sequencer {
         return m_current >= 0 && m_current < rows.getSize() ? rows[m_current].m_clip : nullptr;
     }
 
+    ::hkbClipGenerator* ClipClusterGenerator::currentClone(const ::hkbContext& context) const
+    {
+        ::hkbGenerator* clip = currentChild();
+        if (!clip || !context.m_character || !context.m_character->m_behaviorGraph) return nullptr;
+        return static_cast<::hkbClipGenerator*>(context.m_character->m_behaviorGraph->getOrCreateNodeClone(clip));
+    }
+
     void ClipClusterGenerator::activate(const ::hkbContext& context)
     {
         CB_ZONE(zone, "Clip cluster activate");
         m_current = kNone;
+        m_state &= ~kInScene;
         const RE::BShkbAnimationGraph* graph   = platform::game::GraphOf(context.m_character);
         const RE::TESObjectREFR*       ref     = RefOf(context.m_character);
         const std::string              project = graph && graph->projectName.c_str() ? graph->projectName.c_str() : "";
@@ -111,9 +159,9 @@ namespace CB::feature::sequencer {
         }
         const int row = hky::relay::PickClusterRow(keys, project, role);
         if (row < 0) {
-            if (!(m_warned & kWarnedRow))
+            if (!(m_state & kWarnedRow))
                 LOG_WARN("[clip-cluster] '{}': no row for project '{}' as '{}' - it plays nothing", NameOf(*this), project, role);
-            m_warned |= kWarnedRow;
+            m_state |= kWarnedRow;
             return;
         }
         ::hkbGenerator* clip = rows[row].m_clip;
@@ -122,13 +170,43 @@ namespace CB::feature::sequencer {
                           : nullptr;
         const char* animation = rows[row].m_animation.cString();
         if (!Bind(context.m_character, clone, animation ? animation : "")) {
-            if (!(m_warned & kWarnedBind))
+            if (!(m_state & kWarnedBind))
                 LOG_WARN("[clip-cluster] '{}': project '{}' has no roster entry for '{}' - it plays nothing", NameOf(*this),
                          project, animation ? animation : "");
-            m_warned |= kWarnedBind;
+            m_state |= kWarnedBind;
             return;
         }
         m_current = row;
+        if (ref && role != hky::relay::kSelfRole && Join(ref->GetFormID(), WorldOf(context))) {
+            m_state |= kInScene;
+            clone->m_playbackSpeed = 0.0f;
+        }
+    }
+
+    void ClipClusterGenerator::update(const ::hkbContext& context, ::hkReal timestep)
+    {
+        if (!(m_state & kInScene)) return;
+        ::hkbClipGenerator*      clone = currentClone(context);
+        const RE::TESObjectREFR* ref   = RefOf(context.m_character);
+        if (!clone || !ref) return;
+        const auto* clip  = static_cast<const ::hkbClipGenerator*>(currentChild());
+        const SceneFrame frame = Step(ref->GetFormID(), timestep, m_getToMarkTime, m_markErrorThreshold, WorldOf(context));
+        if (!frame.inScene) {
+            m_state &= ~kInScene;
+            clone->m_playbackSpeed = clip->m_playbackSpeed;
+            return;
+        }
+        if (frame.needMark)
+            if (const auto mark = SampleMark(*clone, RoleOf(ref->GetFormID()))) SetMark(ref->GetFormID(), *mark);
+        clone->m_playbackSpeed = frame.hold ? 0.0f : clip->m_playbackSpeed;
+    }
+
+    void ClipClusterGenerator::deactivate(const ::hkbContext& context)
+    {
+        if (!(m_state & kInScene)) return;
+        m_state &= ~kInScene;
+        if (::hkbClipGenerator* clone = currentClone(context)) clone->m_playbackSpeed = static_cast<const ::hkbClipGenerator*>(currentChild())->m_playbackSpeed;
+        if (const RE::TESObjectREFR* ref = RefOf(context.m_character)) Leave(ref->GetFormID());
     }
 
     int ClipClusterGenerator::getMaxNumChildren(GetChildrenFlags flags)
@@ -173,10 +251,17 @@ namespace CB::feature::sequencer {
     void ClipClusterGenerator::generate(const ::hkbContext& context, const ::hkbGeneratorOutput** activeChildrenOutput,
                                         ::hkbGeneratorOutput& output, ::hkReal timeOffset)
     {
-        (void)context;
         (void)timeOffset;
         if (!currentChild() || !activeChildrenOutput || !activeChildrenOutput[0]) return;
         if (&output != activeChildrenOutput[0]) ::hkbGeneratorOutputUtils::copyGeneratorOutput(*activeChildrenOutput[0], output);
+        if (!(m_state & kInScene) || !output.isValid(::hkbGeneratorOutput::TRACK_WORLD_FROM_MODEL)) return;
+        const RE::TESObjectREFR* ref = RefOf(context.m_character);
+        const auto               pose = ref ? WalkPose(ref->GetFormID()) : std::nullopt;
+        if (!pose) return;
+        /// @note As BSSynchronizedClipGeneratorUtils::generate: the world transform itself, which the actor follows while
+        ///       its graph's bIsSynced takes the animation's motion (StartScene sets it).
+        std::memcpy(&output.accessWorldFromModel(), &*pose, sizeof(::hkQsTransform));
+        output.getTrackHeader(::hkbGeneratorOutput::TRACK_WORLD_FROM_MODEL).m_onFraction = 1.0f;
     }
 
 }  // namespace CB::feature::sequencer

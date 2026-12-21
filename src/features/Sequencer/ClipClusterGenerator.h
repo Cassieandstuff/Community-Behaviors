@@ -7,12 +7,18 @@
 
 #include <cstddef>
 
+class hkbClipGenerator;
+
 /// @file
 /// @brief CBClipClusterGenerator: one node every project of a shared behavior runs, each character playing its own row
 ///        (its project, its scene role). The layout is schema/generators/CBClipClusterGenerator.yaml's; the row clips
 ///        are compiled (hky::compile::FillClipClusters).
 /// @note  A row clip has a null animationName, so the engine's LoadClips never stamps the shared template; the node binds
 ///        each character's own clone to the row's animation in that character's roster (ClipBinding) at activation.
+/// @note  In a scene (Scenes.h) the node also does what BSSynchronizedClipGenerator does around its clip: it holds the
+///        clip's first frame until every participant stands on its mark, and outputs the walk onto the mark. The graph
+///        still updates and generates the row clip (so its streaming is the engine's own); the hold is the clone's
+///        playback speed, which hkbClipGenerator::update clamps to 0.001: a second's wait plays a millisecond.
 
 namespace CB::feature::sequencer {
 
@@ -45,26 +51,35 @@ namespace CB::feature::sequencer {
         const ClipClusterGenerator* m_template;
         /// @brief +0x90, runtime: the row playing; -1 none.
         ::hkInt32                 m_current;
-        ::hkUint32                m_warned;                       ///< +0x94, runtime: a missing row or binding was logged
+        /// @brief +0x94, runtime: kWarnedRow, kWarnedBind (a missing row or binding was logged), kInScene (the row
+        ///        joined a scene at activation).
+        ::hkUint32                m_state;
 
         explicit ClipClusterGenerator(::hkFinishLoadedObjectFlag flag);
         /// @brief The cloneNode copy: reads the template's rows, no row picked.
         ClipClusterGenerator(const ClipClusterGenerator& other);
 
         const ::hkClass* getClassType() const override;
-        /// @brief The pick (the character's project and scene role) and the bind of its row clip's clone.
+        /// @brief The pick (the character's project and scene role), the bind of its row clip's clone, and the join of
+        ///        the character's scene.
         void             activate(const ::hkbContext& context) override;
+        /// @brief In a scene: its mark, the hold on the clip, the walk.
+        void             update(const ::hkbContext& context, ::hkReal timestep) override;
+        /// @brief In a scene: the first participant to leave ends it (Scenes.h Leave).
+        void             deactivate(const ::hkbContext& context) override;
         int              getMaxNumChildren(GetChildrenFlags flags) override;
         void             getChildren(GetChildrenFlags flags, ChildrenInfo& childrenInfo) override;
         bool             isValid(::hkStringPtr& errorString) const override;
         ::hkbNode*       cloneNode(::hkbBehaviorGraph& rootBehavior) const override;
-        /// @brief The playing row clip's output, as it is.
+        /// @brief The playing row clip's output, with the world transform of the walk onto the mark while it lasts.
         void             generate(const ::hkbContext& context, const ::hkbGeneratorOutput** activeChildrenOutput,
                                   ::hkbGeneratorOutput& output, ::hkReal timeOffset) override;
 
     private:
         const ::hkArray<ClipClusterRow>& Rows() const;
         ::hkbGenerator*                  currentChild() const;
+        /// @return the character's clone of the playing row clip, null for none.
+        ::hkbClipGenerator*              currentClone(const ::hkbContext& context) const;
     };
     HKY_LAYOUT_CHECK(ClipClusterGenerator, hky::layout::CBClipClusterGenerator);
     static_assert(offsetof(ClipClusterGenerator, m_rows) == 0x70);
