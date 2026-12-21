@@ -8,11 +8,15 @@
 #include <BSHavok/bhkPickData.h>
 #include <BSHavok/bhkShape.h>
 
+#include <platform/hooks/registry/Registry.h>
+
 #include <algorithm>
 #include <cfloat>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <memory>
+#include <utility>
 
 namespace CB::platform::physics {
 
@@ -161,7 +165,8 @@ namespace CB::platform::physics {
             alignas(16) ::hkTransform       m_transform;
             ::hkpCollidable*                m_collidable = nullptr;
 
-            StandIn(const ::hkpCollidable& original, const ::hkVector4& from)
+            /// @param shape in place of the original's, null to keep it: +0x00, the first thing the cast reads
+            StandIn(const ::hkpCollidable& original, const ::hkVector4& from, const ::hkpShape* shape)
             {
                 std::memcpy(static_cast<void*>(&m_transform), &original.getTransform(), sizeof(m_transform));
                 m_transform.getTranslation() = from;
@@ -171,6 +176,7 @@ namespace CB::platform::physics {
                 std::memcpy(at - ownerBytes, reinterpret_cast<const std::uint8_t*>(&original) - ownerBytes, ownerBytes + sizeof(::hkpCollidable));
                 m_collidable           = reinterpret_cast<::hkpCollidable*>(at);
                 m_collidable->m_motion = &m_transform;
+                if (shape) std::memcpy(at, &shape, sizeof shape);
             }
             StandIn(const StandIn&)            = delete;
             StandIn& operator=(const StandIn&) = delete;
@@ -184,14 +190,14 @@ namespace CB::platform::physics {
         /// @param ignoreLayers bit n set: hits on collision layer n are skipped.
         /// @param rejectLeaving hits the motion leaves (contact normal . displacement >= 0) are skipped, as Jolt's
         ///        ContactCastCollector does: a horizontal hull sweep otherwise meets the floor it slides over.
-        NativeSweepHit SweepNative(::bhkWorld* world, const ::hkpCollidable* collidable, const ::hkVector4& from, const ::hkVector4& to,
+        NativeSweepHit SweepNative(::bhkWorld* world, const ::hkpCollidable* collidable, const ::hkpShape* shape, const ::hkVector4& from, const ::hkVector4& to,
                                    float startTolerance, float ignoreAboveNormalZ, std::uint64_t ignoreLayers, bool rejectLeaving,
                                    const ph::HitAccept& accept, QueryTimer& timer)
         {
             if (!world || !collidable || !collidable->m_motion || !collidable->getShape() || collidable->getParent()) return {};
             const ::hkpWorld* havokWorld = world->GetWorld2();
             if (!havokWorld) return {};
-            const StandIn standIn(*collidable, from);
+            const StandIn standIn(*collidable, from, shape);
 
             LinearCastInput input{};
             input.m_to                  = to;
@@ -213,7 +219,56 @@ namespace CB::platform::physics {
             return collector.m_best;
         }
 
+        /// @brief Every start point deep enough to matter: laid out as ClosestCollector is, for the same reason.
+        struct TouchCollector {
+            const void* const*     m_vtable;
+            float                  m_earlyOutDistance = FLT_MAX;   ///< +0x08, read by the caster: nothing is culled, for the deepest may come last
+            const ph::QueryFilter* m_filter = nullptr;
+            const ::hkpCollidable* m_self   = nullptr;
+            std::vector<std::pair<float, ph::Hit>>* m_out = nullptr;
+        };
+        void* TouchDtor(TouchCollector* self, unsigned) { return self; }
+        void  TouchAdd(TouchCollector* self, const CdPoint& point)
+        {
+            const float              d = point.m_contact.getDistance() * kToGame;
+            const ph::QueryFilter&   f = *self->m_filter;
+            if (!(d < -f.startTolerance) || point.m_contact.getSeparatingNormal()(2) > f.maxNormalZ) return;
+            const ::hkpCdBody* root = point.m_cdBodyB;
+            while (root && root->getParent()) root = root->getParent();
+            const auto* body = static_cast<const ::hkpCollidable*>(root);
+            if (!body || body == self->m_self || LayerIgnored(f.ignoreLayers, LayerOf(body))) return;
+            const ph::Hit hit = HitOf(point.m_contact, 0.0f, body);
+            if (f.accept.Accepts(hit)) self->m_out->emplace_back(d, hit);
+        }
+        void              TouchReset(TouchCollector* self) { self->m_out->clear(); }
+        const void* const kTouchVtable[3] = { reinterpret_cast<const void*>(&TouchDtor), reinterpret_cast<const void*>(&TouchAdd), reinterpret_cast<const void*>(&TouchReset) };
+
     }  // namespace
+
+    const ::hkpShape* FootShape()
+    {
+        /// @brief About a foot's half length, its thickness, and the shell the collision code keeps round it (Havok units: 5, 1.4
+        ///        and 0.7 game units).
+        constexpr float kRadius = 5.0f * kToHavok, kThick = 0.02f, kShell = 0.01f;
+        static const ::hkpShape* const foot = []() -> const ::hkpShape* {
+            namespace eng = CB::platform::hooks::engine;
+            if (!eng::Available(eng::hkpCylinderShape_Ctor)) {
+                LOG_INFO("foot shape: no pin for the game's cylinder on this runtime - slopes go by rays alone");
+                return nullptr;
+            }
+            /// @note The constructor writes to +0x70 (its second perpendicular, 0x140b26c40); the rest is room to spare.
+            alignas(16) static std::uint8_t memory[0x100]{};
+            ::hkVector4 sole, top;
+            sole.set(0.0f, 0.0f, kShell, 0.0f);
+            top.set(0.0f, 0.0f, kShell + kThick, 0.0f);
+            using Ctor = void* (*)(void*, const ::hkVector4&, const ::hkVector4&, float, float);
+            reinterpret_cast<Ctor>(eng::Resolve(eng::hkpCylinderShape_Ctor))(memory, sole, top, kRadius - kShell, kShell);
+            const auto* shape = reinterpret_cast<const ::hkpShape*>(memory);
+            LOG_INFO("foot shape: the game's cylinder, {:.1f} across (type {})", 2.0f * kRadius * kToGame, static_cast<int>(shape->getType()));
+            return shape;
+        }();
+        return foot;
+    }
 
     ph::ShapeRef GameWorld::CreateShape(const ph::ShapeDesc&, std::string* error)
     {
@@ -230,30 +285,44 @@ namespace CB::platform::physics {
     std::optional<ph::Hit> GameWorld::Ray(const ph::Vec3& from, const ph::Vec3& to, const ph::QueryFilter& filter, QueryTimer& timer) const
     {
         if (!m_world) return std::nullopt;
-        ::bhkPickData pick;
-        pick.m_rayInput.m_from        = Havok(from);
-        pick.m_rayInput.m_to          = Havok(to);
-        pick.m_rayInput.m_filterInfo  = filter.native ? static_cast<::hkUint32>(filter.native) : static_cast<::hkUint32>(filter.filter.layer);
-        {
-            const TimedReadLock lock(m_world, timer);
-            m_world->PickObject(pick);
+        /// @brief Ignored bodies a ray goes on past (a person is several), and how far past each one's face it starts again (game units):
+        ///        inside a solid, which a ray that starts there does not see.
+        constexpr int   kPast = 5;
+        constexpr float kOn   = 0.5f;
+        const float dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z, length = std::sqrt(dx * dx + dy * dy + dz * dz);
+        float       start = 0.0f;   ///< how far along the whole ray this pick starts, 0 to 1
+        for (int past = 0; past <= kPast && start < 1.0f; ++past) {
+            ::bhkPickData pick;
+            pick.m_rayInput.m_from        = Havok({ from.x + dx * start, from.y + dy * start, from.z + dz * start });
+            pick.m_rayInput.m_to          = Havok(to);
+            pick.m_rayInput.m_filterInfo  = filter.native ? static_cast<::hkUint32>(filter.native) : static_cast<::hkUint32>(filter.filter.layer);
+            {
+                const TimedReadLock lock(m_world, timer);
+                m_world->PickObject(pick);
+            }
+            /// @note PickObject skips a pick when the game's per-frame pick time is spent (bhkPickData +0xC0, m_unkC0): the
+            ///       caller reads it as no hit, so the tag counts it.
+            if (pick.m_unkC0) timer.Skipped();
+            if (!pick.m_rayOutput.hasHit() || !pick.m_rayOutput.m_rootCollidable) return std::nullopt;
+            const ::hkpCollidable* body     = pick.m_rayOutput.m_rootCollidable;
+            const unsigned         layer    = LayerOf(body);
+            const ::hkVector4&     n        = pick.m_rayOutput.m_normal;
+            const float            fraction = start + (1.0f - start) * pick.m_rayOutput.m_hitFraction;
+            if (LayerIgnored(filter.ignoreLayers, layer)) {
+                start = fraction + kOn / (std::max)(length, kOn);
+                continue;
+            }
+            if (n(2) > filter.maxNormalZ) return std::nullopt;
+            ph::Hit hit;
+            hit.fraction = fraction;
+            hit.point    = { from.x + dx * fraction, from.y + dy * fraction, from.z + dz * fraction };
+            hit.normal   = { n(0), n(1), n(2) };
+            hit.layer    = static_cast<std::uint8_t>(layer);
+            hit.userData = reinterpret_cast<std::uint64_t>(body);
+            if (!filter.accept.Accepts(hit)) return std::nullopt;
+            return hit;
         }
-        /// @note PickObject skips a pick when the game's per-frame pick time is spent (bhkPickData +0xC0, m_unkC0): the
-        ///       caller reads it as no hit, so the tag counts it.
-        if (pick.m_unkC0) timer.Skipped();
-        if (!pick.m_rayOutput.hasHit() || !pick.m_rayOutput.m_rootCollidable) return std::nullopt;
-        const ::hkpCollidable* body = pick.m_rayOutput.m_rootCollidable;
-        const unsigned         layer = LayerOf(body);
-        const ::hkVector4&     n     = pick.m_rayOutput.m_normal;
-        if (LayerIgnored(filter.ignoreLayers, layer) || n(2) > filter.maxNormalZ) return std::nullopt;
-        ph::Hit hit;
-        hit.fraction = pick.m_rayOutput.m_hitFraction;
-        hit.point    = { from.x + (to.x - from.x) * hit.fraction, from.y + (to.y - from.y) * hit.fraction, from.z + (to.z - from.z) * hit.fraction };
-        hit.normal   = { n(0), n(1), n(2) };
-        hit.layer    = static_cast<std::uint8_t>(layer);
-        hit.userData = reinterpret_cast<std::uint64_t>(body);
-        if (!filter.accept.Accepts(hit)) return std::nullopt;
-        return hit;
+        return std::nullopt;
     }
 
     std::optional<ph::Hit> GameWorld::CastRay(const ph::Vec3& from, const ph::Vec3& to, const ph::QueryFilter& filter) const
@@ -282,10 +351,49 @@ namespace CB::platform::physics {
         if (!live || !live->Collidable()) return;
         CB_ZONE_AT(zone, m_tag->Zone());
         QueryTimer           timer(m_tag->Stats());
-        const NativeSweepHit s = SweepNative(m_world, live->Collidable(), Havok(from.position), Havok(to), filter.startTolerance * kToHavok,
+        const NativeSweepHit s = SweepNative(m_world, live->Collidable(), live->Shape(), Havok(from.position), Havok(to), filter.startTolerance * kToHavok,
                                              filter.maxNormalZ, filter.ignoreLayers, filter.rejectLeaving, filter.accept, timer);
         timer.Hit(s.hit);
         if (s.hit) out.push_back(HitOf(s.contact, s.fraction, s.body));
+    }
+
+    void GameWorld::Overlap(const ph::ShapeRef& shape, const ph::Transform& at, const ph::QueryFilter& filter, std::vector<ph::Hit>& out) const
+    {
+        out.clear();
+        const auto* live = dynamic_cast<const LiveShape*>(shape.get());
+        if (!live || !live->Collidable() || !m_world) return;
+        const ::hkpCollidable* self  = live->Collidable();
+        const ::hkpWorld*      havok = m_world->GetWorld2();
+        if (!havok || !self->m_motion || !self->getShape() || self->getParent()) return;
+        CB_ZONE_AT(zone, m_tag->Zone());
+        QueryTimer    timer(m_tag->Stats());
+        StandIn standIn(*self, Havok(at.position), live->Shape());
+        if (const float turn = 2.0f * std::atan2(at.rotation.z, at.rotation.w); std::fabs(turn) > 1.0e-4f) {
+            const float c = std::cos(turn), n = std::sin(turn);
+            for (int i = 0; i < 3; ++i) {
+                ::hkVector4& column = standIn.m_transform.getRotation().getColumn(i);
+                column.set(c * column(0) - n * column(1), n * column(0) + c * column(1), column(2), 0.0f);
+            }
+        }
+        /// @note A cast has to go somewhere: a hundredth of a game unit up, whose own hits nobody reads.
+        LinearCastInput input{};
+        input.m_to                  = Havok({ at.position.x, at.position.y, at.position.z + 0.01f });
+        input.m_maxExtraPenetration = FLT_EPSILON;
+        input.m_startPointTolerance = 0.0f;
+        ClosestCollector along{ kCollectorVtable };
+        along.m_self = self;
+        static thread_local std::vector<std::pair<float, ph::Hit>> touched;
+        touched.clear();
+        TouchCollector start{ kTouchVtable };
+        start.m_filter = &filter, start.m_self = self, start.m_out = &touched;
+        {
+            const TimedReadLock lock(m_world, timer);
+            havok->linearCast(standIn.m_collidable, reinterpret_cast<const ::hkpLinearCastInput&>(input), reinterpret_cast<::hkpCdPointCollector&>(along),
+                              reinterpret_cast<::hkpCdPointCollector*>(&start));
+        }
+        std::sort(touched.begin(), touched.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (const auto& t : touched) out.push_back(t.second);
+        timer.Hit(!out.empty());
     }
 
 }  // namespace CB::platform::physics

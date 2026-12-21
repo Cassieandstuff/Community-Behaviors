@@ -56,9 +56,11 @@ include(FetchContent)
 if(CB_STANDALONE)
     set(HKY_BUILD_TESTS ON CACHE BOOL "Build HKY-SDK's tests" FORCE)
 endif()
+# hky::nav: the game's navmeshes as Detour tiles, built per loaded cell for parkour's ways (needs recastnavigation).
+set(HKY_BUILD_NAV ON CACHE BOOL "Build hky::nav, navmeshes over Recast & Detour" FORCE)
 FetchContent_Declare(HKY-SDK
     GIT_REPOSITORY https://github.com/Cassieandstuff/HKY-SDK.git
-    GIT_TAG        c6b7ecfe1a50547c6d0616cc58d407b767a47e0a)
+    GIT_TAG        108295f542c26ce1d029c0d274aa83795f5bf358)
 FetchContent_MakeAvailable(HKY-SDK)
 get_property(HKY_SCHEMA_DIR GLOBAL PROPERTY HKY_SCHEMA_SOURCE_DIR)
 
@@ -194,7 +196,7 @@ target_include_directories(CommunityBehaviors PRIVATE "${_cb_gen_dir}")
 # hky::core + hky::locomotion = HKY-SDK, the engine; feature-sdk = the graph-feature SDK
 # (<feature-sdk/FeatureRegistry.h>); config = the config scanner; ryml = YAML front-end;
 # minhook = function-ENTRY hooks (the BSResource stream ctor); masher = the input layer.
-target_link_libraries(CommunityBehaviors PRIVATE feature-sdk hky::core hky::locomotion config ryml::ryml minhook::minhook masher::masher)
+target_link_libraries(CommunityBehaviors PRIVATE feature-sdk hky::core hky::locomotion hky::nav config ryml::ryml minhook::minhook masher::masher)
 
 # Force-included PCH (RE/Skyrim.h before Windows.h; the whole SKSE API for every TU).
 target_precompile_headers(CommunityBehaviors PRIVATE "${CMAKE_SOURCE_DIR}/src/core/pch/PCH.h")
@@ -242,6 +244,11 @@ target_compile_definitions(tracy_client PUBLIC
 target_link_libraries(tracy_client PUBLIC ws2_32 dbghelp)
 target_link_libraries(CommunityBehaviors PRIVATE tracy_client)
 
+# ── DevBench: the plugin's tools and events on the shared bench (a separate mod; absent, nothing happens) ──
+# Our own overlay port (cmake/ports/devbench-api) fetches DevBench's MIT interface files only.
+find_package(devbench-api CONFIG REQUIRED)
+target_link_libraries(CommunityBehaviors PRIVATE DevBench::API)
+
 # ── Dev tools ────────────────────────────────────────────────────────────────────
 # hky-tool (.hky pack/unpack/assemble, also unpacks the deployed master for diffing) comes with HKY-SDK.
 add_subdirectory(tools/cbdiff)   # cbdiff: semantic diff of CB output vs a proven reference (Pandora)
@@ -278,9 +285,10 @@ builder_stage_plugin(CommunityBehaviors MOD "Community Behaviors")
 hky_builder_probes(MOD "Community Behaviors" TO community_behaviors/probes)
 builder_stage_generated(MOD "Community Behaviors" DIR "${CB_HKY_STAGE}"
     DEPENDS CommunityBehaviors ${CB_FEATURE_BUNDLES_TARGET})
-# The TrueHUD target markers' widget library (src/features/Camera/TargetMarkers.cpp), compiled from swf/ by FFDec.
-builder_stage_swf(MOD "Community Behaviors" SRC swf/CB_TargetMarkers
-    TO "Interface/CommunityBehaviors/CB_TargetMarkers.swf")
+# CB's one TrueHUD widget library (src/platform/hud/TrueHud.h; today the target markers), compiled from
+# swf/ by FFDec. TrueHUD keeps one library per plugin, so every CB widget lives in this one.
+builder_stage_swf(MOD "Community Behaviors" SRC swf/CB_Widgets
+    TO "Interface/CommunityBehaviors/CB_Widgets.swf")
 builder_package(MOD "Community Behaviors" VERSION ${PROJECT_VERSION})
 
 # ── DEV-ONLY: x64dbg auto-attach SKSE plugin (NEVER shipped) ─────────────────────

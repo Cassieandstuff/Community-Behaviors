@@ -3,13 +3,21 @@
 #include "CharGraph.h"
 
 #include "CharDebugHud.h"
+#include "CharFeet.h"
 #include "CharGround.h"
+#include "CharHang.h"
 #include "CharJumpTakeoff.h"
 #include "CharMotionMatching.h"
+#include "CharPoseQuery.h"
+#include <platform/profile/Hitch.h>
+#include <hky/codec/format/AnimationYamlLoader.h>
 #include <hky/locomotion/ChooserInputs.h>
 #include "CharMovementModel.h"
 #include "CharPoseSearch.h"
 #include "CharSkeletonWatch.h"
+#include "features/Limb Hold/LimbHoldDriver.h"
+#include "features/Root Offset/RootOffsetDriver.h"
+#include <hky/locomotion/StepSounds.h>
 
 #include <core/debug/Settings.h>
 #include <core/resolve/LoadOrderReader.h>
@@ -27,8 +35,14 @@
 #include <platform/profile/Profile.h>
 
 #include <Common/Base/hkBase.h>
+#include <Behavior/Behavior/BehaviorGraph/hkbBehaviorGraph.h>
+#include <Behavior/Behavior/BehaviorGraph/hkbBehaviorGraphData.h>
+#include <Behavior/Behavior/BehaviorGraph/hkbBehaviorGraphStringData.h>
+#include <Behavior/Behavior/Character/hkbCharacter.h>
 #include <Behavior/Behavior/Context/hkbContext.h>
+#include <Behavior/Behavior/Event/hkbEventQueue.h>
 #include <Behavior/Behavior/Generator/Clip/hkbClipGenerator.h>
+#include <Behavior/Behavior/Utils/hkbSymbolIdMap.h>
 
 #include <algorithm>
 #include <array>
@@ -86,6 +100,7 @@ namespace CB::feature {
         namespace ea    = hky::anim;
         namespace ps    = hky::locomotion;
         using Frame     = hooks::Override<&game::MovementControllerNPC_ComputeFrameMovement>;
+        using Choose    = hooks::Override<&game::MovementControllerNPC_SelectIdle>;
         using Clock     = std::chrono::steady_clock;
         using ps::Biases;
         using ps::Clip;
@@ -210,7 +225,11 @@ namespace CB::feature {
         constexpr Inputs InitialInputs() { return ps::InitialChooserInputs(); }
 
         /// @brief GASP's thresholds (its AnimBP's), centimetres at 0.7 game units each.
-        constexpr float kLandHold        = 0.2f;          ///< seconds JustLanded* stays true after touching down
+        /// @brief Seconds JustLanded* stays true after touching down.
+        /// @note  Only long enough to get into a landing clip: its own cost keeps it after that (AL's Lands weigh on the loops'
+        ///        profile). While it holds only Lands are searched, so at 0.4 a turn on landing waited out the window
+        ///        (mm-blend --landing: 1.05 s of landing through a 90 degree turn, 0.35 s at 0.2).
+        constexpr float kLandHold        = 0.2f;
         /// @brief JustLanded* follows only a real fall: airborne this long, or touching down at kFallingSpeed or faster.
         /// @note  Why: air mode says air after kAirDebounce (or a jump, or kFallingSpeed), so a stair or a kerb dropped
         ///        off opened a JustLanded window where only Idle_Lands was searchable, and a stop played a land. GASP
@@ -238,9 +257,6 @@ namespace CB::feature {
             double time = 0;
         };
         constexpr double kQueryStale = 0.25;   ///< seconds without a query from the predictor before there is none
-        constexpr double kRootTurnStale = 0.25;   ///< seconds since the node last published its clip before RootTurn holds none
-        /// @brief The longest step in a clip's time RootTurn turns through; a longer one is the matcher jumping within the clip.
-        constexpr double kRootTurnStep = 0.2;
         /// @brief The player's node's search interval (seconds), which ShouldTurnInPlace holds its verdict for: the frame hook
         ///        has no node to read it from.
         std::atomic<float> g_searchInterval{ static_cast<float>(ps::kSearchInterval) };
@@ -447,6 +463,7 @@ namespace CB::feature {
         void BuildQueued()
         {
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            const ::CB::platform::profile::hitch::Busy hitchBusy("motion matching: database build");
             for (;;) {
                 Store::Job                               job;
                 core::resolve::LoadOrderReader           reader = [&] {
@@ -519,8 +536,11 @@ namespace CB::feature {
             LOG_INFO("motion matching: {} database(s) built in the warm-up", built);
         }
 
+        bool IsMatching(const RE::Actor* actor);
+
         [[maybe_unused]] const bool s_build = [] {
             if (!ch::motion::On()) return false;
+            ::CB::platform::relay::ProvideMotionMatching(&IsMatching);
             core::resolve::OnLoadOrderReady([](const core::resolve::LoadOrderReader& reader) {
                 {
                     std::scoped_lock lock(g_store.lock);
@@ -545,6 +565,11 @@ namespace CB::feature {
             ch::motion::NodeBinds binds;                         ///< what the node's channels, profiles and databases bind, by name
             bool               speedBound = false;
             bool               traversal = false;            ///< a database is tagged "Traversal": the search reads the ledge distance
+            Clock::time_point  activatedAt{};                ///< when the node last activated (RunMatcher's restart): the newest owns what she shows
+            /// @brief A database is tagged "Part": a part of her, over what another node plays, in time with the rest of her (`keep`). What goes by the character
+            ///        (her steps, the foot hold, the turns, the HUD, the handoff) is the other node's.
+            bool               part = false;
+            ps::TimeKeeper     keep;
             /// @brief The character's chooser (its property's, else the node's own) and the chooser rows' databases, compiled
             ///        against `db`; its rows' conditions are asked each update.
             const ch::motion::PoseSearchChooser* chooser = nullptr;
@@ -554,10 +579,29 @@ namespace CB::feature {
             std::vector<std::vector<float>> weightValues;
             std::vector<float>              blends;
             bool               anyWeightBound = false;
+            /// @brief The channels that measure bones, their bones (the character's rig's indices) and the bone everything is measured from.
+            std::vector<ps::PoseChannel> poses;
+            std::vector<int>             poseBones;
+            std::vector<ps::ContactChannel> contacts;   ///< the channels that say what is down
+            std::array<int, 2>           feet{ -1, -1 };   ///< of their bones, the left foot and the right
+            ps::StepSounds               steps;
+            std::array<ps::FootScuff, 2> scuffs;
+            /// @brief What the last switch blends from, and the seconds it is still most of what is drawn.
+            int                          fromClip = -1;
+            double                       fromTime = 0.0;
+            float                        fromFor  = 0.0f;
+            int                          rootBone = 0;
             std::uint32_t      graphVariables = ~0u;   ///< the settings generation [GraphVariables] was last written at
             float              rate = 1.0f, rateVelocity = 0.0f;   ///< the node's own playback rate, while its speed is bound
             int                playingClip = -1;
             double             playingTime = 0;
+            /// @brief The child left running by itself at the last update, -1 = none, and how.
+            int                running = -1;
+            ps::ClipPlay       run;
+            /// @brief The live child that plays, -1 = the search does; the database whose live child has run out (LiveChild's `done`); the seconds it has played.
+            int                live = -1, liveDone = -1;
+            float              liveFor = 0.0f;
+            int                pushed = -1;     ///< the foot she last stood on alone, as LastDown has it: the one that pushed her off
             std::uint32_t      windupClipGen = 0;   ///< the jump wind-up (ch::takeoff::Generation) the playing clip was switched to for
         };
         constexpr float  kDatabaseRetry = 1.0f;   ///< seconds between asking for a database not built yet
@@ -565,15 +609,51 @@ namespace CB::feature {
         /// @note  A node that comes back restarts through its own activate (RunMatcher's restart), not on a clock: the wall
         ///        clock also ran through pauses and menus, and every unpause reset the matcher and popped.
         constexpr double kSlotDrop      = 300.0;
+        /// @brief Seconds after the character's last node ran within which an activating node carries on its playback.
+        /// @note  The PoseSearchBFR references (1hm_locomotion, magicbehavior, mt_behavior, sprintbehavior) are NOT separate
+        ///        nodes. The loader hands every reference to one path the same hkbBehaviorGraph (BSResourceAssetLoader::Load
+        ///        140bc4d30, assigned to each reference by 140bc9070), and a character clones each template node once (its
+        ///        root's template-to-clone map; collectNodesLeafFirst 140ad6ce0 reuses a template's entry). So an actor has
+        ///        one node per template, and an activation is that same node coming back: no reference was active for an
+        ///        update (a state change without a blend), or a parent reset its subtree. Its own slot still holds what it
+        ///        played; another slot hands over only when the graph was rebuilt (3D reload: new clones). Past the window
+        ///        the character left locomotion (a jump, a ride): what played then no longer shows.
+        /// @warning Not what the log shows (2026-12-17): nearly every activation is another node's address, so count on no node coming back.
+        constexpr double kHandoffWindow = 0.25;
+
+        /// @brief Gives `to` what `from` plays: the matcher (clip, time, pending pick, search clock), the node's rate and
+        ///        the inputs it last saw (so the handoff raises no interrupt).
+        /// @pre   Both are one character's over the same database; a character updates on one thread at a time.
+        void HandOver(const MatchSlot& from, MatchSlot& to)
+        {
+            to.matcher       = from.matcher;
+            to.playingClip   = from.playingClip;
+            to.playingTime   = from.playingTime;
+            to.rate          = from.rate;
+            to.rateVelocity  = from.rateVelocity;
+            to.before        = from.before;
+            to.windupClipGen = from.windupClipGen;
+            to.pushed        = from.pushed;
+            to.fromClip = from.fromClip, to.fromTime = from.fromTime, to.fromFor = from.fromFor;
+        }
+
+        struct SlotTable {
+            std::mutex                                                 lock;
+            std::unordered_map<const void*, std::shared_ptr<MatchSlot>> slots;
+            std::uint32_t                                              calls = 0;
+        };
+        SlotTable& Slots()
+        {
+            static SlotTable* t = new SlotTable;
+            return *t;
+        }
 
         /// @brief `node`'s slot: a clone is one character's, and a character may hold several nodes, each with its own database.
         /// @note  A character updates on one thread at a time and different ones update in parallel, so the table's lock
         ///        covers finding a slot and nothing done with it.
         std::shared_ptr<MatchSlot> SlotOf(const void* node, const RE::Actor*)
         {
-            static std::mutex                                                lock;
-            static std::unordered_map<const void*, std::shared_ptr<MatchSlot>> slots;
-            static std::uint32_t                                             calls = 0;
+            auto& [lock, slots, calls] = Slots();
             const auto       now = Clock::now();
             std::scoped_lock held(lock);
             auto&            slot = slots[node];
@@ -583,6 +663,18 @@ namespace CB::feature {
             if (++calls % 600 == 0)
                 std::erase_if(slots, [&](const auto& kv) { return std::chrono::duration<double>(now - kv.second->used).count() > kSlotDrop; });
             return out;
+        }
+
+        /// @brief Says once whether a clip has taken this frame's step before its node is updated, and the first times one did not run as it was told.
+        void TellOrder(const MatchSlot& s, double at, float timestep, bool ranOn)
+        {
+            static std::atomic<bool> told{ false };
+            if (timestep > 0.0f && s.run.start && s.run.speed > 0.1f && !told.load(std::memory_order_relaxed) && !told.exchange(true))
+                LOG_INFO("motion matching: a clip started at {:.4f} s is at {:.4f} s a frame of {:.4f} s later: {}", s.run.time, at, timestep,
+                         at > s.run.time + 1.0e-5 ? "it is updated before its node" : "its node is updated before it");
+            static std::atomic<int> stuck{ 0 };
+            if (!ranOn && timestep > 0.0f && stuck.fetch_add(1, std::memory_order_relaxed) < 20)
+                LOG_INFO("motion matching: clip {} was left at {:.3f} s x{:.2f} and is at {:.3f} s - started again", s.running, s.run.time, s.run.speed, at);
         }
 
         using platform::game::ActorOf;
@@ -602,11 +694,15 @@ namespace CB::feature {
             float airVz = 0;          ///< the vertical speed on the latest airborne frame, game units/s
             float airSpan = 0;        ///< seconds the movement mode has said air without a break (the latest air time)
             bool  wasAirborne = false;
+            bool  climbed = false;    ///< on the latest airborne frame she had hold of something
             bool  walkedOff = false;  ///< this air time began without a jump, and none has come since (MM_WalkedOff)
             float airFor = 0;         ///< seconds the controller has been airborne without a break
             float landedFor = -1;     ///< seconds since touching down, -1 = not landed since the last air time
+            float downFor = -1;       ///< the same, after however short a time in the air (NoteLanding)
             bool  heavy = false;
             float turnHold = 0;       ///< seconds ShouldTurnInPlace stays raised
+            ps::InputSteadying steady;    ///< SteadyInputs' gait hold
+            ps::LandingSteadying landing; ///< SteadyTimeToLand's held landing
             float slideExitHold = 0;  ///< seconds MM_SlidePhase still reads Exiting
             bool  traversing = false;     ///< the traversal node ran without the motion matching node, until either changes
             float traversedHold = 0;      ///< seconds MM_JustTraversed may still read true
@@ -620,19 +716,29 @@ namespace CB::feature {
             Playback          shown;
             /// @note `shown.clip` indexes this and no other: characters run different nodes, and g_db is whichever the player ran last.
             const Database*   shownDb = nullptr;
+            std::string       stepNode;            ///< the step state's node that last showed a clip, and which (the log's)
+            int               stepClip = -1;
             Clock::time_point shownAt{};
-            /// @brief RootTurn's alone (the frame hook): the clip and root yaw it read last.
-            struct TurnRead {
-                const Database* db   = nullptr;
-                int             clip = -1;
-                double          time = 0;
-                float           yaw  = 0;
-            } turnRead;
-            /// @brief The predictor's latest query, which the frame hook turns into graph variables.
+            float             shownRate = 1.0f;   ///< clip seconds a second
+            /// @brief The activation of the node that shows `shown`, and whether it is a Traversal node. In a blend both states' nodes run; the one
+            ///        entered last owns what she shows, the other's writes are passed over (Owns).
+            Clock::time_point shownSince{};
+            bool              shownTraversal = false;
+            /// @brief What the graph shows, the frame's own (MatchStep::nextClip, nextTime), and how its root went to get there.
+            Playback          drawn;
+            const Database*   drawnDb = nullptr;
+            hky::locomotion::RootAsk ask;
+            std::vector<ps::BoneDown> contacts;   ///< with `drawn`: ContactsOf
+            std::optional<ps::BodyAsk> body;      ///< likewise: BodyAskOf
+            std::optional<ps::SlopeAsk> slope;    ///< likewise: SlopeAskOf
+            /// @brief The predictor's latest query, which the character's query object is filled from (FillQuestion).
             std::mutex        queryLock;
             ch::motion::Query query;
             bool              queryValid = false;
             Clock::time_point queryAt{};
+            float             down = 0;           ///< with the query: Question::down and downAsked
+            bool              downAsked = false;
+            std::atomic<std::uint64_t> frame{ 0 };   ///< movement frames it has had: 0 = nobody drives it
             /// @brief The predictor's landing time (SetTimeToLand), read by the frame hook's MM_TimeToLand while airborne.
             std::atomic<float> timeToLand{ controller::motion::kNoLanding };
             /// @brief The movement model's distances for distance matching (DistancesOf).
@@ -643,10 +749,18 @@ namespace CB::feature {
             ///        matching) last ran for this character, steady_clock ticks (0 = never): RunMatcher writes them, the
             ///        frame hook's JustTraversed reads them.
             std::atomic<Clock::rep> traversalAt{ 0 }, matchingAt{ 0 };
-            /// @brief The frame hook's alone: the inputs as of the previous frame, what they remember, and whether it switched the graph on.
+            /// @brief The slot of the node that last ran for this character and when (RunMatcher), so a node activating right
+            ///        after carries on what it played (HandOver).
+            std::mutex                 handoffLock;
+            std::shared_ptr<MatchSlot> lastSlot;
+            Clock::time_point          lastAt{};
+            /// @brief The frame hook's alone: the inputs as of the previous frame, and what they remember.
             Inputs            inputs = InitialInputs();
             InputMemory       memory;
-            bool              enabled = false;
+            /// @brief Whether the frame hook switched the graph on; OnChoose reads it from the job that plans the path.
+            std::atomic<bool> enabled{ false };
+            /// @brief When a sheathe is to be cut short (FreeHands; steady_clock ticks, 0 = none), and when that is given up.
+            std::atomic<Clock::rep> cutAt{ 0 }, cutUntil{ 0 };
         };
 
         struct CharacterTable {
@@ -661,6 +775,20 @@ namespace CB::feature {
             std::unique_ptr<CharacterMatch>& match = t.byActor[actor];
             if (!match) match = std::make_unique<CharacterMatch>();
             return *match;
+        }
+
+        /// @return whether node `s` may write what `match` shows: the node entered last owns it (a blend runs both states' nodes), and any
+        ///         node does once the owner has shown nothing for a tenth of a second (it has stopped).
+        /// @note  Called under `match.shownLock`.
+        bool Owns(const CharacterMatch& match, const MatchSlot& s)
+        {
+            return s.activatedAt >= match.shownSince || std::chrono::duration<double>(Clock::now() - match.shownAt).count() > 0.1;
+        }
+
+        bool IsMatching(const RE::Actor* actor)
+        {
+            const Clock::rep t = MatchOf(actor->GetFormID()).matchingAt.load(std::memory_order_relaxed);
+            return t != 0 && Clock::now() - Clock::time_point(Clock::duration(t)) < kNodeRecent;
         }
 
         /// @brief `actor`'s character controller's vertical speed, game units/s (0 without one).
@@ -689,15 +817,16 @@ namespace CB::feature {
             const mv::Input& in     = snap.input;
             ps::MovementInputs(s, in, snap.caps, snap.profile, snap.px, snap.py, playingPivots, io);
             const auto* cc = player->GetCharController();
+            /// @note The body's velocity (the controller's), which follows the model through the ground velocity spring:
+            ///       what the character actually slides at, so what a stop or pivot clip is played by.
+            float bodyVx = s.vx, bodyVy = s.vy;
+            if (cc) {
+                ::hkVector4 v;
+                const_cast<::bhkCharacterController*>(reinterpret_cast<const ::bhkCharacterController*>(cc))->GetLinearVelocityImpl(v);
+                bodyVx = v(0) * kGameUnitsPerHavok, bodyVy = v(1) * kGameUnitsPerHavok;
+            }
+            ps::SteadyInputs(m.steady, s, in, std::hypot(bodyVx, bodyVy), dt, io, snap.profile.reverseAngle <= 0.0f);
             {
-                /// @note The body's velocity (the controller's), which follows the model through the ground velocity spring:
-                ///       what the character actually slides at, so what a stop or pivot clip is played by.
-                float bodyVx = s.vx, bodyVy = s.vy;
-                if (cc) {
-                    ::hkVector4 v;
-                    const_cast<::bhkCharacterController*>(reinterpret_cast<const ::bhkCharacterController*>(cc))->GetLinearVelocityImpl(v);
-                    bodyVx = v(0) * kGameUnitsPerHavok, bodyVy = v(1) * kGameUnitsPerHavok;
-                }
                 const ch::motion::Distances d{ ps::PredictStopDistance(s, in, snap.caps, snap.profile, snap.px, snap.py, bodyVx, bodyVy),
                                                ps::PredictPivotDistance(s, in, snap.caps, snap.profile, snap.px, snap.py, bodyVx, bodyVy),
                                                std::hypot(bodyVx, bodyVy) };
@@ -713,7 +842,10 @@ namespace CB::feature {
             const auto* body    = reinterpret_cast<const ::bhkCharacterController*>(cc);
             /// @note A pending wind-up counts too (the player's): the jump starts then play from their first frame.
             const bool  jumping = cc && (cc->context.currentState == RE::hkpCharacterStateType::kJumping || (body->m_flags & ch::kJumping) != 0 ||
-                                        (player->IsPlayerRef() && ch::takeoff::Pending()));
+                                        (player->IsPlayerRef() && (ch::takeoff::Pending() || ch::hang::Busy())));
+            /// @note On her way to a hold she is off the ground from the first step: her stick is not asked then, and waiting for kAirDebounce read her as
+            ///       one who stands, so a turn on the spot played in mid leap.
+            const bool  holds   = player->IsPlayerRef() && ch::hang::Holding();
             m.airFor            = in.airborne ? m.airFor + dt : 0.0f;
             const bool air      = jumping || (in.airborne && (m.airFor >= kAirDebounce || vz <= -kFallingSpeed));
             io[kMovementMode]   = air ? 1 : 0;
@@ -725,8 +857,10 @@ namespace CB::feature {
                 m.airSpan   = m.wasAirborne ? m.airSpan + dt : dt;
                 m.airVz     = vz;
                 m.landedFor = -1.0f;
+                m.climbed   = holds;
             } else if (m.wasAirborne) {
-                const bool fell = m.airSpan >= kLandMinAir || std::fabs(m.airVz) >= kFallingSpeed;
+                /// @note She climbed up off a hold: she put her feet there, and landed on nothing.
+                const bool fell = !m.climbed && (m.airSpan >= kLandMinAir || std::fabs(m.airVz) >= kFallingSpeed);
                 m.landedFor     = fell ? 0.0f : -1.0f;
                 m.heavy         = std::fabs(m.airVz) >= kHeavyLandSpeed;
             } else if (m.landedFor >= 0.0f) {
@@ -741,6 +875,7 @@ namespace CB::feature {
             const bool landed = m.landedFor >= 0.0f && m.landedFor < kLandHold;
             io[kJustLandedLight] = landed && !m.heavy;
             io[kJustLandedHeavy] = landed && m.heavy;
+            io.real[ps::kLandSpeed] = landed ? std::fabs(m.airVz) : 0.0f;
 
             io[kShouldTurnInPlace] = ps::ShouldTurnInPlace(m.turnHold, moving, ps::TurnIntent(s), s.yaw, g_searchInterval.load(std::memory_order_relaxed), dt);
 
@@ -762,7 +897,9 @@ namespace CB::feature {
                 io[kJustTraversed] = m.traversedHold > 0.0f && ps::RequestTurnAngle(s, in) <= kTraversedTurn ? 1 : 0;
             }
             io[kDatabaseLOD]          = DatabaseLod();
-            io.real[kTimeToLand]      = air ? match.timeToLand.load(std::memory_order_relaxed) : 0.0f;
+            io.real[kTimeToLand] = air ? ps::SteadyTimeToLand(m.landing, match.timeToLand.load(std::memory_order_relaxed), controller::motion::kNoLanding, dt)
+                                       : 0.0f;
+            if (!air) m.landing = ps::LandingSteadying{};
             return true;
         }
 
@@ -797,6 +934,21 @@ namespace CB::feature {
             for (int i = 0; i < kRealInputs; ++i) ch::SetGraphFloat(player, realNames[i], in.real[i]);
         }
 
+        /// @brief In how many seconds a foot comes down, while she is in the air, and for a moment after how long it has been (below 0); else nothing is asked.
+        /// @note  Nothing else tells the search when she lands: it took the frame of a landing whose pose was nearest, and that was as often the wrong foot as
+        ///        the right one, or well into the clip (measured offline, 2026-12-16).
+        void NoteLanding(CharacterMatch& match, float dt)
+        {
+            constexpr float  kMoment = 0.15f;   ///< the search that answers the landing may come an update later
+            InputMemory&     m       = match.memory;
+            const Inputs&    in      = match.inputs;
+            const bool       air     = in[kMovementMode] == 1;
+            m.downFor = air ? 0.0f : m.downFor >= 0.0f && m.downFor < kMoment ? m.downFor + dt : -1.0f;
+            std::scoped_lock lock(match.queryLock);
+            match.down      = air ? (std::min)(in.real[kTimeToLand], static_cast<float>(hky::anim::kContactCap)) : -m.downFor;
+            match.downAsked = controller::motion::FreeFoot() && m.downFor >= 0.0f;
+        }
+
         /// @brief The chooser's inputs as `actor`'s graph holds them; one it cannot read keeps its value in `in`.
         void ReadInputs(RE::Actor* actor, Inputs& in)
         {
@@ -813,91 +965,11 @@ namespace CB::feature {
             for (int i = 0; i < kRealInputs; ++i) ch::GetGraphFloat(actor, realNames[i], in.real[i]);
         }
 
-        /// @brief The query's graph variables.
-        /// @note Each sample is two VECTOR3 variables: where (x, y, facing in radians) and how (vx, vy, height). Samples
-        ///       0-4 are MM_Future0-4 and MM_FutureMotion0-4, at kAhead's times; 5-9 MM_Past0-4 and MM_PastMotion0-4;
-        ///       10 (kNow) MM_Now and MM_NowMotion.
-        struct QueryNames {
-            RE::BSFixedString have{ "MM_HaveQuery" }, rate{ "MM_PlayRate" }, desired{ "MM_Desired" };
-            std::array<RE::BSFixedString, hky::anim::features::kQuerySamples> where, how;
-            QueryNames()
-            {
-                constexpr int ahead = static_cast<int>(hky::anim::features::kAhead.size());
-                for (int s = 0; s < hky::anim::features::kSamples; ++s) {
-                    const bool        future = s < ahead;
-                    const std::string k      = std::to_string(future ? s : s - ahead);
-                    where[s] = RE::BSFixedString((future ? "MM_Future" : "MM_Past") + k);
-                    how[s]   = RE::BSFixedString((future ? "MM_FutureMotion" : "MM_PastMotion") + k);
-                }
-                where[hky::anim::features::kNow] = RE::BSFixedString("MM_Now");
-                how[hky::anim::features::kNow]   = RE::BSFixedString("MM_NowMotion");
-            }
-        };
-        const QueryNames& QueryVariables()
+        /// @return whether the predictor has a query for the character: its stopping (it stepped none for kQueryStale) is none
+        /// @pre    `match.queryLock` is held
+        bool HasQuery(const CharacterMatch& match)
         {
-            static const QueryNames names;
-            return names;
-        }
-
-        /// @brief The predictor's latest query as the character's graph variables, and the playback rate.
-        /// @return whether there is a query: the predictor's stopping (it stepped no query for kQueryStale) is none.
-        bool WriteQuery(RE::Actor* player, CharacterMatch& match)
-        {
-            const QueryNames& names = QueryVariables();
-            ch::motion::Query q;
-            bool              have = false;
-            {
-                std::scoped_lock lock(match.queryLock);
-                have = match.queryValid && std::chrono::duration<double>(Clock::now() - match.queryAt).count() < kQueryStale;
-                q    = match.query;
-            }
-            ch::SetGraphBool(player, names.have, have);
-            if (!have) return false;
-            /// @note A graph whose bundle predates MM_Now does not declare it: those writes are no-ops.
-            RE::NiPoint3 p;
-            for (std::size_t s = 0; s < q.samples.size(); ++s) {
-                const auto& t = q.samples[s];
-                p = { t.x, t.y, std::atan2(-t.dirX, t.dirY) };
-                ch::SetGraphPoint(player, names.where[s], p);
-                p = { t.vx, t.vy, t.z };
-                ch::SetGraphPoint(player, names.how[s], p);
-            }
-            p = { q.desiredX, q.desiredY, 0.0f };
-            ch::SetGraphPoint(player, names.desired, p);
-            return true;
-        }
-
-        /// @brief The query and playback rate as `actor`'s graph holds them.
-        void ReadQuery(RE::Actor* actor, ps::MatchRequest& out)
-        {
-            const QueryNames& names = QueryVariables();
-            float             rate  = 0.0f;
-            /// @note A graph just activated may hold its declared 0.
-            if (ch::GetGraphFloat(actor, names.rate, rate) && rate > 0.0f) out.rate = rate;
-            bool have = false;
-            if (!ch::GetGraphBool(actor, names.have, have) || !have) return;
-            RE::NiPoint3 p;
-            for (std::size_t s = 0; s < out.samples.size(); ++s) {
-                auto& t = out.samples[s];
-                /// @note Without MM_Now (a bundle built before it), t=0 reads between its neighbours, as it did before.
-                ///       kNow is the last sample, so they are read by then.
-                const bool now = s == static_cast<std::size_t>(hky::anim::features::kNow);
-                if (!ch::GetGraphPoint(actor, names.where[s], p)) {
-                    if (!now) return;
-                    t = ps::NowBetween(out.samples);
-                    continue;
-                }
-                t.x = p.x, t.y = p.y, t.dirX = -std::sin(p.z), t.dirY = std::cos(p.z);
-                if (!ch::GetGraphPoint(actor, names.how[s], p)) {
-                    if (!now) return;
-                    t = ps::NowBetween(out.samples);
-                    continue;
-                }
-                t.vx = p.x, t.vy = p.y, t.z = p.z;
-            }
-            if (!ch::GetGraphPoint(actor, names.desired, p)) return;
-            out.desiredX = p.x, out.desiredY = p.y;
-            out.haveQuery = true;
+            return match.queryValid && std::chrono::duration<double>(Clock::now() - match.queryAt).count() < kQueryStale;
         }
 
         std::string ActiveNames(const Database& db, const std::vector<char>& active)
@@ -963,13 +1035,21 @@ namespace CB::feature {
             /// @note An NPC its frame driver has let go (it sat down, mounted, died) goes back to the graph's own locomotion.
             const auto* character = reinterpret_cast<const ::bhkCharacterController*>(actor->GetCharController());
             if (!player && !ch::IsManagedNpc(character)) {
-                if (match.enabled) ch::SetGraphInt(actor, enableName, 0), match.enabled = false;
+                if (!match.enabled) return;
+                ch::SetGraphInt(actor, enableName, 0);
+                match.enabled = false;
+                /// @note Where the graph blocks moveStop while this is on, one that stands is still in its walking state, and the stop it
+                ///       missed does not come again: vanilla's walk then plays on at no speed. Told once more, it stands.
+                constexpr float kStands = 10.0f;
+                if (out->speed < kStands) platform::physics::GameGraph(actor).SendEvent("moveStop");
                 return;
             }
 
             /// @note The node masks what a Pivots database's playing frame rules out (NodeInputs): the controller never reads it.
             ComputeInputs(actor, match, deltaTime, false, match.inputs);
             WriteInputs(actor, match.inputs);
+            NoteLanding(match, deltaTime);
+            match.frame.fetch_add(1, std::memory_order_acq_rel);
             {
                 static const RE::BSFixedString toStop("MM_DistanceToStop"), toPivot("MM_DistanceToPivot");
                 ch::motion::Distances d;
@@ -980,13 +1060,39 @@ namespace CB::feature {
             }
 
             /// @note Until there is a query to search with, MM_Enable stays at its declared 0: vanilla locomotion plays.
-            if (!WriteQuery(actor, match)) return;
+            {
+                std::scoped_lock lock(match.queryLock);
+                if (!HasQuery(match)) return;
+            }
             ch::SetGraphInt(actor, enableName, 1);
             match.enabled = true;
         }
 
         [[maybe_unused]] const bool s_subscribed =
             Frame::Subscribe(&OnFrame, hooks::Priority::Normal, "CharMotionMatching", "char_motion_matching");
+
+        /// @brief An NPC that motion matches gets none of the AI's canned starts, stops and turns: those clips would play
+        ///        over the search, which has starts, stops and turns of its own.
+        /// @note  What it would have turned by goes to the movement model (WantFacing), for the search's own turns.
+        /// @note  Refusing is an answer vanilla knows (a race with no such clip): the path is walked without one, so the
+        ///        AI's heading and speed reach the frame hook as they do for the rest of the way.
+        bool OnChoose(Choose::Next next, RE::IMovementSelectIdle* chooser, const void* request, void* filter, void* picked)
+        {
+            RE::Actor* npc = chooser ? MatchingNpcOf(static_cast<RE::MovementControllerNPC*>(chooser)) : nullptr;
+            if (!npc || !MatchOf(npc->GetFormID()).enabled.load(std::memory_order_relaxed)) return next(chooser, request, filter, picked);
+            using Request = game::SelectIdleRequest;
+            const Request& asked = *static_cast<const Request*>(request);
+            if (asked.kind != Request::Kind::PathStart && asked.kind != Request::Kind::PathEnd) return next(chooser, request, filter, picked);
+            mv::WantFacing(npc->GetFormID(), npc->GetHeading(false) + asked.turn[2]);
+            static std::atomic<int> logged{ 0 };
+            if (logged.fetch_add(1, std::memory_order_relaxed) < 40)
+                LOG_INFO("motion matching: {} {} without the AI's canned clip, {:.0f} deg to turn, {:.0f}/s now and {:.0f}/s wanted", npc->GetName(),
+                         asked.kind == Request::Kind::PathStart ? "sets off" : "arrives", asked.turn[2] * 57.29578f,
+                         std::hypot(asked.velocity[0], asked.velocity[1], asked.velocity[2]), asked.wanted[1]);
+            return false;
+        }
+
+        [[maybe_unused]] const bool s_chooseSubscribed = Choose::Subscribe(&OnChoose, hooks::Priority::Normal, "CharMotionMatching NPC clips", "npc_controller");
 
         /// @brief How often clips are sampled, every character's: the engine samples every active clip each frame (its
         ///        generate walk ignores a child's skip-generate flag), so this is what keeping a node's children active costs.
@@ -1056,6 +1162,77 @@ namespace CB::feature {
 
     void controller::motion::SetTimeToLand(RE::FormID actor, float seconds) { MatchOf(actor).timeToLand.store(seconds, std::memory_order_relaxed); }
 
+    namespace {
+        std::atomic<bool>& FreeFootFlag()
+        {
+            static std::atomic<bool> on{ core::debug::FlagOn("char_free_foot") };
+            return on;
+        }
+    }
+    bool controller::motion::FreeFoot() { return FreeFootFlag().load(std::memory_order_relaxed); }
+    void controller::motion::SetFreeFoot(bool on)
+    {
+        if (FreeFootFlag().exchange(on, std::memory_order_relaxed) == on) return;
+        core::debug::SetValue("Character", "bFreeFoot", on ? "true" : "false");
+        LOG_INFO("config: landing on the free foot is {}", on ? "on" : "off");
+    }
+
+    bool controller::motion::PlayerFeet(hky::locomotion::FeetPlaying& out)
+    {
+        if (!g_db.load(std::memory_order_acquire)) return false;
+        CharacterMatch&  match = MatchOf(ch::move::kPlayerId);
+        std::scoped_lock lock(match.shownLock);
+        if (!match.shownDb || match.shown.clip < 0) return false;
+        const Clip&  c   = match.shownDb->clips[static_cast<std::size_t>(match.shown.clip)];
+        const double ago = std::chrono::duration<double>(Clock::now() - match.shownAt).count();
+        if (!c.feet.Has() || ago > 0.25) return false;
+        out.feet = &c.feet, out.dt = c.dt, out.loop = c.loopPeriod, out.end = c.End(), out.rate = match.shownRate;
+        out.time = match.shown.time + ago * match.shownRate;
+        if (c.loopPeriod > 0.0) out.time = std::fmod(out.time, c.loopPeriod);
+        return true;
+    }
+
+    bool controller::motion::AskOf(RE::FormID actor, hky::locomotion::RootAsk& out)
+    {
+        if (!g_db.load(std::memory_order_acquire)) return false;
+        CharacterMatch&  match = MatchOf(actor);
+        std::scoped_lock lock(match.shownLock);
+        if (!match.drawnDb || std::chrono::duration<double>(Clock::now() - match.shownAt).count() > 0.1) return false;
+        out = match.ask;
+        return true;
+    }
+
+    bool controller::motion::ContactsOf(RE::FormID actor, std::vector<ps::BoneDown>& out)
+    {
+        out.clear();
+        if (!g_db.load(std::memory_order_acquire)) return false;
+        CharacterMatch&  match = MatchOf(actor);
+        std::scoped_lock lock(match.shownLock);
+        if (!match.drawnDb || std::chrono::duration<double>(Clock::now() - match.shownAt).count() > 0.1) return false;
+        out = match.contacts;
+        return !out.empty();
+    }
+
+    bool controller::motion::BodyAskOf(RE::FormID actor, ps::BodyAsk& out)
+    {
+        if (!g_db.load(std::memory_order_acquire)) return false;
+        CharacterMatch&  match = MatchOf(actor);
+        std::scoped_lock lock(match.shownLock);
+        if (!match.drawnDb || !match.body || std::chrono::duration<double>(Clock::now() - match.shownAt).count() > 0.1) return false;
+        out = *match.body;
+        return true;
+    }
+
+    bool controller::motion::SlopeAskOf(RE::FormID actor, ps::SlopeAsk& out)
+    {
+        if (!g_db.load(std::memory_order_acquire)) return false;
+        CharacterMatch&  match = MatchOf(actor);
+        std::scoped_lock lock(match.shownLock);
+        if (!match.drawnDb || !match.slope || std::chrono::duration<double>(Clock::now() - match.shownAt).count() > 0.1) return false;
+        out = *match.slope;
+        return true;
+    }
+
     std::string controller::motion::Describe()
     {
         if (!g_db.load(std::memory_order_acquire)) return "no database";
@@ -1077,35 +1254,6 @@ namespace CB::feature {
     }
 
 
-    bool controller::motion::RootTurn(RE::FormID actor, float& delta)
-    {
-        delta = 0.0f;
-        if (!On()) return false;
-        CharacterMatch&   match = MatchOf(actor);
-        Playback          p;
-        const Database*   db = nullptr;
-        Clock::time_point at;
-        {
-            std::scoped_lock lock(match.shownLock);
-            p  = match.shown;
-            db = match.shownDb;
-            at = match.shownAt;
-        }
-        auto&       last  = match.turnRead;
-        const bool  fresh = db && p.clip >= 0 && p.clip < static_cast<int>(db->clips.size()) &&
-                           std::chrono::duration<double>(Clock::now() - at).count() < kRootTurnStale;
-        const Clip* c     = fresh ? &db->clips[p.clip] : nullptr;
-        const bool  turns = c && c->database >= 0 && db->databases[c->database].rootTurns;
-        const std::optional<float> yaw = turns ? ps::ClipRootYaw(*c, p.time) : std::nullopt;
-        if (!yaw) {
-            last = {};
-            return false;
-        }
-        if (last.db == db && last.clip == p.clip && p.time >= last.time && p.time - last.time <= kRootTurnStep) delta = *yaw - last.yaw;
-        last = { db, p.clip, p.time, *yaw };
-        return true;
-    }
-
     void controller::motion::Publish(RE::FormID actor, const Query& q)
     {
         CharacterMatch&  match = MatchOf(actor);
@@ -1124,27 +1272,145 @@ namespace CB::feature {
 
     namespace {
 
-        /// @brief The values `binds` names, from `actor`'s graph variables: each bound trajectory sample's query into
-        ///        `given` (the channels' space), each bound weight and blend into `weightValues` and `blends`.
+        /// @brief A channel that reads an object, and the one this character has there.
+        struct Source {
+            const ch::motion::SourceBind* bind = nullptr;
+            ch::motion::Question*         question = nullptr;
+        };
+
+        /// @brief What `node`'s channels ask of this character, each from the object its source is bound to, filled for this frame.
+        /// @param out the objects found, in the channels' order; a channel whose variable holds none is left out
+        void ReadSources(const ::hkbContext& context, RE::Actor* actor, ch::motion::NodeBinds& binds, std::vector<Source>& out)
+        {
+            out.clear();
+            for (ch::motion::SourceBind& b : binds.sources) {
+                ch::motion::Question* q = ch::motion::QuestionOf(context, b.variable, b.at);
+                if (!q) {
+                    static std::atomic<int> warned{ 0 };
+                    if (warned.fetch_add(1, std::memory_order_relaxed) < 8)
+                        LOG_WARN("motion matching: '{}' holds no query object for {} yet - a CBPoseSearchQueryModifier in the character's graph has to be bound to it",
+                                 b.variable, actor->GetName());
+                    continue;
+                }
+                ch::motion::FillQuestion(actor, *q);
+                out.push_back({ &b, q });
+            }
+        }
+
+        /// @brief Puts the event `name` into the queue `context`'s node runs with, as a clip's trigger does.
+        /// @note  Not Actor::NotifyAnimationGraph: that hands an event to the graph's nodes alone. What listens outside (footsteps, sounds) hears only what was
+        ///        in the queue (BShkbAnimationGraph's drain of it, 0x140bb0460).
+        /// @note  The queue holds external ids, which the character's root graph maps its own to.
+        /// @return false when the root graph declares no such event
+        bool Raise(const ::hkbContext& context, const char* name)
+        {
+            const ::hkbBehaviorGraph*           root  = context.m_character ? context.m_character->m_behaviorGraph : nullptr;
+            const ::hkbBehaviorGraphData*       data  = root ? root->m_data.val() : nullptr;
+            const ::hkbBehaviorGraphStringData* names = data ? data->m_stringData.val() : nullptr;
+            ::hkbEventQueue*                    queue = context.m_character ? context.getEventQueue() : nullptr;
+            if (!names || !queue) return false;
+            int id = -1;
+            for (int i = 0; i < names->m_eventNames.getSize() && id < 0; ++i)
+                if (const char* n = names->m_eventNames[i].cString(); n && std::strcmp(n, name) == 0) id = i;
+            if (id < 0) return false;
+            if (const ::hkbSymbolIdMap* map = root->m_eventIdMap.val()) id = map->m_internalToExternalMap[id];
+            queue->enqueue(::hkbEvent(id, nullptr, nullptr));
+            return true;
+        }
+
+        /// @brief A foot that comes down is heard: the event a vanilla clip has at that moment, and everything after it (the boots, the ground, who hears it)
+        ///        is the game's.
+        void Footsteps(const ::hkbContext& context, RE::Actor* actor, MatchSlot& s, const std::vector<ps::BoneDown>& contacts, bool air, bool sprint, float dt)
+        {
+            std::array<std::optional<bool>, 2> down;
+            for (const ps::BoneDown& b : contacts)
+                for (std::size_t side = 0; side < 2; ++side)
+                    if (b.bone >= 0 && b.bone == s.feet[side]) down[side] = b.down;
+            const std::array<bool, 2> heard = s.steps.Step(down, air || actor->IsInMidair(), dt);
+            for (std::size_t side = 0; side < 2; ++side) {
+                if (!heard[side]) continue;
+                const char* name  = sprint ? (side ? "FootSprintRight" : "FootSprintLeft") : (side ? "FootRight" : "FootLeft");
+                const bool  asked = Raise(context, name);
+                static std::atomic<int> said{ 0 };
+                if (actor->IsPlayerRef() && said.fetch_add(1, std::memory_order_relaxed) < 6) LOG_INFO("footsteps: {}{}", name, asked ? "" : " is no event of her graph");
+            }
+            for (std::size_t side = 0; side < 2; ++side) {
+                const auto stray = CB::feature::limbhold::TakeStray(context.m_character, s.feet[side]);
+                const bool stays = stray && down[side].value_or(false) && !actor->IsInMidair();
+                if (!s.scuffs[side].Step(stays, stays ? stray->moved : 0.0f, stays ? stray->turned : 0.0f, dt)) continue;
+                const char* name  = side ? "FootScuffRight" : "FootScuffLeft";
+                const bool  asked = Raise(context, name);
+                static std::atomic<int> said{ 0 };
+                if (actor->IsPlayerRef() && said.fetch_add(1, std::memory_order_relaxed) < 12)
+                    LOG_INFO("footsteps: {}{}, it went {:.1f} units and {:.0f} degrees in the frame", name, asked ? "" : " is no event of her graph", stray->moved, stray->turned * 57.29578f);
+            }
+        }
+
+        /// @brief The values asked for, into `given` (the channels' space, NaN where nothing is): each channel's part of its object, then what is
+        ///        bound to a variable in its place; and each bound weight and blend into `weightValues` and `blends`.
         /// @note  By name, for this character: one channel or profile object serves every clone of the node.
-        void ReadBinds(RE::Actor* actor, const Database& db, const ch::motion::NodeBinds& binds, std::vector<std::vector<float>>& given,
-                       std::vector<std::vector<float>>& weightValues, std::vector<float>& blends)
+        /// @param asking  whose path `s`'s request already asks with: its channels read that
+        /// @param covers  she is drawn `offset` off the capsule: the places ahead are asked from there (AimFromDrawn)
+        /// @return whether a contact is asked for
+        bool ReadBinds(RE::Actor* actor, MatchSlot& s, const std::vector<Source>& sources, const ch::motion::Question* asking, bool covers,
+                       const hky::locomotion::RootTravel& offset, float catchUp, std::vector<std::vector<float>>& given)
         {
             namespace F = hky::anim::features;
-            constexpr float kNone = std::numeric_limits<float>::quiet_NaN();
-            if (!binds.samples.empty() && db.spaces.size() > 1) {
+            constexpr float              kNone = std::numeric_limits<float>::quiet_NaN();
+            constexpr float              kCap  = static_cast<float>(hky::anim::kContactCap);
+            const Database&              db    = *s.db;
+            const ch::motion::NodeBinds& binds = s.binds;
+            bool                         asked = false;
+            if (db.spaces.size() > 1) {
                 if (given.size() < db.spaces.size()) given.resize(db.spaces.size());
                 auto& out = given[1];
                 out.assign(static_cast<std::size_t>(db.spaces[1].dims), kNone);
+                const auto down = [&](const ps::ChannelSpan& span, float seconds) {
+                    asked = true;
+                    for (int e = 0; e < span.elements; ++e) out[span.first + e * span.width] = std::clamp(seconds, -kCap, kCap);
+                };
+                const auto spanOf = [&](int channel) { return channel >= 0 && channel < static_cast<int>(db.channels.size()) ? &db.channels[channel] : nullptr; };
+                /// @note What plays is the pose the search goes on from. With nothing playing (it starts over: off a ledge, out of another state) it is the
+                ///       one she was drawn in last.
+                const bool starts = !s.matcher.Plays();
+                for (const Source& from : sources) {
+                    const ps::ChannelSpan* span = spanOf(from.bind->channel);
+                    ch::motion::Question&  q    = *from.question;
+                    if (!span) continue;
+                    if (span->trajectory) {
+                        if (&q == asking || !q.have) continue;
+                        ps::QueryTrajectory path = q.path;
+                        if (covers) ps::AimFromDrawn(path, offset, catchUp);
+                        ps::GivePath(db, from.bind->channel, path, out);
+                    } else if (span->contact) {
+                        if (q.downAsked) down(*span, q.down);
+                    } else if (const auto at = std::find_if(s.poses.begin(), s.poses.end(), [&](const ps::PoseChannel& c) { return c.channel == from.bind->channel; });
+                               at != s.poses.end()) {
+                        q.pose.Watch(s.rootBone, s.poseBones);
+                        /// @note A part is asked with the rest of her, which its own clip does not show.
+                        if ((starts || s.part) && q.wantsPose) ps::GivePose(db, *at, q.pose, out);
+                    }
+                }
+                for (const ch::motion::ContactBind& b : binds.contacts) {
+                    const ps::ChannelSpan* span = spanOf(b.channel);
+                    RE::NiPoint3           p;
+                    if (span && span->contact && ch::GetGraphPoint(actor, b.variable, p) && p.z > 0.0f) down(*span, p.x);
+                }
+                /// @note A curve asked for by the graph: the clips whose curve is nearest it are nearest. Unbound or unset, it asks nothing.
+                for (const ch::motion::CurveBind& b : binds.curves) {
+                    const ps::ChannelSpan* span = spanOf(b.channel);
+                    if (float v = 0.0f; span && !span->trajectory && !span->contact && span->elements == 1 && ch::GetGraphFloat(actor, b.variable, v) && std::isfinite(v))
+                        out[span->first] = v;
+                }
                 for (const ch::motion::SampleBind& b : binds.samples) {
-                    if (b.channel < 0 || b.channel >= static_cast<int>(db.channels.size())) continue;
-                    const ps::ChannelSpan& span = db.channels[b.channel];
-                    if (!span.trajectory || b.sample >= span.elements) continue;
-                    const int    dim = span.first + b.sample * span.width;
+                    const ps::ChannelSpan* span = spanOf(b.channel);
+                    if (!span || !span->trajectory || b.sample >= span->elements) continue;
+                    const int    dim = span->first + b.sample * span->width;
                     RE::NiPoint3 p;
                     if (!ch::GetGraphPoint(actor, b.variable, p)) continue;
                     if (b.pose) {
-                        out[dim + F::kSamplePos] = p.x, out[dim + F::kSamplePos + 1] = p.y;
+                        const float share = covers ? hky::locomotion::CoveredBy(b.time, catchUp) : 0.0f;
+                        out[dim + F::kSamplePos] = p.x - offset.right * share, out[dim + F::kSamplePos + 1] = p.y - offset.ahead * share;
                         out[dim + F::kSampleFacing] = -std::sin(p.z), out[dim + F::kSampleFacing + 1] = std::cos(p.z);
                     } else {
                         /// @note The velocity, the height, then the velocity's direction, normalized as the rows are.
@@ -1156,18 +1422,52 @@ namespace CB::feature {
                     }
                 }
             }
-            weightValues.resize(binds.weights.size());
+            s.weightValues.resize(binds.weights.size());
             for (std::size_t p = 0; p < binds.weights.size(); ++p) {
-                weightValues[p].assign(binds.weights[p].size(), kNone);
+                s.weightValues[p].assign(binds.weights[p].size(), kNone);
                 for (std::size_t w = 0; w < binds.weights[p].size(); ++w)
-                    if (float v = 0.0f; !binds.weights[p][w].empty() && ch::GetGraphFloat(actor, binds.weights[p][w], v)) weightValues[p][w] = v;
+                    if (float v = 0.0f; !binds.weights[p][w].empty() && ch::GetGraphFloat(actor, binds.weights[p][w], v)) s.weightValues[p][w] = v;
             }
-            blends.assign(binds.blends.size(), kNone);
+            s.blends.assign(binds.blends.size(), kNone);
             for (std::size_t d = 0; d < binds.blends.size(); ++d)
-                if (float v = 0.0f; !binds.blends[d].empty() && ch::GetGraphFloat(actor, binds.blends[d], v)) blends[d] = v;
+                if (float v = 0.0f; !binds.blends[d].empty() && ch::GetGraphFloat(actor, binds.blends[d], v)) s.blends[d] = v;
+            return asked;
         }
 
     }  // namespace
+
+    void controller::motion::FillQuestion(RE::Actor* actor, Question& question)
+    {
+        CharacterMatch&     match = MatchOf(actor->GetFormID());
+        const std::uint64_t frame = match.frame.load(std::memory_order_acquire);
+        if (frame == question.frame) return;
+        question.frame = frame;
+        std::scoped_lock lock(match.queryLock);
+        question.have      = question.wantsPath && HasQuery(match);
+        question.downAsked = question.wantsContacts && match.downAsked;
+        question.down      = match.down;
+        if (question.have) question.path = match.query.samples, question.desiredX = match.query.desiredX, question.desiredY = match.query.desiredY;
+    }
+
+    void controller::motion::FreeHands(RE::Actor* actor, float seconds)
+    {
+        /// @brief Seconds before the hands are wanted that a sheathe is cut: they reach for the hold over the last of it.
+        constexpr float kCutBefore = 0.3f, kGiveUp = 1.0f;
+        if (!actor || !actor->AsActorState()->IsWeaponDrawn()) return;
+        const bool      heard = platform::physics::GameGraph(actor).SendEvent("HandsFree");
+        CharacterMatch& match = MatchOf(actor->GetFormID());
+        const auto      at    = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<float>((std::max)(seconds - kCutBefore, 0.0f)));
+        match.cutAt.store(at.time_since_epoch().count(), std::memory_order_relaxed);
+        match.cutUntil.store((at + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<float>(kGiveUp))).time_since_epoch().count(), std::memory_order_relaxed);
+        LOG_INFO("hands: '{}' wants them free in {:.2f} s - HandsFree {}", actor->GetName(), seconds, heard ? "heard" : "NOT heard by the graph");
+    }
+
+    void controller::motion::ForgetNode(const void* node)
+    {
+        SlotTable&       t = Slots();
+        std::scoped_lock held(t.lock);
+        t.slots.erase(node);
+    }
 
     int controller::motion::RunMatcher(const ::hkbContext& context, PoseSearchGenerator& node, float timestep, bool restart)
     {
@@ -1189,8 +1489,17 @@ namespace CB::feature {
             s.db = DatabaseFor(desc->spec, desc->rig);
             if (!s.db) return -1;
             s.binds      = std::move(desc->binds);
+            s.poses      = ps::PoseChannelsOf(desc->spec, desc->rig);
+            s.poseBones  = ps::BonesOf(s.poses);
+            s.contacts   = ps::ContactChannelsOf(desc->spec, desc->rig);
+            for (const ps::ContactChannel& c : s.contacts)
+                for (const int bone : c.bones)
+                    for (std::size_t side = 0; side < 2; ++side)
+                        if (desc->rig.bones[static_cast<std::size_t>(bone)].name == (side ? "NPC R Foot [Rft ]" : "NPC L Foot [Lft ]")) s.feet[side] = bone;
+            s.rootBone   = desc->spec.rootBone.empty() ? 0 : desc->rig.IndexOf(desc->spec.rootBone);
             s.speedBound = desc->speedBound;
             s.traversal  = desc->traversal;
+            s.part       = desc->part;
             s.chooser    = desc->chooser;
             s.compiled   = desc->spec.haveChooser ? ps::CompileChooser(*s.db, desc->spec.rows, desc->spec.fallback, [](const std::string& m) {
                 LOG_WARN("motion matching: {}", m);
@@ -1208,13 +1517,45 @@ namespace CB::feature {
         }
         const Database& db       = *s.db;
         const bool      isPlayer = actor == RE::PlayerCharacter::GetSingleton();
-        if (isPlayer) g_db.store(&db, std::memory_order_release);
+        if (isPlayer && !s.part) g_db.store(&db, std::memory_order_release);
         /// @note Which of the character's nodes run, for the frame hook's JustTraversed.
-        {
+        if (!s.part) {
             CharacterMatch& ran = MatchOf(actor->GetFormID());
             (s.traversal ? ran.traversalAt : ran.matchingAt).store(Clock::now().time_since_epoch().count(), std::memory_order_relaxed);
         }
-        if (restart) s.matcher.Restart();
+        /// @note An activation carries on the character's playback when one of its nodes (another, or this one) ran within
+        ///       kHandoffWindow over the same database: the clip, its time and the search's clock go on, so the node shows what
+        ///       was on screen. A restart has no pose to continue, and its first search may pick any frame of any clip the
+        ///       chooser allows (a crouch transition from the idles).
+        bool carried = false;
+        if (restart) {
+            s.activatedAt = Clock::now();
+            std::shared_ptr<MatchSlot> last;
+            Clock::time_point          lastAt{};
+            {
+                CharacterMatch&  match = MatchOf(actor->GetFormID());
+                std::scoped_lock lock(match.handoffLock);
+                last = match.lastSlot, lastAt = match.lastAt;
+            }
+            const double since = std::chrono::duration<double>(Clock::now() - lastAt).count();
+            if (!s.part && last && last->db == s.db && last->playingClip >= 0 && since <= kHandoffWindow) {
+                if (last.get() != &s) HandOver(*last, s);
+                carried = true;
+            } else {
+                s.matcher.Restart();
+                s.fromFor = 0.0f;
+                s.steps.Clear();
+            }
+            s.live = -1;
+            s.running = -1;
+            static std::atomic<int> handoffs{ 0 };
+            if (isPlayer && handoffs.fetch_add(1, std::memory_order_relaxed) < 200)
+                LOG_INFO("motion matching: node {} activates - {}", static_cast<const void*>(&node),
+                         carried ? std::format("carries on clip {} at {:.3f} s from node {} ({:.3f} s ago)", s.playingClip, s.playingTime,
+                                               last.get() == &s ? "itself" : "another", since)
+                         : last  ? std::format("restarts (the last node ran {:.3f} s ago{})", since, last->db != s.db ? " over another database" : "")
+                                 : std::string("restarts (no node ran before)"));
+        }
         CB_ZONE(zone, "MM node");
         if (const std::uint32_t generation = core::debug::Generation(); restart || s.graphVariables != generation) {
             s.graphVariables = generation;
@@ -1232,19 +1573,63 @@ namespace CB::feature {
         const bool       inputsChanged = ps::InputsInterrupt(s.before, in);
         s.before                       = in;
         ps::MatchRequest request;
-        ReadQuery(actor, request);
-        if (!node.m_haveQuery) request.haveQuery = false;
-        ReadBinds(actor, db, s.binds, request.given, s.weightValues, s.blends);
+        /// @note A graph just activated may hold its declared 0.
+        static const RE::BSFixedString rateName("MM_PlayRate");
+        if (float rate = 0.0f; ch::GetGraphFloat(actor, rateName, rate) && rate > 0.0f) request.rate = rate;
+        /// @note The search as a whole (its gates, when it is forced, what the rate covers) asks with the first path a channel reads.
+        std::vector<Source> sources;
+        ReadSources(context, actor, s.binds, sources);
+        const Question* asking = nullptr;
+        for (const Source& from : sources)
+            if (const int channel = from.bind->channel; !asking && channel < static_cast<int>(db.channels.size()) && db.channels[channel].trajectory && from.question->have)
+                asking = from.question;
+        if (asking) request.samples = asking->path, request.desiredX = asking->desiredX, request.desiredY = asking->desiredY, request.haveQuery = node.m_haveQuery;
+        /// @note The search and the rate cover the drawn root's offset first (features/Root Offset): a clip that goes further makes it good
+        ///       without a foot sliding. In the air the arc is physics', and a traversal's clip carries the body itself.
+        const float                 catchUp = std::isfinite(node.m_rootCatchUp) && node.m_rootCatchUp > 0.0f ? std::clamp(node.m_rootCatchUp, 0.05f, 5.0f) : hky::locomotion::kRootCatchUp;
+        hky::locomotion::RootTravel offset;
+        const bool covers = !s.traversal && !s.part && in[kMovementMode] != 1 && request.haveQuery && rootoffset::OffsetOf(context.m_character, offset);
+        if (covers) ps::AimFromDrawn(request.samples, offset, catchUp);
+        const bool landing = ReadBinds(actor, s, sources, asking, covers, offset, catchUp, request.given);
+        /// @note A node asked by its bound channels alone (curves, contacts: no path of hers) has a question all the same. Without one it never
+        ///       searched, and held its first child's first frame (the wall runs, 2026-12-19).
+        if (!asking && !s.part)
+            request.haveQuery = node.m_haveQuery && request.given.size() > 1 && std::any_of(request.given[1].begin(), request.given[1].end(), [](float v) { return std::isfinite(v); });
+        /// @note She comes down on the foot that is free: which one pushed her off is told by what plays, for as long as a clip says.
+        if (std::any_of(db.channels.begin(), db.channels.end(), [](const ps::ChannelSpan& c) { return c.contact; })) {
+            /// @note But not once she is coming down: what plays then is the landing itself.
+            if (const int down = in[kMovementMode] == 1 || !landing ? ps::LastDown(db, s.playingClip, s.playingTime) : -1; down >= 0) s.pushed = down;
+            ps::LandFree(db, s.pushed, request.given);
+        }
         if (s.anyWeightBound) ps::WeightsFor(db, s.weightValues, s.blends, request.weights);
         /// @note The traversal driver writes the measured ledge distance before it raises the traversal; 0 or less is none.
         ///       The node's field when bound, else the variable by name (a graph that binds none).
         if (node.m_ledgeDistance > 0.0f) request.ledgeDistance = node.m_ledgeDistance;
         else if (float ledge = 0.0f; s.traversal && ch::GetGraphFloat(actor, ps::kLedgeDistanceVariable, ledge) && ledge > 0.0f) request.ledgeDistance = ledge;
-        if (s.speedBound) request.rate = ps::NodeRate(db, s.playingClip, s.playingTime, node.m_speed, s.rate, s.rateVelocity, timestep);
-        request.inputsChanged = inputsChanged;
+        /// @note Her path as it is, not aimed from the drawn root: what that adds comes after (CoveringRate).
+        if (s.speedBound)
+            request.rate = asking ? ps::PathRate(db, s.playingClip, s.playingTime, asking->path, s.rate, s.rateVelocity, timestep)
+                                  : ps::NodeRate(db, s.playingClip, s.playingTime, node.m_speed, s.rate, s.rateVelocity, timestep);
+        if (s.part) {
+            request.haveQuery = node.m_haveQuery && request.given.size() > 1 && std::any_of(request.given[1].begin(), request.given[1].end(), [](float v) { return std::isfinite(v); });
+            /// @note A phase (a weapon drawn) goes at the animator's pace: her steps have no say in it.
+            const bool phase  = s.playingClip >= 0 && db.clips[static_cast<std::size_t>(s.playingClip)].database >= 0 &&
+                                !db.databases[static_cast<std::size_t>(db.clips[static_cast<std::size_t>(s.playingClip)].database)].phase.empty();
+            request.rate      = s.playingClip >= 0 && request.haveQuery && !phase ? s.keep.speed : 1.0f;
+        }
+        if (covers) {
+            const auto& now = request.samples[static_cast<std::size_t>(hky::anim::features::kNow)];
+            request.rate    = ps::CoveringRate(db, s.playingClip, s.playingTime, request.rate, hky::locomotion::CoverSpeed(offset, now.vx, now.vy, catchUp));
+        }
+        /// @note A part's databases go by what she holds and does, which the body's inputs do not have.
+        request.inputsChanged = s.part ? request.active != s.lastActive : inputsChanged;
+        request.stance        = in[kStance];
+        request.gait          = in[kGait];
+        request.pivoting      = in[kIsPivoting] == 1;
+        request.airborne      = in[kMovementMode] == 1;
         request.reselectTime  = ReselectTimeOf(node);
         request.rules         = RulesOf(node);
-        if (isPlayer) g_searchInterval.store(static_cast<float>(request.rules.searchInterval), std::memory_order_relaxed);
+        if (isPlayer && !s.part) g_searchInterval.store(static_cast<float>(request.rules.searchInterval), std::memory_order_relaxed);
         const InputVariables vars(in);
         s.ctx.Reset(actor);
         s.ctx.variables = &vars;
@@ -1262,23 +1647,129 @@ namespace CB::feature {
         }
         request.biases  = ps::EvaluateBiases(db, s.ctx);
 
-        const double  wasTime = s.playingTime;
-        const int     wasClip = s.playingClip;
-        ps::MatchStep step    = s.matcher.Update(db, request, timestep);
-        /// @note Distance matching: a clip of a Stops or Pivots database plays by the movement model's predicted distance
-        ///       to its stop or turn, then (past a pivot's turn) by the distance moved; never backwards, and by the clock
-        ///       whenever the prediction runs out or falls outside the clip's curve.
-        if (step.clip >= 0 && step.clip == wasClip && step.nextClip == step.clip) {
-            ch::motion::Distances d;
-            if (ch::motion::DistancesOf(actor->GetFormID(), d))
-                if (const std::optional<double> t = ps::DistanceMatchedTime(db, step.clip, wasTime, d, timestep)) {
-                    s.matcher.SetTime(*t);
-                    step.time = step.nextTime = *t;
+        /// @note A live child goes before any search, and the search after it goes on from her pose as drawn: the matcher has started over, so every channel
+        ///       that measures bones asks with them (ReadBinds). It is left a blend's length before its clip runs out.
+        int live = ps::LiveChild(db, request.active, s.liveDone);
+        if (live >= 0 && live == s.live) {
+            constexpr float kSettled = 0.1f;   ///< seconds in which its clips are there and have a time
+            s.liveFor += timestep;
+            if (s.liveFor > kSettled && node.LiveLeft(context, live) <= (std::max)(node.m_blendTimeGround, 0.0f)) s.liveDone = db.clips[static_cast<std::size_t>(live)].database, live = -1;
+        }
+        node.PublishLive(context, s.binds, live >= 0);
+        if (live >= 0) {
+            if (live != s.live) {
+                const float trunk = std::isfinite(node.m_blendTimeTrunk) && node.m_blendTimeTrunk > node.m_blendTimeGround ? node.m_blendTimeTrunk : 0.0f;
+                node.BlendNext(SituationBlendTime(node, false, false, 0.0f), false, trunk);
+                s.matcher.Restart();
+                s.running = -1;
+                s.live = live, s.liveFor = 0.0f, s.playingClip = -1, s.playingTime = 0.0, s.fromFor = 0.0f;
+                static std::atomic<int> said{ 0 };
+                if (isPlayer && said.fetch_add(1, std::memory_order_relaxed) < 40)
+                    LOG_INFO("motion matching: child {} of '{}' plays by itself", live, db.databases[static_cast<std::size_t>(db.clips[static_cast<std::size_t>(live)].database)].name);
+            }
+            if (s.part) return live;
+            CharacterMatch&           match = MatchOf(actor->GetFormID());
+            std::vector<ps::BoneDown> steps;
+            {
+                std::scoped_lock lock(match.shownLock);
+                if (Owns(match, s)) {
+                    match.shown = { -1, 0.0 };
+                    match.shownDb = &db;
+                    match.shownAt = Clock::now(), match.shownRate = 1.0f, match.shownSince = s.activatedAt, match.shownTraversal = s.traversal;
                 }
+                match.drawn   = { -1, 0.0 };
+                match.drawnDb = &db;
+                match.ask = { std::nullopt, catchUp, false };
+                match.body.reset();
+                match.slope.reset();
+                match.contacts.clear();
+                for (const Source& from : sources)
+                    if (from.question->wantsPose) {
+                        const auto& now = request.samples[static_cast<std::size_t>(hky::anim::features::kNow)];
+                        ps::BonesDown(from.question->pose, s.contacts, now.vx, now.vy, match.contacts);
+                        break;
+                    }
+                steps = match.contacts;
+            }
+            Footsteps(context, actor, s, steps, in[kMovementMode] == 1, in[kGait] == 2, timestep);
+            std::scoped_lock lock(match.handoffLock);
+            match.lastSlot = held, match.lastAt = Clock::now();
+            return live;
+        }
+        if (std::exchange(s.live, -1) >= 0 && isPlayer) {
+            static std::atomic<int> said{ 0 };
+            if (said.fetch_add(1, std::memory_order_relaxed) < 40) LOG_INFO("motion matching: and the search goes on after {:.1f} s ({})", s.liveFor, s.liveDone >= 0 ? "it ran out" : "it was let go of");
+        }
+
+        const int    wasClip = s.playingClip;
+        [[maybe_unused]] const double wasTime = s.playingTime;   ///< the profiler's alone
+        /// @note The clip runs by itself, and it says where it is. One that did not run as it was told (reset, frozen, its animation not there) goes by the
+        ///       search's clock and is started again.
+        bool ranOn = false;
+        if (s.running >= 0 && s.running < static_cast<int>(db.clips.size()))
+            if (const std::optional<double> at = node.PlayedTo(context, s.running)) {
+                ranOn = ps::RanOn(db.clips[static_cast<std::size_t>(s.running)], s.run, *at, timestep);
+                if (ranOn) request.playedTo = *at;
+                TellOrder(s, *at, timestep, ranOn);
+            }
+        ps::MatchStep step = s.matcher.Update(db, request, timestep);
+        /// @note The wall node's every step, for the player, while its clips do not show in game (2026-12-19): asked or not, searched or not,
+        ///       what won, what plays, and the curves it was given. Temporary.
+        if (isPlayer && std::any_of(db.databases.begin(), db.databases.end(), [](const ps::PoseDatabase& d) { return d.name == "WR_Run"; })) {
+            static std::atomic<int> told{ 0 };
+            if (told.fetch_add(1, std::memory_order_relaxed) < 400) {
+                std::string curves;
+                if (request.given.size() > 1)
+                    for (std::size_t c = 0; c < db.channels.size(); ++c)
+                        if (db.channels[c].elements == 1 && !db.channels[c].trajectory && !db.channels[c].contact)
+                            curves += std::format(" {}={:.2f}", db.channels[c].name, request.given[1][static_cast<std::size_t>(db.channels[c].first)]);
+                LOG_INFO("wall search: asked {} airborne {} searched {} wins {} switched {} plays clip {} at {:.2f} s (was {} at {:.2f}), rate {:.2f};{}", request.haveQuery,
+                         request.airborne, step.searched, step.searched && step.result.wins, step.switched, step.nextClip, step.nextTime, step.clip, step.time, request.rate,
+                         curves);
+            }
         }
         s.playingClip            = step.clip;
         s.playingTime            = step.time;
-        if (isPlayer && ::CB::platform::profile::On()) {
+        if (s.part) {
+            /// @note A sheathe cut short (FreeHands): what it had still to raise comes now, its end with it, so the game and the graph go on as after a whole one.
+            CharacterMatch&  hands = MatchOf(actor->GetFormID());
+            const Clock::rep cut   = hands.cutAt.load(std::memory_order_relaxed);
+            if (cut != 0 && Clock::now().time_since_epoch().count() >= cut) {
+                const bool sheathes = step.nextClip >= 0 && db.clips[static_cast<std::size_t>(step.nextClip)].database >= 0 &&
+                                      db.databases[static_cast<std::size_t>(db.clips[static_cast<std::size_t>(step.nextClip)].database)].endEvent == "Unequip_Out";
+                if (sheathes) {
+                    const ps::PoseDatabase&  d     = db.databases[static_cast<std::size_t>(db.clips[static_cast<std::size_t>(step.nextClip)].database)];
+                    std::vector<std::string> rest  = node.EventsBetween(context, step.nextClip, step.nextTime, s.matcher.PhaseTo());
+                    std::string              said;
+                    for (const std::string& e : rest) said += (Raise(context, e.c_str()) ? " " : " (unheard) ") + e;
+                    Raise(context, d.endEvent.c_str());
+                    LOG_INFO("hands: '{}' cut short at {:.2f} s of {:.2f} - raised{} {}", d.name, step.nextTime, s.matcher.PhaseTo(), said, d.endEvent);
+                    hands.cutAt.store(0, std::memory_order_relaxed);
+                } else if (Clock::now().time_since_epoch().count() >= hands.cutUntil.load(std::memory_order_relaxed)) {
+                    hands.cutAt.store(0, std::memory_order_relaxed);
+                    LOG_INFO("hands: no sheathe to cut short");
+                }
+            }
+            if (step.phaseEnded && step.clip >= 0) {
+                const ps::PoseDatabase& ended = db.databases[static_cast<std::size_t>(db.clips[static_cast<std::size_t>(step.clip)].database)];
+                const bool              heard = !ended.endEvent.empty() && Raise(context, ended.endEvent.c_str());
+                static std::atomic<int> said{ 0 };
+                if ((isPlayer || !heard) && said.fetch_add(1, std::memory_order_relaxed) < 100)
+                    LOG_INFO("motion matching: '{}' is through with clip {} at {:.2f} s - {} {}", ended.name, step.clip, step.time, ended.endEvent,
+                             ended.endEvent.empty() ? "nothing to raise" : heard ? "raised" : "is no event of the root graph");
+            }
+            const bool inPhase = step.nextClip >= 0 && db.clips[static_cast<std::size_t>(step.nextClip)].database >= 0 &&
+                                 !db.databases[static_cast<std::size_t>(db.clips[static_cast<std::size_t>(step.nextClip)].database)].phase.empty();
+            if (inPhase) s.keep = {}, request.rate = 1.0f;
+            else if (step.switched) s.keep = {};
+            else if (step.nextClip >= 0 && request.haveQuery) {
+                ps::Query q;
+                q.active = request.active, q.given = request.given, q.weights = request.weights, q.biases = request.biases;
+                q.currentClip = step.nextClip, q.currentTime = step.nextTime;
+                request.rate  = s.keep.Step(db, q, step.nextClip, step.nextTime, timestep);
+            }
+        }
+        if (isPlayer && !s.part && ::CB::platform::profile::On()) {
             CB_PLOT("MM index", step.nextClip);
             CB_PLOT("MM time", step.nextTime);
             if (step.switched || step.nextClip != wasClip)
@@ -1291,7 +1782,7 @@ namespace CB::feature {
         }
         /// @note The wind-up launches once the clip switched to for it (a search made with the chooser airborne) reaches
         ///       its takeoff; a clip that never takes off (an in-air one) launches at once, since waiting shows nothing.
-        if (isPlayer) {
+        if (isPlayer && !s.part) {
             const std::uint32_t gen = ch::takeoff::Generation();
             if (gen == 0) s.windupClipGen = 0;
             else if (step.switched && in[kMovementMode] == 1) s.windupClipGen = gen;
@@ -1302,9 +1793,15 @@ namespace CB::feature {
         }
         /// @note Every switch hands the blend its time, as GASP's Get_MMBlendTime picks it at the search; a new child blends
         ///       by itself, a new time in the same one has to be told.
-        if (step.switched)
-            node.BlendNext(SituationBlendTime(node, in[kMovementMode] == 1, in[kJustLandedLight] || in[kJustLandedHeavy], VerticalSpeed(actor)),
-                           step.clip >= 0 && step.nextClip == step.clip);
+        s.fromTime += static_cast<double>(timestep) * request.rate, s.fromFor -= timestep;
+        if (step.switched) {
+            const float blend = SituationBlendTime(node, in[kMovementMode] == 1, in[kJustLandedLight] || in[kJustLandedHeavy], VerticalSpeed(actor));
+            /// @note Her trunk takes longer, but not into a jump or a landing: those are quick because they have to be.
+            const bool  grounded = in[kMovementMode] != 1 && !in[kJustLandedLight] && !in[kJustLandedHeavy];
+            const float trunk    = grounded && std::isfinite(node.m_blendTimeTrunk) && node.m_blendTimeTrunk > blend ? node.m_blendTimeTrunk : 0.0f;
+            node.BlendNext(blend, step.clip >= 0 && step.nextClip == step.clip, trunk);
+            s.fromClip = step.clip, s.fromTime = step.time, s.fromFor = 0.5f * blend;
+        }
 
         if (request.active != s.lastActive) {
             static std::atomic<int> changes{ 0 };
@@ -1333,23 +1830,23 @@ namespace CB::feature {
                 const char* dbName = c.database >= 0 ? db.databases[c.database].name.c_str() : "-";
                 const int   frame  = r.bestRow - c.first;
                 const int   count  = switches.fetch_add(1, std::memory_order_relaxed) + 1;
-                if (isPlayer) g_lastSwitch.store(Clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+                if (isPlayer && !s.part) g_lastSwitch.store(Clock::now().time_since_epoch().count(), std::memory_order_relaxed);
                 CB_PLOT("MM switches", count);
                 CB_MESSAGE("MM -> clip {} '{}' [{}] frame {} ({}, cost {:.2f}, was {:.2f})", step.nextClip, c.name, dbName, frame, step.trigger,
                            r.best, r.playing);
                 static constexpr const char* kGaits[3] = { "walk", "run", "sprint" };
                 static constexpr const char* kFrameGaits[4] = { "none", "walk", "run", "sprint" };
                 if (LogBudget())
-                    /// @note Which node switched, from what it played and over what timestep: the wiring holds the graph in
-                    ///       several behaviors (mt_behavior's locomotion and Sprint_State blend into each other), so two nodes
-                    ///       of one actor can run at once, each writing the clip and time variables.
-                    LOG_INFO("motion matching: -> clip {} '{}' in '{}' frame {} x{:.2f} (cost {:.2f}, was {:.2f}; {}; gait {} / frame {}; "
+                    /// @note Which node switched, from what it played and over what timestep. An actor has one node per
+                    ///       template: the PoseSearchBFR references share one graph and one clone (kHandoffWindow), so a second
+                    ///       pointer here is the traversal node or a rebuilt graph.
+                    LOG_INFO("motion matching: -> clip {} '{}' [{}] in '{}' frame {} x{:.2f} (cost {:.2f}, was {:.2f}; {}; gait {} / frame {}; "
                              "{} of {} rows in {:.2f} ms; node {} played clip {} at {:.3f} s, dt {:.4f})",
-                             step.nextClip, c.name, dbName, frame, request.rate, r.best, r.playing, step.trigger, kGaits[std::clamp(in[kGait], 0, 2)],
+                             step.nextClip, c.name, c.tags.Text(), dbName, frame, request.rate, r.best, r.playing, step.trigger, kGaits[std::clamp(in[kGait], 0, 2)],
                              kFrameGaits[db.rowGait[r.bestRow] & 3], r.searched, db.clipOf.size(), step.searchMs, static_cast<const void*>(&node),
                              step.clip, step.time, timestep);
             }
-            if (!isPlayer || !ch::hud::On()) return;
+            if (!isPlayer || s.part || !ch::hud::On()) return;
             ch::hud::Matching h;
             const int   bestRow = step.switched ? r.bestRow : r.playingRow;
             const float best    = step.switched ? r.best : r.playing;
@@ -1372,19 +1869,77 @@ namespace CB::feature {
             ch::hud::Publish(h);
         };
         if (step.searched && isPlayer) report();
+        if (isPlayer && !s.traversal && !s.part) ch::feet::Played(catchUp, step.switched);
 
-        {
+        std::vector<ps::BoneDown> steps;
+        if (!s.part) {
             CharacterMatch&  match = MatchOf(actor->GetFormID());
             std::scoped_lock lock(match.shownLock);
-            match.shown   = { step.clip, step.time };
-            match.shownDb = &db;
-            match.shownAt = Clock::now();
+            const bool owns = Owns(match, s);
+            if (owns) match.shown = { step.clip, step.time }, match.shownDb = &db, match.shownSince = s.activatedAt, match.shownTraversal = s.traversal;
+            /// @note The traversal's step states (traversal-hfw.md P1.4): which state's search picks what, for whom, each time it changes.
+            if (const char* name = node.m_name.cString(); owns && name && (std::strncmp(name, "TR_Step", 7) == 0 || std::strcmp(name, "TR_OnCatch") == 0) && step.clip >= 0 &&
+                                                          (match.stepNode != name || match.stepClip != step.clip)) {
+                static std::atomic<int> told{ 0 };
+                match.stepNode = name, match.stepClip = step.clip;
+                if (told.fetch_add(1, std::memory_order_relaxed) < 400)
+                    LOG_INFO("motion matching: '{}' plays '{}' for {}", name, db.clips[static_cast<std::size_t>(step.clip)].name, actor->GetName());
+            }
+            if (owns) match.shownAt = Clock::now(), match.shownRate = request.rate;
+            match.ask = { std::nullopt, catchUp, false };
+            if (step.nextClip >= 0 && !s.traversal) {
+                const Clip&  c    = db.clips[static_cast<std::size_t>(step.nextClip)];
+                const double to   = step.nextTime;
+                /// @note From where it was drawn last when the same clip plays on; else by the clock: a cut to another frame is no travel.
+                double       from = to - static_cast<double>(timestep) * request.rate;
+                if (match.drawnDb == &db && match.drawn.clip == step.nextClip && !step.switched) {
+                    double on = to - match.drawn.time;
+                    if (c.loopPeriod > 0.0 && on < 0.0) on += c.loopPeriod;
+                    if (on >= 0.0 && on < 0.25) from = match.drawn.time;
+                }
+                if (from < 0.0) from = c.loopPeriod > 0.0 ? from + c.loopPeriod : 0.0;
+                match.ask.travel = ps::ClipTravel(c, from, to);
+                match.ask.feetUp = ps::FeetUp(c, to);
+            }
+            match.drawn   = { step.nextClip, step.nextTime };
+            match.drawnDb = &db;
+            match.body.reset();
+            match.slope.reset();
+            if (asking && !s.traversal) {
+                if (in[kMovementMode] == 0 && in[kStance] == 0) {
+                    const auto& now = asking->path[static_cast<std::size_t>(hky::anim::features::kNow)];
+                    match.slope     = ps::SlopeAsk{ ps::GradeOf(asking->path), std::hypot(now.vx, now.vy), ps::StrideAt(db.clips[static_cast<std::size_t>(step.nextClip)], step.nextTime) };
+                }
+                match.body = ps::AskBody(db, step.nextClip, step.nextTime, asking->path);
+                ch::move::Snapshot moves;
+                match.body->aims = ch::move::Current(actor->GetFormID(), moves) && moves.input.mode == ch::move::Mode::Strafe;
+            }
+            if (s.traversal) match.contacts.clear();
+            else if (s.fromFor > 0.0f && s.fromClip >= 0) ps::BonesDown(db, s.contacts, s.fromClip, s.fromTime, match.contacts);
+            else ps::BonesDown(db, s.contacts, step.nextClip, step.nextTime, match.contacts);
+            steps = match.contacts;
+        }
+        if (!s.part) {
+            Footsteps(context, actor, s, steps, in[kMovementMode] == 1, in[kGait] == 2, timestep);
+            CharacterMatch&  match = MatchOf(actor->GetFormID());
+            std::scoped_lock lock(match.handoffLock);
+            match.lastSlot = held;
+            match.lastAt   = Clock::now();
         }
         if (step.nextClip < 0) return -1;
         /// @note The node plays its pick on its child's clone itself, this frame (PlayPick), and publishes it through its
         ///       outputs; nothing round-trips through a variable.
-        const Clip& next = db.clips[step.nextClip];
-        node.PlayPick(context, step.nextClip, static_cast<float>(next.FractionOf(step.nextTime)));
+        ps::ClipPlay play{ step.nextTime, request.rate, step.switched || !ranOn || step.nextClip != s.running };
+        /// @note Distance matching: a clip of a Stops or Pivots database plays by the movement model's predicted distance
+        ///       to its stop or turn, then (past a pivot's turn) by the distance moved; never backwards, and by the clock
+        ///       whenever the prediction runs out or falls outside the clip's curve.
+        if (!step.switched && step.nextClip == wasClip) {
+            ch::motion::Distances d;
+            if (ch::motion::DistancesOf(actor->GetFormID(), d))
+                if (const std::optional<float> speed = ps::DistanceSpeed(db, step.nextClip, step.nextTime, d, timestep)) play.speed = *speed;
+        }
+        node.PlayPick(context, step.nextClip, db.clips[static_cast<std::size_t>(step.nextClip)], play);
+        s.running = step.nextClip, s.run = play;
         node.Publish(context, s.binds, step.nextClip, static_cast<float>(step.nextTime), step.searched ? (step.switched ? step.result.best : step.result.playing)
                                                                                                     : node.m_selectedCost);
         return step.nextClip;
@@ -1420,6 +1975,110 @@ namespace CB::feature {
         if (!curve) LOG_WARN("distance matching: no distance curve for '{}' (CB ships no animation unit for it)", name);
         std::scoped_lock held(lock);
         return curves.emplace(key, curve).first->second;
+    }
+
+    std::shared_ptr<const hky::locomotion::WarpClip> controller::motion::ClipMotionOf(const std::string& name)
+    {
+        static std::mutex                                                              lock;
+        static std::map<std::string, std::shared_ptr<const hky::locomotion::WarpClip>> clips;
+        {
+            std::scoped_lock held(lock);
+            if (const auto it = clips.find(name); it != clips.end()) return it->second;
+        }
+        std::optional<core::resolve::LoadOrderReader> reader;
+        {
+            std::scoped_lock held(g_store.lock);
+            reader = g_store.reader;
+        }
+        if (!reader || !reader->nativeAnimation) return nullptr;
+        std::shared_ptr<const hky::locomotion::WarpClip> clip;
+        try {
+            std::string path = std::string(kProjectDir) + name;
+            std::replace(path.begin(), path.end(), '\\', '/');
+            if (const auto text = reader->nativeAnimation(path)) {
+                auto made = std::make_shared<hky::locomotion::WarpClip>(hky::locomotion::WarpClipOf(ea::MeasureMmClip(name, path, *text, 0, nullptr, {})));
+                if (made->rootPositions.size() >= 6) clip = std::move(made);
+            }
+        } catch (const std::exception& e) {
+            LOG_WARN("clip motion: '{}' could not be measured: {}", name, e.what());
+        }
+        if (!clip) LOG_WARN("clip motion: none for '{}' (CB ships no animation unit for it)", name);
+        std::scoped_lock held(lock);
+        return clips.emplace(name, clip).first->second;
+    }
+
+    bool controller::motion::PlayingOf(RE::FormID actor, Playing& out, double within)
+    {
+        if (!g_db.load(std::memory_order_acquire)) return false;
+        CharacterMatch&  match = MatchOf(actor);
+        std::scoped_lock lock(match.shownLock);
+        if (!match.shownDb || match.shown.clip < 0) return false;
+        const double ago = std::chrono::duration<double>(Clock::now() - match.shownAt).count();
+        if (ago > within) return false;
+        out.clip = match.shownDb->clips[static_cast<std::size_t>(match.shown.clip)].name;
+        out.time = match.shown.time + ago * match.shownRate, out.rate = match.shownRate, out.ago = ago, out.traversal = match.shownTraversal;
+        return true;
+    }
+
+    bool controller::motion::RootPathOf(const std::string& name, std::vector<float>& root, double& dt, float& ledgeForward, float& ledgeHeight)
+    {
+        std::optional<core::resolve::LoadOrderReader> reader;
+        {
+            std::scoped_lock held(g_store.lock);
+            reader = g_store.reader;
+        }
+        if (!reader || !reader->nativeAnimation) return false;
+        try {
+            std::string path = std::string(kProjectDir) + name;
+            std::replace(path.begin(), path.end(), '\\', '/');
+            const auto text = reader->nativeAnimation(path);
+            if (!text) {
+                LOG_WARN("root path: CB ships no animation unit for '{}'", name);
+                return false;
+            }
+            ea::MmCachedClip c     = ea::MeasureMmClip(name, path, *text, 0, nullptr, {});
+            const auto       mark  = [&](std::string_view curve, float& out) {
+                const auto it = std::find_if(c.curves.begin(), c.curves.end(), [&](const auto& a) { return a.name == curve; });
+                if (it == c.curves.end() || it->keys.empty()) return false;
+                out = it->keys.front().value;
+                return true;
+            };
+            if (!mark("LedgeForward", ledgeForward) || !mark("LedgeHeight", ledgeHeight)) {
+                LOG_WARN("root path: '{}' marks no ledge", name);
+                return false;
+            }
+            root = std::move(c.rootPositions), dt = c.frameDuration;
+            return dt > 0.0 && root.size() >= 6;
+        } catch (const std::exception& e) {
+            LOG_WARN("root path: '{}' could not be measured: {}", name, e.what());
+        }
+        return false;
+    }
+
+    ps::StrideShape controller::motion::StrideShapeOf(const std::string& name)
+    {
+        std::optional<core::resolve::LoadOrderReader> reader;
+        {
+            std::scoped_lock held(g_store.lock);
+            reader = g_store.reader;
+        }
+        if (!reader || !reader->nativeAnimation) return {};
+        try {
+            std::string path = std::string(kProjectDir) + name;
+            std::replace(path.begin(), path.end(), '\\', '/');
+            const auto text = reader->nativeAnimation(path);
+            if (!text) {
+                LOG_WARN("slopes: CB ships no animation unit for '{}'", name);
+                return {};
+            }
+            std::string     why;
+            ps::StrideShape out = ps::MeasureStride(ea::AnimationYamlLoader::LoadFromString(*text, path), why);
+            if (!out.strides) LOG_WARN("slopes: '{}' has no stride: {}", name, why);
+            return out;
+        } catch (const std::exception& e) {
+            LOG_WARN("slopes: '{}' could not be read: {}", name, e.what());
+        }
+        return {};
     }
 
     bool controller::motion::DistancesOf(RE::FormID actor, Distances& out)

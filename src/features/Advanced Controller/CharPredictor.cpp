@@ -1,8 +1,17 @@
 #include "PCH.h"
 
+#include "CharTravel.h"
+#include <hky/locomotion/Path.h>
+#include "CharHang.h"
+#include "CharRail.h"
+#include "CharWall.h"
+#include "CharHands.h"
 #include "CharGraph.h"
 
+#include "CharAffordance.h"
+
 #include "CharDebugHud.h"
+#include "CharFeet.h"
 #include "CharFacing.h"
 #include "CharGround.h"
 #include "CharLoad.h"
@@ -10,10 +19,13 @@
 #include <memory>
 #include <unordered_map>
 #include "CharMotionMatching.h"
+#include "CharNodes.h"
 #include "CharMovementModel.h"
 #include "CharSweep.h"
 
 #include <hky/compile/MotionFeatures.h>
+#include <hky/locomotion/Momentum.h>
+#include <hky/locomotion/Movement.h>
 #include <platform/hooks/Live.h>
 #include <platform/hooks/Override.h>
 #include <platform/profile/Profile.h>
@@ -143,6 +155,7 @@ namespace CB::feature {
             float      forward = 0, side = 0, up = 0;   ///< Havok units; side runs along the axis a sideways request moves the character (MovementAxes)
             float      facing  = 0;   ///< radians relative to the current facing
             float      vForward = 0, vSide = 0;   ///< velocity, Havok units/s (query samples only)
+            float      vUp      = 0;              ///< vertical velocity, Havok units/s, up (query samples and now)
             ch::Ground ground  = ch::Ground::Airborne;
             float      support = 0;   ///< how much the ground there holds the character (FloorVerdict::support), 0 airborne
             bool       valid   = false;
@@ -183,6 +196,10 @@ namespace CB::feature {
             ///       at the cost of up to a frame's lag, which only bends a strafe's aim at the target.
             float           px = 0.0f, py = 0.0f;
             Vec2            desired;        ///< the request, Havok units/s: the stick at its cap under the model
+            /// @brief An NPC's path, and the speed its follower asks (game units/s): its trajectory goes along the path as its body will
+            ///        (traversal-hfw.md P1.7: the path's trajectory, physics-resolved), not on along the request of this frame.
+            std::shared_ptr<const hky::locomotion::Path> follows;
+            float                                        want = 0.0f;
         };
 
         /// @brief The predicted path in Havok world space, for the HUD.
@@ -383,10 +400,10 @@ namespace CB::feature {
         ///       the leg falls from its start. In the air, gravity is 1x rising and fInAirFallingCharGravityMult:HAVOK
         ///       falling (the Airborne state's), a held jump is assumed, and the horizontal velocity holds (air control
         ///       is weak and not modelled).
-        /// @note Steep ground: the ground states' own slide (ch::SlideStep from the last resolved point's floor, starting
-        ///       from the published slide velocity) and uphill clip (ch::ClipUphill) run here too.
-        /// @param note the ground states' note (PublishedGroundNote): the slide velocity, and a pending jump that launches
-        ///        at note.jumpIn seconds with note.jumpSpeed upward; empty without them.
+        /// @note Steep ground: the ground states' own step (locomotion::GroundBodyStep, on the last resolved point's floor)
+        ///       runs here too, so a slide is predicted.
+        /// @param note the ground states' note (PublishedGroundNote): a pending jump that launches at note.jumpIn seconds with
+        ///        note.jumpSpeed upward; empty without one.
         /// @param worldOut the future samples' positions in Havok world space, for the gate.
         /// @param queryTimes seconds ahead for Trajectory::query, ascending, each at most kMaxPathPoints * kPathStep; 0 = none.
         /// @param pastTimes seconds back for Trajectory::queryPast; 0 = none.
@@ -434,6 +451,7 @@ namespace CB::feature {
                     const float dt = static_cast<float>(e.t - before.t);
                     out.vForward   = ((e.x - before.x) * tangent.x + (e.y - before.y) * tangent.y) / dt;
                     out.vSide      = ((e.x - before.x) * sideAxis.x + (e.y - before.y) * sideAxis.y) / dt;
+                    out.vUp        = (e.z - before.z) / dt;
                 }
                 toLocal(e.x - hull.cx, e.y - hull.cy, out);
                 out.up      = e.z - hull.feetZ;
@@ -447,7 +465,9 @@ namespace CB::feature {
 
             const ::hkVector4& gw       = hull.world->GetGravity();
             const float          gx = gw(0) * ctrl.m_gravity, gy = gw(1) * ctrl.m_gravity, gz = gw(2) * ctrl.m_gravity;
-            const float          gravity  = std::sqrt(gx * gx + gy * gy + gz * gz);
+            /// @note From a hold she goes on as she goes: along it, up over it, or not at all.
+            const bool           holding  = ch::IsPlayer(&ctrl) && ch::hang::Holding();
+            const float          gravity  = holding ? 0.0f : std::sqrt(gx * gx + gy * gy + gz * gz);
             static const float   fallMult = ch::IniFloat("fInAirFallingCharGravityMult:HAVOK", 1.35f);
 
             /// @note The sweep runs lifted by the step height, so what the proxy steps over (stair risers, kerbs) never
@@ -461,7 +481,7 @@ namespace CB::feature {
             /// @note Held by the pogo the character is on the ground whatever the rays say (it may be riding down to a
             ///       floor below the foot tolerance). The shape still floating proves the note is current.
             const bool held = note.pogo && hull.lift > 0.0f;
-            bool airborne = !held &&
+            bool airborne = holding || !held &&
                             (prevFloor.ground == ch::Ground::Airborne || velocity(2) - ch::SlopeRise(prevFloor, velocity(0), velocity(1)) > kLaunchSpeed);
             /// @note Under the pogo two heights run: `z` the floor the grounded path stands on (the queries' reference,
             ///       the body itself in the air) and `fz` the feet, which the pogo spring carries after it; samples and the
@@ -476,21 +496,36 @@ namespace CB::feature {
             ch::move::Caps  caps  = drive.caps;
             float f = drive.model ? kHalfPi - model.yaw : heading, fv = 0.0f;
             float slopeMul = drive.slope, slopeRate = 0.0f;
-            /// @note On the ground the velocity is the player's (the spring) plus the slide, as in the ground states.
-            float sx = airborne ? 0.0f : note.slideX, sy = airborne ? 0.0f : note.slideY;
-            float vx = velocity(0) - sx, vy = velocity(1) - sy, vz = airborne ? velocity(2) : 0.0f, ax = 0, ay = 0;
+            /// @brief How much of a velocity along the ground `g` is horizontal, counted only as far as the ground gives way:
+            ///        a slide's is, or it would be predicted a good half too far.
+            /// @note  On ground that holds, the speed along the slope still passes for the horizontal one, as it always has.
+            const auto level = [](const ch::FloorVerdict& g, float x, float y) {
+                const float h = std::sqrt(x * x + y * y);
+                if (g.ground == ch::Ground::Airborne || g.support >= 1.0f || h < 1.0e-4f) return 1.0f;
+                float hx, hy, hz;
+                hky::locomotion::LayAlong(ch::SurfaceOf(g), x, y, hx, hy, hz);
+                return 1.0f + (std::sqrt(hx * hx + hy * hy) / h - 1.0f) * (1.0f - g.support);
+            };
+            /// @note The body's velocity is horizontal; the steps ahead run the one along the ground, as the ground states do.
+            const float start = airborne ? 1.0f : level(prevFloor, velocity(0), velocity(1));
+            float vx = velocity(0) / start, vy = velocity(1) / start, vz = airborne ? velocity(2) : 0.0f, ax = 0, ay = 0;
             float px = 0, py = 0, z = held ? note.pogoDz : 0.0f, fz = 0.0f;
             /// @note Now, as the samples ahead report theirs: the facing f relative to the heading, and the body's velocity
-            ///       (the spring's state, which starts on the capsule's, plus the slide), not the model's it follows. Motion
+            ///       (which the steps ahead start from), not the model's it follows. Motion
             ///       matching's t=0 velocity reads it as is; before it, t=0 blended the history's -0.05 s velocity with
             ///       the 0.2 s prediction and lagged about 0.04 s while braking.
             tr.now.time     = 0.0f;
             tr.now.facing   = WrapAngle(f - heading);
-            tr.now.vForward = (vx + sx) * tangent.x + (vy + sy) * tangent.y;
-            tr.now.vSide    = (vx + sx) * sideAxis.x + (vy + sy) * sideAxis.y;
+            tr.now.vForward = velocity(0) * tangent.x + velocity(1) * tangent.y;
+            tr.now.vSide    = velocity(0) * sideAxis.x + velocity(1) * sideAxis.y;
+            tr.now.vUp      = vz;
             tr.now.ground   = prevFloor.ground;
             tr.now.support  = prevFloor.support;
             tr.now.valid    = true;
+            /// @note On a rail the path is the rail: each step ahead is brought back onto it, its velocity and the stick with it,
+            ///       so a bend is seen coming and the end is where she stops.
+            hky::locomotion::Rail track;
+            const bool            onRail = ch::IsPlayer(&ctrl) && ch::rail::Current(track);
             Vec2  prev{};
             float prevZ = z, prevFz = 0, prevT = 0;
             bool  blocked = false;
@@ -503,6 +538,7 @@ namespace CB::feature {
                 float frac  = 0;   ///< how far into the leg, by time
                 float facing = 0;
                 float vx = 0, vy = 0;   ///< the velocity then, world, Havok units/s
+                float vz = 0;           ///< and its vertical part
             };
             std::array<Due, kQuerySamples> due{};
             int                             dueCount = 0;
@@ -516,13 +552,11 @@ namespace CB::feature {
                 for (int k = 0; k < kSubstepsPerPoint; k++) {
                     const float h = kSubstep;
                     /// @note A jump winding up launches when its wind-up runs out, as the ground states will (ch::JumpLaunch):
-                    ///       the ground velocity (slide included) carries into the air, plus the push off the ground.
+                    ///       the ground velocity carries into the air, plus the push off the ground.
                     if (!launched && !airborne && note.jumpIn >= 0.0f && static_cast<float>(i * kSubstepsPerPoint + k) * h >= note.jumpIn) {
                         launched = true;
                         airborne = true;
                         z        = prevFz;
-                        vx += sx, vy += sy;
-                        sx = sy = 0.0f;
                         const float gx0 = vx, gy0 = vy;
                         ch::JumpLaunch(prevFloor, gx0, gy0, note.jumpSpeed, vx, vy, vz);
                     }
@@ -539,28 +573,52 @@ namespace CB::feature {
                             caps.forward = drive.caps.forward * slopeMul / drive.slope;
                         }
                         input.airborne = airborne;
+                        /// @note A swept stick is carried on (hky::locomotion::AdvanceStick), so the trajectory is the arc
+                        ///       the carve will run.
+                        hky::locomotion::AdvanceStick(input, static_cast<float>(i * kSubstepsPerPoint + k + 1) * h, lastQuery, h);
                         ch::move::Step(model, input, caps, drive.profile, drive.px + px * kGameUnitsPerHavok, drive.py + py * kGameUnitsPerHavok, h);
                         f = kHalfPi - model.yaw;
                         d = { model.vx / kGameUnitsPerHavok, model.vy / kGameUnitsPerHavok };
                     } else {
                         ch::SpringDamperExact(f, fv, facingGoal, drive.profile.facingHalflife, h);
                     }
-                    const float ox = vx + sx, oy = vy + sy, oz = vz;
+                    if (!airborne && drive.follows) {
+                        const hky::physics::Vec3 feet{ (hull.cx + px) * kGameUnitsPerHavok, (hull.cy + py) * kGameUnitsPerHavok, hull.feetZ * kGameUnitsPerHavok };
+                        if (const auto p = hky::locomotion::Pursue(*drive.follows, feet, std::hypot(vx, vy) * kGameUnitsPerHavok, drive.want);
+                            p && p->velocity.x * want.x + p->velocity.y * want.y > 0.0f)
+                            d = { p->velocity.x / kGameUnitsPerHavok, p->velocity.y / kGameUnitsPerHavok };
+                    }
+                    const float was = airborne ? 1.0f : level(prevFloor, vx, vy), ox = vx * was, oy = vy * was, oz = vz;
                     if (!airborne) {
-                        ch::ClipUphill(prevFloor, d.x, d.y);
-                        ch::GroundVelocityStep(vx, vy, ax, ay, d.x, d.y, h);
-                        if (!blocked) ch::SlideStep(prevFloor, gx, gy, gz, sx, sy, h);
+                        if (blocked) ch::GroundVelocityStep(vx, vy, ax, ay, d.x, d.y, h);
+                        else hky::locomotion::GroundBodyStep(ch::SurfaceOf(prevFloor), gx, gy, gz, d.x, d.y, vx, vy, ax, ay, h);
                     } else {
                         vz -= gravity * (vz > 0.0f ? 1.0f : fallMult) * h;
                         z += (oz + vz) * 0.5f * h;
                     }
+                    const float is = airborne ? 1.0f : level(prevFloor, vx, vy), nowX = vx * is, nowY = vy * is;
                     if (!blocked) {
-                        px += (ox + vx + sx) * 0.5f * h;
-                        py += (oy + vy + sy) * 0.5f * h;
+                        px += (ox + nowX) * 0.5f * h;
+                        py += (oy + nowY) * 0.5f * h;
+                    }
+                    if (onRail && !airborne && !blocked) {
+                        const hky::physics::Vec3 on{ (hull.cx + px) * kGameUnitsPerHavok, (hull.cy + py) * kGameUnitsPerHavok, 0.0f };
+                        const hky::locomotion::RailSpot spot = hky::locomotion::RailNearest(track, on);
+                        /// @note With room across it she walks as on any ground.
+                        if (spot.width <= hky::locomotion::RailTunables{}.thin) {
+                            px = spot.at.x / kGameUnitsPerHavok - hull.cx, py = spot.at.y / kGameUnitsPerHavok - hull.cy;
+                            const float was = vx * spot.dirX + vy * spot.dirY, run = model.vx * spot.dirX + model.vy * spot.dirY;
+                            vx = spot.dirX * was, vy = spot.dirY * was;
+                            model.vx = spot.dirX * run, model.vy = spot.dirY * run;
+                            if (input.haveStick && !input.turnInPlace) {
+                                const float way = input.stickX * spot.dirX + input.stickY * spot.dirY < 0.0f ? -1.0f : 1.0f;
+                                input.stickX = way * spot.dirX, input.stickY = way * spot.dirY;
+                            }
+                        }
                     }
                     const float t = static_cast<float>(i * kSubstepsPerPoint + k + 1) * h;
                     while (query < kQuerySamples && queryTimes[query] > 0.0f && queryTimes[query] <= t + 0.5f * h) {
-                        due[dueCount++] = { query, (t - i * kPathStep) / kPathStep, f, vx + sx, vy + sy };
+                        due[dueCount++] = { query, (t - i * kPathStep) / kPathStep, f, nowX, nowY, airborne ? vz : 0.0f };
                         ++query;
                     }
                 }
@@ -574,17 +632,29 @@ namespace CB::feature {
                     z     = prevZ;
                 } else if (!airborne) {
                     floor = SettleFloor(ctrl, hull, at.x, at.y, prevZ + ch::SlopeRise(prevFloor, at.x - prev.x, at.y - prev.y), prevZ, z, pogo);
+                    /// @note On a rail the rail is the floor where the rays slip past it, as in the ground states (rail::Stand).
+                    if (floor.ground == ch::Ground::Airborne && onRail) {
+                        const hky::locomotion::RailSpot spot =
+                            hky::locomotion::RailNearest(track, { (hull.cx + at.x) * kGameUnitsPerHavok, (hull.cy + at.y) * kGameUnitsPerHavok, 0.0f });
+                        const float dz = spot.at.z / kGameUnitsPerHavok - hull.feetZ - prevZ;
+                        if (std::fabs(dz) < ctrl.m_stepHeight) {
+                            z              = prevZ + dz;
+                            floor.ground   = ch::Ground::Grounded;
+                            floor.support  = 1.0f;
+                            floor.groundNx = floor.groundNy = 0.0f, floor.groundNz = 1.0f;
+                        }
+                    }
                     if (floor.ground == ch::Ground::Airborne) {
                         airborne = true;
-                        vx += sx, vy += sy;
-                        sx = sy = 0.0f;
+                        const float off = level(prevFloor, vx, vy);
+                        vx *= off, vy *= off;
                         vz       = -gravity * fallMult * kPathStep;
                         z        = prevFz - 0.5f * gravity * fallMult * kPathStep * kPathStep;
                     }
                 }
                 if (airborne) {
                     float zLand = 0.0f;
-                    if (vz <= 0.0f && Land(ctrl, hull, at.x, at.y, prevFz, z, zLand, floor)) {
+                    if (!holding && vz <= 0.0f && Land(ctrl, hull, at.x, at.y, prevFz, z, zLand, floor)) {
                         z        = zLand;
                         vz       = 0.0f;
                         airborne = false;
@@ -634,7 +704,6 @@ namespace CB::feature {
                             };
                             unInto(rest.x, rest.y);
                             unInto(vx, vy);
-                            unInto(sx, sy);
                         }
                         const float after = std::sqrt(rest.x * rest.x + rest.y * rest.y);
                         if (before < kMinSlide) {
@@ -657,7 +726,7 @@ namespace CB::feature {
                             floor = SettleFloor(ctrl, hull, at.x, at.y, prevZ + ch::SlopeRise(prevFloor, at.x - prev.x, at.y - prev.y), prevZ, z, pogo);
                     }
                     if (blocked) {
-                        vx = vy = ax = ay = sx = sy = 0.0f;
+                        vx = vy = ax = ay = 0.0f;
                         blockedNow = true;
                     }
                 }
@@ -688,6 +757,7 @@ namespace CB::feature {
                     out.facing  = WrapAngle(due[d].facing - heading);
                     out.vForward = due[d].vx * tangent.x + due[d].vy * tangent.y;
                     out.vSide    = due[d].vx * sideAxis.x + due[d].vy * sideAxis.y;
+                    out.vUp      = due[d].vz;
                     out.ground  = floor.ground;
                     out.support = floor.support;
                     out.valid   = true;
@@ -840,6 +910,7 @@ namespace CB::feature {
 
             Drive drive;
             drive.desired = desired;
+            if (npc && asked > 1.0e-3f) drive.follows = ch::travel::Following(actorId), drive.want = asked * kGameUnitsPerHavok;
             ch::FrameSpeed     fs;
             const bool         haveSpeed = matches && ch::CurrentSpeed(actorId, fs);
             ch::move::Snapshot snap;
@@ -891,6 +962,38 @@ namespace CB::feature {
             }
             const Trajectory tr = Predict(s, ctrl, hull, tangent, sideAxis, v, note, drive, iState, queryTimes, pastTimes, world, path);
             const bool blocked  = tr.blockedAt >= 0.0f;
+            /// @note The player's affordance ring surveys one leg of this path a step.
+            if (ch::affordance::On() && ch::IsPlayer(self))
+            {
+                const float facing = std::atan2(tangent.x, tangent.y);
+                ch::affordance::Survey(hull, path.at.data(), kPathPoints, kPathStep, facing);
+                ch::affordance::Wish wish;
+                wish.pushing = drive.model ? drive.input.haveStick : wanted > kStillSpeed;
+                wish.stick   = drive.model ? std::atan2(drive.input.stickX, drive.input.stickY) : std::atan2(drive.desired.x, drive.desired.y);
+                wish.vx = v(0) * kGameUnitsPerHavok, wish.vy = v(1) * kGameUnitsPerHavok;
+                ch::affordance::Query(hull, wish, facing);
+                if (ch::rail::On()) ch::wall::Look(hull);
+                ch::hands::Look(hull, facing);
+                ch::affordance::LookAtMesh(hull);
+                ch::nodes::Look(hull, wish, facing);
+            }
+            /// @note Her root from here on, as motion matching is asked about it: now, then the query's samples ahead.
+            if (ch::feet::On() && ch::IsPlayer(self) && matches && ch::motion::On()) {
+                constexpr float                                        k = kGameUnitsPerHavok;
+                const float                                            heading = std::atan2(tangent.x, tangent.y);
+                std::array<hky::locomotion::RootAhead, kQuerySamples + 1> ahead{};
+                ahead[0] = { 0.0f, { hull.cx * k, hull.cy * k, hull.feetZ * k }, heading };
+                int count = 1;
+                for (const Sample& q : tr.query) {
+                    if (!q.valid || q.time <= ahead[static_cast<std::size_t>(count - 1)].time) break;
+                    /// @note A sample's facing turns counter-clockwise, a heading clockwise.
+                    ahead[static_cast<std::size_t>(count++)] = { q.time,
+                                                                 { (hull.cx + tangent.x * q.forward + sideAxis.x * q.side) * k, (hull.cy + tangent.y * q.forward + sideAxis.y * q.side) * k,
+                                                                   (hull.feetZ + q.up) * k },
+                                                                 heading - q.facing };
+                }
+                ch::feet::Look(hull, std::span(ahead.data(), static_cast<std::size_t>(count)));
+            }
             /// @note GASP's TrajectoryCollision.TimeToLand from the path: its first grounded point's time. The horizon is
             ///       1 s, so a longer fall reads kNoLanding (GASP's "long fall" rows ask for 1.2 s or more).
             if (matches && ch::motion::On()) {
@@ -923,6 +1026,7 @@ namespace CB::feature {
                     to.vx   = from.vSide * kGameUnitsPerHavok;
                     to.vy   = from.vForward * kGameUnitsPerHavok;
                     to.z    = from.up * kGameUnitsPerHavok;
+                    to.vz   = from.vUp * kGameUnitsPerHavok;
                 }
                 q.desiredX = tr.desiredWorld.x * kGameUnitsPerHavok;
                 q.desiredY = tr.desiredWorld.y * kGameUnitsPerHavok;
@@ -945,6 +1049,20 @@ namespace CB::feature {
                     h.pathSupport[i] = path.support[i];
                 }
                 h.pathCount = kPathPoints;
+                /// @note The same moments on both, so what lies between two of a pair is what she has to push for.
+                if (note.carries) {
+                    constexpr float           k = kGameUnitsPerHavok;
+                    const hky::physics::Vec3 from{ hull.cx * k, hull.cy * k, hull.feetZ * k }, goes{ note.goes[0] * k, note.goes[1] * k, note.goes[2] * k };
+                    for (int i = 0; i < kPathPoints; i++) {
+                        const auto on = hky::locomotion::Carried(from, goes, static_cast<float>(i + 1) * kPathStep, note.inAir);
+                        h.carried[i]  = { on.x / k, on.y / k, on.z / k };
+                    }
+                    h.carriedCount   = kPathPoints;
+                    constexpr int at = 1;   ///< a third of a second on: what her next step is about
+                    const auto    f  = hky::locomotion::Fight({ h.carried[at].x * k, h.carried[at].y * k, 0.0f }, { path.at[at].x * k, path.at[at].y * k, 0.0f },
+                                                              static_cast<float>(at + 1) * kPathStep);
+                    h.fight          = std::hypot(f.x, f.y) / hky::locomotion::kGravity;
+                }
                 h.blocked   = path.blocked;
                 h.blockedAt = path.blockedAt;
                 h.blockedIn = tr.blockedAt;

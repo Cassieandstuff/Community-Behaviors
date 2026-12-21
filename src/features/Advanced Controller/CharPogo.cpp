@@ -1,6 +1,7 @@
 #include "PCH.h"
 
 #include "CharGround.h"
+#include "CharShape.h"
 #include "CharSweep.h"
 
 #include <platform/hooks/Override.h>
@@ -76,7 +77,10 @@ namespace CB::feature {
             ::hkVector4            origListCenter, origListHalf;   ///< the list's cached box before CB's edit
             float                    feet = 0;           ///< the feet's height in the capsule's frame (its original bottom)
             float                    height = 0, radius = 0;   ///< the capsule CB holds it at (Havok units, scaled)
+            float                    ownHeight = 0, ownRadius = 0;   ///< the character's own (the file's or the controller's), held at when nothing is asked
             double                   profileAt = -1.0e9;
+            double                   stepAt    = -1.0e9;   ///< when the capsule was last eased
+            bool                     onCapsule = false;    ///< the game was asked to put her on her capsule (CharShape)
         };
         std::array<Slot, 2> g_slots;
 
@@ -166,6 +170,25 @@ namespace CB::feature {
             }
         }
 
+        /// @brief Asks the game for the shape it gave her back: its radius change puts her back on it once the radius is her own again.
+        /// @note  Through Actor::SetSize, which goes by the game's task queue off the main thread.
+        void OffCapsule(Slot& slot)
+        {
+            slot.onCapsule = false;
+            if (auto* player = RE::PlayerCharacter::GetSingleton()) player->SetSize(0.0f);
+            if (LogBudget()) LOG_INFO("shape: back on the shape the game gave her");
+        }
+
+        /// @brief She has her own size again: grown back as far as there was room, and no further. Under something low she stays small until she is
+        ///        out from under it; the game's own shape, put in at once, would have her stuck in it.
+        bool Regrown(const Slot& slot)
+        {
+            if (slot.mode.load(std::memory_order_relaxed) != Mode::Capsule || !slot.capsule || slot.ownHeight <= 0.0f) return true;
+            constexpr float kNear = 0.01f;
+            const float     top   = High(slot.capsule->getVertex(0), slot.capsule->getVertex(1)) + slot.capsule->getRadius();
+            return top >= slot.feet + slot.ownHeight - kNear && std::fabs(slot.radius - slot.ownRadius) < kNear;
+        }
+
         /// @brief Puts the hull back as vanilla holds it and frees the slot.
         void Drop(::bhkCharacterController& ctrl, Slot& slot)
         {
@@ -189,6 +212,8 @@ namespace CB::feature {
             slot.hullShape = nullptr;
             slot.mode.store(Mode::None, std::memory_order_release);
             slot.profileAt = -1.0e9;
+            slot.height = slot.radius = 0.0f;
+            if (slot.onCapsule) OffCapsule(slot);
             slot.ctrl.store(nullptr, std::memory_order_release);
         }
 
@@ -267,23 +292,50 @@ namespace CB::feature {
                 s.profileAt = Now();
                 float h = 0, r = 0, scale = 1;
                 const bool authored = CharacterCapsule(ctrl, h, r, scale);
-                const float oldH = s.height, oldR = s.radius;
-                if (authored) s.height = h * scale, s.radius = r * scale;
-                else          s.height = High(s.origA, s.origB) + s.origRadius - s.feet, s.radius = s.origRadius;
-                if ((std::fabs(oldH - s.height) > kMinChange || std::fabs(oldR - s.radius) > kMinChange) && LogBudget())
-                    LOG_INFO("pogo: capsule {:.3f} tall, radius {:.3f} ({}), the controller's own {:.3f} x {:.3f}", s.height, s.radius,
+                const float oldH = s.ownHeight, oldR = s.ownRadius;
+                if (authored) s.ownHeight = h * scale, s.ownRadius = r * scale;
+                else          s.ownHeight = High(s.origA, s.origB) + s.origRadius - s.feet, s.ownRadius = s.origRadius;
+                if ((std::fabs(oldH - s.ownHeight) > kMinChange || std::fabs(oldR - s.ownRadius) > kMinChange) && LogBudget())
+                    LOG_INFO("pogo: capsule {:.3f} tall, radius {:.3f} ({}), the controller's own {:.3f} x {:.3f}", s.ownHeight, s.ownRadius,
                              authored ? "the character file's" : "the controller's own", High(s.origA, s.origB) + s.origRadius - s.feet,
                              s.origRadius);
+            }
+            /// @note What the graph asks for, eased to at its rate: shrinking at once in a step, growing swept below.
+            ch::shape::Want want;
+            const bool      asked = ch::IsPlayer(&ctrl) && ch::shape::Asked(want);
+            {
+                constexpr float kToHavok = 1.0f / 69.99125f, kGameRate = 5.0f;   ///< the game's own UpdateSlopeTilt, Havok units/s
+                const float     wantH = asked && want.height > 0.0f ? want.height * kToHavok : s.ownHeight;
+                const float     wantR = asked && want.radius > 0.0f ? want.radius * kToHavok : s.ownRadius;
+                const double    now   = Now();
+                const float     dt    = static_cast<float>(std::clamp(now - s.stepAt, 0.0, 0.1));
+                s.stepAt              = now;
+                const float     most  = (asked && want.rate > 0.0f ? want.rate * kToHavok : kGameRate) * dt;
+                const auto      ease  = [&](float& at, float to) { at = at <= 0.0f ? to : at + std::clamp(to - at, -most, most); };
+                ease(s.height, wantH);
+                ease(s.radius, wantR);
             }
             const float radius = s.radius;
             float       top    = s.feet + s.height;
             /// @note Growing is swept: under a low ceiling the top grows only as far as it fits, and tries again each step.
-            const float curTop = High(c.getVertex(0), c.getVertex(1)) + c.getRadius();
-            if (top > curTop + kMinChange && hull.valid) {
-                const float          up  = top - curTop;
+            /// @note Asked for a shape, the sweep goes on to her own height whatever is asked, so the graph hears how much room there is: a
+            ///       sneak can tell whether she could stand. One sweep a step, and only while asked.
+            const float curTop  = High(c.getVertex(0), c.getVertex(1)) + c.getRadius();
+            const float askedTop = top;
+            float       roomTop = asked ? (std::max)(top, s.feet + s.ownHeight) : top;
+            if (roomTop > curTop + kMinChange && hull.valid) {
+                const float          up  = roomTop - curTop;
                 const ::hkVector4& at  = hull.collidable->getTransform().getTranslation();
                 const ch::SweepHit   hit = ch::Sweep(kSweepTag, hull.world, hull.collidable, ::hkVector4(at(0), at(1), at(2) + up, at(3)), 0.0f, 2.0f, kCharacters);
-                if (hit.hit) top = curTop + (std::max)(up * hit.fraction - kSkin, 0.0f);
+                if (hit.hit) roomTop = curTop + (std::max)(up * hit.fraction - kSkin, 0.0f);
+                top = (std::min)(top, roomTop);
+            } else {
+                roomTop = (std::max)(roomTop, curTop);
+            }
+            if (asked) {
+                constexpr float kToGame = 69.99125f;
+                ch::shape::Grant(top >= askedTop - kMinChange && std::fabs(s.radius - (want.radius > 0.0f ? want.radius / kToGame : s.ownRadius)) < kMinChange,
+                                 (roomTop - s.feet) * kToGame);
             }
             const float ride  = std::clamp(ctrl.m_stepHeight, 0.0f, (std::max)(0.0f, top - s.feet - 2.0f * radius - kMinCore));
             const float lowZ  = s.feet + ride + radius;
@@ -381,13 +433,43 @@ namespace CB::feature {
                 s->capsule   = nullptr;
                 s->list      = nullptr;
                 s->hullShape = nullptr;
+                s->height = s->radius = 0.0f;
                 s->lift.store(0.0f, std::memory_order_release);
                 s->mode.store(Mode::None, std::memory_order_release);
                 if (LogBudget()) LOG_INFO("pogo: the controller changed its shape; the old capsule is restored");
             }
+            /// @note The graph asks for a shape: the game's own radius change puts her on her capsule (its shape 0) and leaves the writing of it
+            ///       to this; a radius that is not her own is what starts it. Asked no more, the radius goes back and so does the shape.
+            {
+                ch::shape::Want want;
+                const bool      asked = ch::IsPlayer(&ctrl) && ch::shape::Asked(want);
+                if (asked != s->onCapsule) {
+                    if (asked) {
+                        s->onCapsule = true;
+                        if (auto* player = RE::PlayerCharacter::GetSingleton()) player->SetSize(ctrl.m_radius * 0.99f);
+                        if (LogBudget()) LOG_INFO("shape: asked for radius {:.0f}, top {:.0f} (0: her own); onto her capsule", want.radius, want.height);
+                    } else if (Regrown(*s)) {
+                        OffCapsule(*s);
+                    }
+                }
+            }
+            /// @note Off the shape it floated whole: lowered onto the feet, and what she is on now is taken afresh.
+            if (s->mode.load(std::memory_order_relaxed) == Mode::Offset && hull.collidable && hull.collidable->getShape() != s->hullShape) {
+                if (const float lift = s->lift.load(std::memory_order_relaxed); lift > 0.0f) {
+                    ::hkVector4 pos;
+                    ctrl.GetPositionImpl(pos, false);
+                    pos(2) -= lift;
+                    ctrl.SetPositionImpl(pos, false, false);
+                }
+                s->lift.store(0.0f, std::memory_order_release);
+                s->hullShape = nullptr;
+                s->mode.store(Mode::None, std::memory_order_release);
+                if (LogBudget()) LOG_INFO("pogo: the controller changed its shape; the hull it floated is lowered");
+            }
             if (s->mode.load(std::memory_order_relaxed) == Mode::None) {
                 const char* why   = "";
                 const bool  taken = TakeCapsule(*s, hull, why);
+                if (!taken) s->hullShape = hull.collidable ? hull.collidable->getShape() : nullptr;
                 s->mode.store(taken ? Mode::Capsule : Mode::Offset, std::memory_order_release);
                 if (LogBudget())
                     LOG_INFO("pogo: the hull is {}", taken ? (s->list ? std::string("a list shape; its enabled capsule is edited in place")

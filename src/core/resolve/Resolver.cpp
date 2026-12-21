@@ -141,6 +141,7 @@ namespace CB {
             m_skeletonSources.clear();
             m_projectUnits.clear();
             m_nativeAnims.clear();
+            m_bundleFiles.clear();
         }
         // Publish the ready signal LAST (release), so any serve hook that acquires it sees every field completely
         // written. Init runs on a background thread; hooks pass through to vanilla until this fires, and the compile
@@ -189,6 +190,14 @@ namespace CB {
         // internals end in .yaml/.txt, never .hkx, so the file-vs-tree split is unambiguous). Output
         // key == the ".hkx" path itself (== the author's clip animationName), keeping output file ==
         // roster entry == animationName byte-aligned (BR-16). Shared by the unpacked + packed branches.
+        std::vector<NativeAnim> animPatches;
+        const std::string       patchExt = ".hkx" + std::string(hky::anim::kAnimationPatchExt);
+        /// @note `outKey` is the CLIP's path: the patch's without its extension.
+        auto collectAnimPatch = [&](NativeAnim a) {
+            const std::string key = PathKey(a.outKey);
+            if (a.size == 0 || key.find("meshes/actors/") == std::string::npos || key.find("/animations/") == std::string::npos) return;
+            animPatches.push_back(std::move(a));
+        };
         auto collectNativeAnim = [this](NativeAnim a) {
             if (a.size == 0) return;
             const std::string& relOrig = a.outKey;   // the ".hkx" path IS the output name
@@ -280,6 +289,7 @@ namespace CB {
                 }
 
               if (bundleIsDir) {
+                m_bundleFiles.push_back({ plugName, nullptr, bundle });
                 // ── Unpacked bundle (author dev tree) — walk the game tree on disk. ──
                 // Walk the game tree inside the bundle for graph units (<graph>.hkx/ dirs).
                 std::error_code wec;
@@ -290,15 +300,23 @@ namespace CB {
                     // "<name>.hkx" DIR is a unit (handled below); is_regular_file distinguishes them.
                     // The "/animations/" pre-check skips binary .hkx elsewhere in the tree (e.g. the
                     // skeleton physics source) so we don't read them; collectNativeAnim re-guards it.
-                    if (std::error_code rfe; bundleCompileAnims && ui->is_regular_file(rfe)) {
+                    if (std::error_code rfe; ui->is_regular_file(rfe)) {
                         const std::string relOrig = ui->path().lexically_relative(bundle).generic_string();
-                        if (HasExt(relOrig, ".hkx") && PathKey(relOrig).find("/animations/") != std::string::npos) {
+                        if (HasExt(relOrig, patchExt)) {
+                            std::error_code sz, mt;
+                            const auto size  = ui->file_size(sz);
+                            const auto mtime = ui->last_write_time(mt);
+                            if (!sz && !mt)
+                                collectAnimPatch({ relOrig.substr(0, relOrig.size() - hky::anim::kAnimationPatchExt.size()), nullptr, ui->path(),
+                                                   size, static_cast<std::uint64_t>(mtime.time_since_epoch().count()), plugName });
+                        }
+                        if (bundleCompileAnims && HasExt(relOrig, ".hkx") && PathKey(relOrig).find("/animations/") != std::string::npos) {
                             std::error_code sz, mt;
                             const auto size  = ui->file_size(sz);
                             const auto mtime = ui->last_write_time(mt);
                             if (!sz && !mt)
                                 collectNativeAnim({ relOrig, nullptr, ui->path(), size,
-                                                    static_cast<std::uint64_t>(mtime.time_since_epoch().count()) });
+                                                    static_cast<std::uint64_t>(mtime.time_since_epoch().count()), plugName });
                         }
                         continue;
                     }
@@ -429,7 +447,15 @@ namespace CB {
                     // meshes/actors/.../animations/ path.
                     if (bundleCompileAnims)
                         for (const auto& e : arc->entriesUnder("meshes/"))
-                            if (HasExt(e.path, ".hkx")) collectNativeAnim({ e.path, arc, {}, e.size, e.crc });
+                            if (HasExt(e.path, ".hkx")) collectNativeAnim({ e.path, arc, {}, e.size, e.crc, plugName });
+
+                    /// @note The vanilla corpus holds no patches and has the one huge index: not walked.
+                    if (plugName != "skyrim")
+                        for (const auto& e : arc->entriesUnder("meshes/"))
+                            if (HasExt(e.path, patchExt))
+                                collectAnimPatch({ e.path.substr(0, e.path.size() - hky::anim::kAnimationPatchExt.size()), arc, {}, e.size, e.crc,
+                                                   plugName, e.path });
+                    m_bundleFiles.push_back({ plugName, arc, {} });
 
                     m_archives.push_back(std::move(arc));
                 }
@@ -443,6 +469,7 @@ namespace CB {
         // the missing/out-of-order-master conditions the old warn-only pass merely reported
         // are now enforced: a master always sorts base-first, a dependent with no base drops.
         const auto plan = PlanLoadOrder(m_manifests, order);
+        BindAnimationPatches(std::move(animPatches), plan.rank, plan.dropped);
 
         /// @note Skeletons are PATH-LOCAL reflective units in every bundle ("meshes/actors/<actor>/<variant>/<x>.hkx/":
         ///       graph.yaml + the skeletons + one file per bone, bones name-keyed and ordered by the boneorder compat
@@ -583,17 +610,19 @@ namespace CB {
                 const std::size_t  bi = skelWinner.at(rig);
                 boneTasks.push_back([&, r, bi] {
                     std::string err;
-                    auto names = schemaReg ? hky::decompile::ReadLayeredSkeletonBones(skelLayers(*r, bi), *schemaReg, *r, "animation", &err)
+                    std::vector<std::string> slots;
+                    auto names = schemaReg ? hky::decompile::ReadLayeredSkeletonBones(skelLayers(*r, bi), *schemaReg, *r, "animation", &err, &slots)
                                            : std::nullopt;
                     if (!names) {
                         LOG_WARN("Resolver: rig '{}' ({}) has no animation skeleton bones{}", *r, bundles[bi].stem, err.empty() ? "" : ": " + err);
                         return;
                     }
                     hky::common::BoneNameTable tbl;
-                    tbl.names = std::move(*names);
-                    const std::size_t nBones = tbl.names.size();
+                    tbl.names      = std::move(*names);
+                    tbl.floatSlots = std::move(slots);
+                    const std::size_t nBones = tbl.names.size(), nSlots = tbl.floatSlots.size();
                     { std::lock_guard<std::mutex> lk(tblMu); m_skeletons[*r] = std::move(tbl); }
-                    LOG_INFO("Resolver: rig '{}' = {} bone(s) from '{}'.", *r, nBones, bundles[bi].stem);
+                    LOG_INFO("Resolver: rig '{}' = {} bone(s), {} float slot(s) from '{}'.", *r, nBones, nSlots, bundles[bi].stem);
                 });
             }
             if (skelExec && *skelExec && boneTasks.size() > 1) (*skelExec)(std::move(boneTasks));
@@ -947,6 +976,65 @@ namespace CB {
         }
     }  // namespace
 
+    std::optional<std::string> Resolver::ReadNativeAnim(const NativeAnim& a)
+    {
+        if (!a.arc) return disk::ReadFile(a.file);
+        return a.arc->file(PathKey(a.source.empty() ? a.outKey : a.source));
+    }
+
+    void Resolver::BindAnimationPatches(std::vector<NativeAnim> patches, const std::unordered_map<std::string, int>& rank,
+                                        const std::unordered_set<std::string>& dropped)
+    {
+        std::erase_if(patches, [&](const NativeAnim& p) { return dropped.count(p.stem) != 0; });
+        if (patches.empty()) return;
+        const auto rankOf = [&](const std::string& stem) {
+            const auto it = rank.find(stem);
+            return it != rank.end() ? it->second : 0;
+        };
+        std::stable_sort(patches.begin(), patches.end(), [&](const NativeAnim& a, const NativeAnim& b) { return rankOf(a.stem) < rankOf(b.stem); });
+        std::map<std::string, std::vector<NativeAnim>> byClip;
+        for (auto& p : patches) byClip[PathKey(p.outKey)].push_back(std::move(p));
+
+        std::size_t bound = 0, added = 0;
+        for (auto& [key, over] : byClip) {
+            bool carried = false;
+            for (auto& a : m_nativeAnims) {
+                if (PathKey(a.outKey) != key) continue;
+                carried = true;
+                for (const auto& p : over)
+                    if (rankOf(p.stem) >= rankOf(a.stem)) a.patches.push_back(p), ++bound;
+            }
+            if (carried) continue;
+
+            NativeAnim base;
+            int        best = -1;
+            for (const auto& b : m_bundleFiles) {
+                const int r = rankOf(b.stem);
+                if (dropped.count(b.stem) || r < best || r > rankOf(over.back().stem)) continue;
+                if (b.arc) {
+                    if (const auto e = b.arc->entry(key)) base = { e->path, b.arc, {}, e->size, e->crc, b.stem }, best = r;
+                } else {
+                    std::error_code       ec, ec2;
+                    const auto            file = b.dir / std::filesystem::path(over.front().outKey);
+                    const auto            size = std::filesystem::is_regular_file(file, ec) ? std::filesystem::file_size(file, ec2) : 0;
+                    const auto            mt   = std::filesystem::last_write_time(file, ec);
+                    if (size && !ec && !ec2)
+                        base = { over.front().outKey, nullptr, file, size, static_cast<std::uint64_t>(mt.time_since_epoch().count()), b.stem }, best = r;
+                }
+            }
+            if (best < 0) {
+                LOG_WARN("Resolver: '{}' patches animation '{}', which no bundle below it carries - ignored.", over.back().stem, over.back().outKey);
+                continue;
+            }
+            base.patchedOnly = true;
+            for (auto& p : over)
+                if (rankOf(p.stem) >= best) base.patches.push_back(std::move(p)), ++bound;
+            m_nativeAnims.push_back(std::move(base));
+            ++added;
+        }
+        LOG_INFO("Resolver: {} animation patch(es) on {} clip(s), {} of them compiled only for it.", bound, byClip.size(), added);
+    }
+
     std::size_t Resolver::WriteNativeAnimations(const std::filesystem::path& dataRoot,
                                                 const AnimExecutor* exec,
                                                 const std::function<void()>* onUnit) const
@@ -978,9 +1066,14 @@ namespace CB {
             const NativeAnim& a      = m_nativeAnims[i];
             const std::string& outKey = a.outKey;
             std::string        in     = std::to_string(a.size) + '\t' + std::to_string(a.stamp) + '\n';
+            for (const auto& p : a.patches) in += "patch\t" + p.stem + '\t' + std::to_string(p.size) + '\t' + std::to_string(p.stamp) + '\n';
             if (const RigBones rb = BonesFor(outKey); rb.table) {
                 in += "rig\t" + rb.rig + '\n';
                 for (const auto& b : rb.table->names) in += b + '\n';
+                for (const auto* t : RigTablesFor(outKey)) {
+                    in += "slots\n";
+                    for (const auto& s : t->floatSlots) in += s + '\n';
+                }
             }
             srcHash[i] = Fnv64(in);
             if (!prior.current) continue;
@@ -1010,14 +1103,41 @@ namespace CB {
             // animations during validation; the per-bundle compile gate makes it unnecessary — a bundle that
             // doesn't opt in isn't compiled at all, so there is nothing to clobber.
             const fs::path out = dataRoot / fs::path(outKey);
+            /// @note Patched with curves alone there is nothing to compile: the pose search reads them from the text.
+            if (a.patchedOnly && std::all_of(a.patches.begin(), a.patches.end(), [&](const NativeAnim& p) {
+                    try {
+                        const auto text = ReadNativeAnim(p);
+                        return text && hky::anim::ParseAnimationPatch(*text, p.stem + "/" + outKey).floatTracks.empty();
+                    } catch (const std::exception&) {
+                        return false;   ///< said below, where it is laid on
+                    }
+                }))
+                return;
+            /// @note A patched clip of a bundle that does not opt in is vanilla's or a conversion's: a loose file there that CB
+            ///       did not write is a mod's own clip, which the patched one must not replace.
+            if (a.patchedOnly)
+                if (const auto onDisk = FileFnv64(out)) {
+                    const auto mine = prior.byKey.find(PathKey(outKey));
+                    if (mine == prior.byKey.end() || mine->second.out != *onDisk) {
+                        failed.fetch_add(1, std::memory_order_relaxed);
+                        LOG_WARN("Resolver: animation '{}' is patched by '{}', but a loose file CB did not write supplies it - not "
+                                 "patched.", outKey, a.patches.back().stem);
+                        return;
+                    }
+                }
             try {
-                const auto yamlText = a.arc ? a.arc->file(PathKey(outKey)) : disk::ReadFile(a.file);
+                const auto yamlText = ReadNativeAnim(a);
                 if (!yamlText) {
                     failed.fetch_add(1, std::memory_order_relaxed);
                     LOG_ERROR("Community Behaviors: native animation '{}' could not be read.", outKey);
                     return;
                 }
                 auto def = hky::anim::AnimationYamlLoader::LoadFromString(*yamlText, outKey);
+                for (const auto& p : a.patches) {
+                    const auto text = ReadNativeAnim(p);
+                    if (!text) throw std::runtime_error("its patch in '" + p.stem + "' could not be read");
+                    hky::anim::ApplyAnimationPatch(def, hky::anim::ParseAnimationPatch(*text, p.stem + "/" + outKey));
+                }
                 /// @note Called for its side effect: a folded root has its actor motion extracted and STRIPPED, so the
                 ///       binary compiled below serves without the travel the adsf moves the actor by. The motion
                 ///       itself reaches the adsf through the projection (AnimationDataServer), not from here.
@@ -1025,14 +1145,32 @@ namespace CB {
                 // INVERSE MEMBRANE: resolve this clip's per-track bone references through the rig of the
                 // characters that play it (BonesFor — the same lookup the graph compile uses), so its
                 // hkaAnimationBinding.transformTrackToBoneIndices follows the actor's bones by name.
-                const std::vector<std::string>* boneNames = nullptr;
+                const std::vector<std::string>* boneNames  = nullptr;
+                const std::vector<std::string>* floatSlots = nullptr;
                 if (const RigBones rb = BonesFor(outKey); rb.table) {
-                    boneNames = &rb.table->names;
+                    boneNames  = &rb.table->names;
+                    floatSlots = &rb.table->floatSlots;
+                    /// @note Every rig that plays the clip reads its float tracks by the one number compiled here, so a
+                    ///       rig with another slot at that number would be driven by the wrong track. A rig without that
+                    ///       number is fine: the engine skips it.
+                    for (const auto& track : def.floatTracks) {
+                        const auto at = std::find(floatSlots->begin(), floatSlots->end(), track.name) - floatSlots->begin();
+                        if (at == static_cast<std::ptrdiff_t>(floatSlots->size())) continue;
+                        for (const auto* t : RigTablesFor(outKey)) {
+                            if (at >= static_cast<std::ptrdiff_t>(t->floatSlots.size()) || t->floatSlots[static_cast<std::size_t>(at)] == track.name) continue;
+                            failed.fetch_add(1, std::memory_order_relaxed);
+                            LOG_ERROR("Community Behaviors: native animation compile FAILED '{}': its rigs disagree on float slot {}: '{}' in '{}', '{}' in "
+                                      "another. Give both skeletons the same slots in the same order.",
+                                      outKey, at, track.name, rb.rig, t->floatSlots[static_cast<std::size_t>(at)]);
+                            return;
+                        }
+                    }
                     if (rb.ambiguous)
                         LOG_WARN("Resolver: animation '{}' binds rigs that disagree on bone order — tracks resolve "
                                  "against '{}'.", outKey, rb.rig);
                 }
-                const auto r   = hky::anim::CompileAnimation(def, 30, hky::codec::HKXHeader::SkyrimSE(), boneNames);
+                const auto r   = hky::anim::CompileAnimation(def, 30, hky::codec::HKXHeader::SkyrimSE(), boneNames, floatSlots);
+                for (const auto& w : r.warnings) LOG_WARN("Resolver: animation '{}': {}.", outKey, w);
                 if (!r.ok) {
                     failed.fetch_add(1, std::memory_order_relaxed);
                     LOG_ERROR("Community Behaviors: native animation compile FAILED '{}': {}", outKey, r.error);
@@ -1451,14 +1589,14 @@ namespace CB {
         std::unordered_set<std::string>              seen;
         for (auto a = m_nativeAnims.rbegin(); a != m_nativeAnims.rend(); ++a) {
             const std::string k = PathKey(a->outKey);
-            if (k.size() <= want.size() || k.compare(0, want.size(), want) != 0) continue;
+            if (a->patchedOnly || k.size() <= want.size() || k.compare(0, want.size(), want) != 0) continue;
             if (k.find('/', want.size()) != std::string::npos) continue;   ///< directly in the folder only
             if (!seen.insert(k).second) continue;                          ///< a later bundle's copy already won
             hky::compile::FolderClip clip;
             clip.animationName = a->outKey.substr(rootLen);
             std::replace(clip.animationName.begin(), clip.animationName.end(), '/', '\\');
             try {
-                if (auto text = a->arc ? a->arc->file(k) : disk::ReadFile(a->file)) clip.unitText = std::move(*text);
+                if (auto text = ReadNativeAnim(*a)) clip.unitText = std::move(*text);
             } catch (const std::exception& e) {
                 LOG_WARN("Resolver: dynamic clip '{}' could not be read ({}) - it keeps the default selection", a->outKey, e.what());
             }
@@ -1638,9 +1776,26 @@ namespace CB {
         for (auto a = m_nativeAnims.rbegin(); a != m_nativeAnims.rend(); ++a) {
             if (PathKey(a->outKey) != want) continue;
             try {
-                return a->arc ? a->arc->file(PathKey(a->outKey)) : disk::ReadFile(a->file);
+                auto text = ReadNativeAnim(*a);
+                if (!text || a->patches.empty()) return text;
+                auto def = hky::anim::AnimationYamlLoader::LoadFromString(*text, a->outKey);
+                for (const auto& p : a->patches)
+                    if (const auto over = ReadNativeAnim(p)) hky::anim::ApplyAnimationPatch(def, hky::anim::ParseAnimationPatch(*over, p.stem + "/" + a->outKey));
+                return hky::anim::EmitAnimationYaml(def);
             } catch (const std::exception& e) {
                 LOG_WARN("Resolver: native animation '{}' could not be read: {}", a->outKey, e.what());
+                return std::nullopt;
+            }
+        }
+        /// @note A clip nobody compiles, the game's own for one: as the last bundle that carries it has it.
+        for (auto b = m_bundleFiles.rbegin(); b != m_bundleFiles.rend(); ++b) {
+            try {
+                if (b->arc) {
+                    if (b->arc->entry(want)) return b->arc->file(want);
+                } else if (std::error_code ec; std::filesystem::is_regular_file(b->dir / std::filesystem::path(path), ec))
+                    return disk::ReadFile(b->dir / std::filesystem::path(path));
+            } catch (const std::exception& e) {
+                LOG_WARN("Resolver: animation '{}' of '{}' could not be read: {}", path, b->stem, e.what());
                 return std::nullopt;
             }
         }
@@ -1708,6 +1863,15 @@ namespace CB {
         if (const auto* who = m_rigIndex.CharactersFor(NormalizeKey(key)))
             for (const hky::skeleton::BoundCharacter& c : *who)
                 if (m_skeletonSources.contains(NormalizeKey(c.rig))) out.emplace_back(c.character, c.rig);
+        return out;
+    }
+
+    std::vector<const hky::common::BoneNameTable*> Resolver::RigTablesFor(const std::string& key) const
+    {
+        std::vector<const hky::common::BoneNameTable*> out;
+        if (const std::vector<std::string>* rigs = m_rigIndex.RigsFor(NormalizeKey(key)))
+            for (const std::string& r : *rigs)
+                if (const auto t = m_skeletons.find(r); t != m_skeletons.end()) out.push_back(&t->second);
         return out;
     }
 
@@ -1955,6 +2119,10 @@ namespace CB {
             for (const auto& [stem, n] : nullMarkers) m_nullMarkers[stem] += n;   // m_mutex is held
             for (const auto& skipped : graph.skippedLayers)
                 LOG_ERROR("Community Behaviors: skipping mod '{}' for '{}', the others still merge: {}", skipped.stem, key, skipped.why);
+            /// @note Havok indexes a missing state as -1 and crashes when the transition is checked or taken; the merge
+            ///       can't tell which mod should have kept the state, so it is named, not repaired.
+            for (const auto& missing : graph.missingStates)
+                LOG_ERROR("Community Behaviors: '{}': {} (the game crashes when Havok checks it)", key, hky::decompile::Describe(missing));
             hky::decompile::GraphEdit edit(graph, *reg);
 
             if (gs.isCharacter) {

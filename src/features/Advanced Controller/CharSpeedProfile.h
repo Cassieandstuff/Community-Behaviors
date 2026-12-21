@@ -9,8 +9,9 @@
 #include <vector>
 
 /// @file
-/// @brief The speeds CB's controller moves at: settings.ini's `[Speed.<MNAM>]` over built-in defaults
-///        (locomotion/SpeedProfile.h), in place of the movement type records' speeds, for the actors CB drives only.
+/// @brief The speeds CB's controller moves at: the built-in table (locomotion/SpeedProfile.h), scaled by the graph's
+///        CBMotionModifier (walkSpeedScale, runSpeedScale, sideSpeedScale, backSpeedScale), in place of the movement type
+///        records' speeds, for the actors CB drives only. The config page edits the table live for the session.
 /// @note The engine's speed is rescaled rather than replaced, by the profile's speed over the record's: every multiplier
 ///       the engine laid on the record (the actor's scale, SpeedMult, armor weight on running) stays. Actors CB doesn't
 ///       drive keep the records' speeds, which their vanilla clips were made for.
@@ -51,10 +52,7 @@ namespace CB::feature::controller::speed {
     /// @brief Use `profile` for `type` from the next frame on, without saving it.
     void Set(const std::string& type, const hky::locomotion::SpeedProfile& profile);
 
-    /// @brief Write `type`'s live speeds to settings.ini's `[Speed.<type>]`; false when the file could not be written.
-    bool Save(const std::string& type);
-
-    /// @brief Remove `type`'s keys from settings.ini and go back to the built-ins (none: the record's speeds).
-    bool Reset(const std::string& type);
+    /// @brief Back to the built-ins for `type` (none: the record's speeds).
+    void Reset(const std::string& type);
 
 }  // namespace CB::feature::controller::speed

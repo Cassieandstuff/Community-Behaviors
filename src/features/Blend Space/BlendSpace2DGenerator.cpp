@@ -2,6 +2,7 @@
 
 #include "BlendSpace2DGenerator.h"
 
+#include <platform/profile/Hitch.h>
 #include <hky/layout/hkbBlenderGeneratorChild.h>
 #include <hky/locomotion/BlendSpace.h>
 #include <platform/classes/ClassRegistry.h>
@@ -105,6 +106,7 @@ namespace CB::feature::blendspace {
 
     void BlendSpace2DGenerator::activate(const ::hkbContext& context)
     {
+        CB_HITCH("BlendSpace2DGenerator::activate");
         m_flags = static_cast<::hkInt16>(m_flags & ~FLAG_PARAMETRIC_BLEND);
         computeWeights();
         hkbBlenderGenerator::activate(context);
@@ -112,6 +114,7 @@ namespace CB::feature::blendspace {
 
     void BlendSpace2DGenerator::update(const ::hkbContext& context, ::hkReal timestep)
     {
+        CB_HITCH("BlendSpace2DGenerator::update");
         computeWeights();
         hkbBlenderGenerator::update(context, timestep);
     }

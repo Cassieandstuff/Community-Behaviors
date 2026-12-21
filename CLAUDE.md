@@ -66,6 +66,7 @@ src/                         CB's code. src/ is the plugin's private include roo
                              physics/ = the game's backends of HKY-SDK's runtime interfaces: GameWorld
                              (hky::physics::IPhysicsWorld over bhkWorld: rays, sweeps of a live collidable) and
                              GameGraph (hky::runtime::IBehaviorRuntime over an actor's graph variables and events).
+                             anim/ = the player's animation float slots by name (<platform/anim/FloatSlots.h>).
   features/<Owner>/          self-registered graph features (CB_REGISTER_FEATURE, CB::feature::), compiled
                              straight into the plugin; ERGate.h (the ER wildcard-gate hook) lives here too
   converter/                 the GLFW+ImGui Behavior Converter (BehaviorConverter.exe, CB::converter::);
@@ -108,7 +109,7 @@ features/                    authored FEATURE BUNDLES as data — not code (that
                              JSON configs {"targets": [{"path" or "under" (every animation below a prefix), "field",
                              "values"}]} keyed by a file's path inside the
                              bundle, writing the fields HKY-SDK's schema/metadata/injectables.json allows per file kind (today:
-                             animation -> curves, motionTarget, preload; anything else fails the build). A hand-authored
+                             animation -> curves, floatTracks, motionTarget, preload; anything else fails the build). A hand-authored
                              curve replaces the measured curve of its name.
 include/ + API/              the public CB-API facade (<CB-API.h>) + its INTERFACE target and drift-gate
                              (cb-api-check). Consumed by Skyrim Content Tools (FetchContent, API-only, pinned by
