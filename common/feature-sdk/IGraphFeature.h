@@ -12,6 +12,7 @@
 // without a plugin and offline-reproducible.)
 
 #include <hky/decompile/BehaviorDecompile.h>
+#include <hky/compile/SharedBehaviors.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -55,6 +56,8 @@ namespace CB::feature {
         std::string_view      graphKey;              // the graph currently being compiled (serve key)
         IFeatureLog&          log;
         const ISymbolDecls*   symbols  = nullptr;    // BDI declarations, or null
+        /// @brief Every bundle's shared behavior that passed its checks (participation\<name>.json), or null.
+        const std::vector<hky::compile::SharedBehavior>* shared = nullptr;
     };
 
     // What a feature did — the host logs a summary from this.
