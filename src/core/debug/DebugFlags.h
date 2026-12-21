@@ -173,6 +173,11 @@ namespace CB::core::debug {
           "A managed NPC walking its path heads for a point ahead along it, further the faster it goes, and slows before a bend for what "
           "the bend lets its body take, rather than straight at the path's next point (which its acceleration carried it past: the drunken "
           "walk). Off: the engine's own aim. Unproven in game." },
+        { "char_npc_roads", FlagKind::IniBool, "Character", "bNpcRoads", true, false,
+          "NPCs keep to the roads",
+          "Where Community Behaviors' router answers a human NPC's path, the game's roads (the navmesh it marks preferred) cost less than "
+          "the ground off them, so a field is crossed only when it saves a third of the way. Off: the shortest way, roads or not. "
+          "Unproven in game." },
         { "char_hang_graph", FlagKind::IniBool, "Character", "bHangByGraph", true, false,
           "Parkour: her hang through the graph",
           "For the player under bParkour: her catch, her hang and going along a hold play through Advanced Locomotion's step states "
