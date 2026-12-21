@@ -94,8 +94,16 @@ if(CB_COMMONLIB_PREFIX)
     unset(CommonLibSSE_DIR CACHE)
     find_package(CommonLibSSE CONFIG REQUIRED PATHS "${CB_COMMONLIB_PREFIX}" NO_DEFAULT_PATH)
 else()
-    message(STATUS "CommonLibSSE-NG: submodule at lib/commonlibsse-ng")
-    add_subdirectory(lib/commonlibsse-ng "${CMAKE_BINARY_DIR}/CommonLibSSE")
+    # CB_COMMONLIB_SOURCE_DIR compiles another CommonLib checkout in its place (Home sets it to a topic's CommonLib worktree
+    # when that has uncommitted changes, which the prebuilt store can't key). Empty, the default: the submodule.
+    set(CB_COMMONLIB_SOURCE_DIR "" CACHE PATH "A CommonLibSSE-NG source tree to compile instead of lib/commonlibsse-ng")
+    if(CB_COMMONLIB_SOURCE_DIR)
+        message(STATUS "CommonLibSSE-NG: source at ${CB_COMMONLIB_SOURCE_DIR}")
+        add_subdirectory("${CB_COMMONLIB_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/CommonLibSSE")
+    else()
+        message(STATUS "CommonLibSSE-NG: submodule at lib/commonlibsse-ng")
+        add_subdirectory(lib/commonlibsse-ng "${CMAKE_BINARY_DIR}/CommonLibSSE")
+    endif()
 endif()
 
 include(CommonLibSSE)   # add_commonlibsse_plugin() — SHARED lib + generated version-data TU

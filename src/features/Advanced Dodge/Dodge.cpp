@@ -227,7 +227,7 @@ namespace CB::feature::dodge {
             if (event->IsDown()) {
                 ours = input::ButtonDown(input::kAttackLeft);
                 if (ours) g_meant = true;
-                else g_before = player->GetPlayerFlags().isSprinting, g_sprintAt = Now();
+                else g_before = platform::game::PlayerFlagsOf(player).isSprinting, g_sprintAt = Now();
             }
             if (!ours) return next(handler, event, data);
             if (event->IsUp()) ours = false;
@@ -241,7 +241,7 @@ namespace CB::feature::dodge {
             static bool      was   = false;
             const bool       held  = input::ButtonDown(input::kAttackLeft), late = held && !was && now - g_sprintAt < kLate;
             was = held;
-            if (late) player->GetPlayerFlags().isSprinting = g_before, g_sprintAt = -1.0e9;
+            if (late) platform::game::PlayerFlagsOf(player).isSprinting = g_before, g_sprintAt = -1.0e9;
             return std::exchange(g_meant, false) || late;
         }
 

@@ -153,7 +153,7 @@ namespace CB::feature::controller::sprint {
             r.lastRun = now;
             r.place   = here;
 
-            auto& flags = player->GetPlayerFlags();
+            auto& flags = game::PlayerFlagsOf(player);
             bool  bit   = flags.isSprinting;
             /// @note Hold mode (Advanced Dodge's sprint tap): the held key is the intent and vanilla's toggle is
             ///       overwritten, so a suspend needs no memory: holding on resumes it.

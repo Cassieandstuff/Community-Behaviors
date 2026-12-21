@@ -2,6 +2,7 @@
 
 #include "ShoutVoice.h"
 
+#include <platform/game/Player.h>
 #include <platform/hooks/registry/Registry.h>
 
 /// @note windows.h's GetObject macro (GetObjectW) would rename BGSDefaultObjectManager::GetObject.
@@ -84,7 +85,7 @@ namespace CB::feature::shouts::voice {
                 auto* player  = RE::PlayerCharacter::GetSingleton();
                 if (objects && player) {
                     using DO         = RE::DefaultObjectID;
-                    const bool child = player->GetPlayerFlags().unk2_6;
+                    const bool child = platform::game::PlayerFlagsOf(player).unk2_6;
                     const DO   id    = female ? (child ? DO::kPlayerVoiceFemaleChild : DO::kPlayerVoiceFemale)
                                               : (child ? DO::kPlayerVoiceMaleChild : DO::kPlayerVoiceMale);
                     auto**     slot  = objects->GetObject<RE::BGSVoiceType>(id);
