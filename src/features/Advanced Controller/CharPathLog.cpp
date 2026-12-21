@@ -404,9 +404,9 @@ namespace CB::feature::controller::pathlog {
             g_passes.Count(&Passes::answered);
             const int n = ++g_answered;
             if (n <= 200 || n % 100 == 0)
-                LOG_INFO("paths: answered #{} for {} ({:08X}): our way, {} corner(s), {} of them on our own layer, {} link(s), {:.0f} long (off road {:.1f}{})", n,
+                LOG_INFO("paths: answered #{} for {} ({:08X}): our way, {} corner(s), {} of them on our own layer, {} link(s), {:.0f} long (off road {:.1f}, a leap {:.1f}{})", n,
                          who->name, who->form, ours.corners.size(), onLayer, links, Length(ours.corners), who->query.offRoad,
-                         who->query.crouches ? "" : ", upright");
+                         who->query.linkCost[0], who->query.crouches ? "" : ", upright");
             return true;
         }
         [[maybe_unused]] const bool s_detailed = Detailed::Subscribe(&OnDetailed, platform::hooks::Priority::Normal, "CharPathLog");
@@ -428,9 +428,12 @@ namespace CB::feature::controller::pathlog {
         /// @brief What off-road ground costs an NPC against the game's roads (the triangles its navmesh marks preferred), with [Character]
         ///        bNpcRoads: a field is crossed when it saves a third of the way, not for less.
         constexpr float kOffRoad = 1.5f;
+        /// @brief What a link costs one who is not the player's follower, against a follower's (the user's, 2026-12-21): a follower keeping
+        ///        up with her takes leaps and climbs as she does; a townsperson on an errand keeps to the ground unless a link saves a lot.
+        constexpr float kErrandLinks = 2.0f;
 
         /// @brief What `actor`'s body may take and what each way costs it (nav-ai plan N1c): the link kinds its graph listens for, the game's
-        ///        roads preferred, and none of our crouched or low room.
+        ///        roads preferred, none of our crouched or low room, and links dearer for all but the player's followers (kErrandLinks).
         /// @note  Rooms: an NPC on a way walks upright (it crouches only to sneak), so a way under a slab or a table is one it would stick in.
         ///        Only our own layer's tight room is left out: the game's floor, meshed for walkers, stays whole (NavQuery).
         hky::nav::NavQuery QueryOf(RE::Actor* actor)
@@ -441,6 +444,8 @@ namespace CB::feature::controller::pathlog {
             q.crouches = false;
             q.crawls   = false;
             if (roads) q.offRoad = kOffRoad;
+            if (!actor->IsPlayerTeammate())
+                for (float& c : q.linkCost) c *= kErrandLinks;
             return q;
         }
 
