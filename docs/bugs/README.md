@@ -40,6 +40,9 @@ This replaces the old monolithic `bugs/README.md` model, whose sprawl was mostly
   the game crashes in `hkpCachingShapePhantom`; four crashes, all on one Whiterun stables horse, cause unknown.
 - [CB-21](CB-21-dynamic-behavior-load.md) — OPEN: a behavior bound to a `CBDynamicBehaviorReferenceGenerator` never
   loads (no seam yet for the exe's behavior-reference load), so the slot plays its fallback.
+- [CB-22](CB-22-shared-node-stale-pointer.md) — INVESTIGATING (fix landed, needs an in-game check): the game's walker
+  stored a character's bone-weight pointer in a shared behavior node; once that character file was freed, the next clone
+  crashed.
 
 ## Per-bug file template
 
