@@ -4,6 +4,7 @@
 #include "CharTravel.h"
 #include "features/Sequence/SequenceModifier.h"
 #include <platform/bench/Bench.h>
+#include <platform/game/DefaultObjects.h>
 #include <platform/game/Movement.h>
 #include <platform/hooks/Override.h>
 
@@ -21,9 +22,6 @@
 #include <string>
 #include <string_view>
 #include <thread>
-
-/// @note windows.h's GetObject macro (GetObjectW) would rename BGSDefaultObjectManager::GetObject.
-#undef GetObject
 
 /// @file
 /// @brief The engine's own path requests and the paths it builds for them, written to the log and changed in nothing
@@ -131,11 +129,7 @@ namespace CB::feature::controller::pathlog {
         /// @brief Whether `actor` is a human NPC where the player is: the same worldspace outside, the same cell inside.
         bool Shadowed(RE::Actor* actor)
         {
-            static RE::BGSKeyword* const npcKey = [] {
-                auto* objects = RE::BGSDefaultObjectManager::GetSingleton();
-                auto** slot   = objects ? objects->GetObject<RE::BGSKeyword>(RE::DefaultObjectID::kKeywordNPC) : nullptr;
-                return slot ? *slot : nullptr;
-            }();
+            static RE::BGSKeyword* const npcKey = platform::game::DefaultObjectOf<RE::BGSKeyword>(platform::game::kKeywordNPC);
             auto* player = RE::PlayerCharacter::GetSingleton();
             if (!player || actor == player || !npcKey) return false;
             const RE::TESRace* race = actor->GetRace();

@@ -2,11 +2,9 @@
 
 #include "ShoutVoice.h"
 
+#include <platform/game/DefaultObjects.h>
 #include <platform/game/Player.h>
 #include <platform/hooks/registry/Registry.h>
-
-/// @note windows.h's GetObject macro (GetObjectW) would rename BGSDefaultObjectManager::GetObject.
-#undef GetObject
 
 #include <cstdio>
 #include <map>
@@ -81,15 +79,13 @@ namespace CB::feature::shouts::voice {
             if (!npc) return nullptr;
             const bool female = npc->GetSex() == RE::SEX::kFemale;
             if (actor.IsPlayerRef()) {
-                auto* objects = RE::BGSDefaultObjectManager::GetSingleton();
-                auto* player  = RE::PlayerCharacter::GetSingleton();
-                if (objects && player) {
-                    using DO         = RE::DefaultObjectID;
-                    const bool child = platform::game::PlayerFlagsOf(player).unk2_6;
-                    const DO   id    = female ? (child ? DO::kPlayerVoiceFemaleChild : DO::kPlayerVoiceFemale)
-                                              : (child ? DO::kPlayerVoiceMaleChild : DO::kPlayerVoiceMale);
-                    auto**     slot  = objects->GetObject<RE::BGSVoiceType>(id);
-                    if (auto* vt = slot ? Checked<RE::BGSVoiceType>(*slot, RE::FormType::VoiceType) : nullptr) return vt;
+                if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+                    namespace game   = platform::game;
+                    const bool child = game::PlayerFlagsOf(player).unk2_6;
+                    const auto& slot = female ? (child ? game::kPlayerVoiceFemaleChild : game::kPlayerVoiceFemale)
+                                              : (child ? game::kPlayerVoiceMaleChild : game::kPlayerVoiceMale);
+                    auto*       form = game::DefaultObjectOf<RE::BGSVoiceType>(slot);
+                    if (auto* vt = form ? Checked<RE::BGSVoiceType>(form, RE::FormType::VoiceType) : nullptr) return vt;
                 }
             }
             if (auto* own = Checked<RE::BGSVoiceType>(npc->voiceType, RE::FormType::VoiceType)) return own;
@@ -149,12 +145,11 @@ namespace CB::feature::shouts::voice {
             audio->GetSoundHandleByFile(sound, id, player ? 0x10u : 0x90u, player ? 0x40u : 0x80u);
             if (!sound.IsValid()) return false;
 
-            if (auto* objects = RE::BGSDefaultObjectManager::GetSingleton()) {
-                using DO          = RE::DefaultObjectID;
-                auto** model      = objects->GetObject<RE::BGSSoundOutput>(player ? DO::kDialogueOutputModel2D : DO::kDialogueOutputModel3D);
-                auto** categories = objects->GetObject<RE::BGSSoundCategory>(DO::kDialogueVoiceCategory);
-                if (model && *model) sound.SetOutputModel(*model);
-                auto* category = categories ? *categories : nullptr;
+            {
+                namespace game  = platform::game;
+                auto* model     = game::DefaultObjectOf<RE::BGSSoundOutput>(player ? game::kDialogueOutputModel2D : game::kDialogueOutputModel3D);
+                auto* category  = game::DefaultObjectOf<RE::BGSSoundCategory>(game::kDialogueVoiceCategory);
+                if (model) sound.SetOutputModel(model);
                 if (category && engine::Available(engine::BSSoundHandle_SetCategory)) {
                     using Fn             = void (*)(RE::BSSoundHandle*, RE::BSISoundCategory*, std::uint16_t);
                     static const auto fn = reinterpret_cast<Fn>(engine::Resolve(engine::BSSoundHandle_SetCategory));

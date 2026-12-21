@@ -1,13 +1,11 @@
 #include "PCH.h"
 
 #include <core/debug/Settings.h>
+#include <platform/game/DefaultObjects.h>
 #include <platform/startup/Startup.h>
 
 #include <algorithm>
 #include <vector>
-
-/// @note windows.h's GetObject macro (GetObjectW) would rename BGSDefaultObjectManager::GetObject.
-#undef GetObject
 
 /// @file
 /// @brief Puts every mountable race on the proxy character controller (horse_proxy_controller, spec H8 + H9), so the
@@ -26,20 +24,12 @@ namespace CB::feature::controller {
 
     namespace {
 
-        /// @note Through the runtime-mapped DefaultObjectID: the per-runtime DEFAULT_OBJECT enum lacks kKeywordMount here.
-        RE::BGSKeyword* DefaultKeyword(RE::BGSDefaultObjectManager* objects, RE::DefaultObjectID id)
-        {
-            RE::BGSKeyword** slot = objects ? objects->GetObject<RE::BGSKeyword>(id) : nullptr;
-            return slot ? *slot : nullptr;
-        }
-
         void FlagMountableRaces()
         {
             if (!core::debug::FlagOn("horse_proxy_controller")) return;
-            auto* objects  = RE::BGSDefaultObjectManager::GetSingleton();
             auto* data     = RE::TESDataHandler::GetSingleton();
-            auto* horseKey = DefaultKeyword(objects, RE::DefaultObjectID::kKeywordHorse);
-            auto* mountKey = DefaultKeyword(objects, RE::DefaultObjectID::kKeywordMount);
+            auto* horseKey = platform::game::DefaultObjectOf<RE::BGSKeyword>(platform::game::kKeywordHorse);
+            auto* mountKey = platform::game::DefaultObjectOf<RE::BGSKeyword>(platform::game::kKeywordMount);
             if (!data || (!horseKey && !mountKey)) {
                 LOG_WARN("mount proxy: no horse or mount keyword in the default objects - no race changed");
                 return;
@@ -75,7 +65,7 @@ namespace CB::feature::controller {
         {
             if (!core::debug::FlagOn("npc_controller")) return;
             auto* data = RE::TESDataHandler::GetSingleton();
-            auto* npc  = DefaultKeyword(RE::BGSDefaultObjectManager::GetSingleton(), RE::DefaultObjectID::kKeywordNPC);
+            auto* npc  = platform::game::DefaultObjectOf<RE::BGSKeyword>(platform::game::kKeywordNPC);
             if (!data || !npc) {
                 LOG_WARN("npc proxy: no NPC keyword in the default objects - no race changed");
                 return;
