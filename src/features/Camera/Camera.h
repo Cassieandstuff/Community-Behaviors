@@ -11,6 +11,9 @@ namespace CB::feature::camera {
     ///         state current, or no camera frame within the last quarter second. Thread-safe.
     bool ControlYaw(float& yaw);
 
+    /// @brief The camera's pitch, positive looking down (radians), under ControlYaw's conditions. Thread-safe.
+    bool ControlPitch(float& pitch);
+
     /// @brief While the player blocks (settings.ini [Camera] bBlockRecenter, default on): the world yaw the body faces.
     ///        It starts at the body's heading when the block begins and the look stick turns it; the camera eases in
     ///        behind it.

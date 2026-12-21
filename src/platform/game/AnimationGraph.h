@@ -29,4 +29,14 @@ namespace CB::platform::game {
     ///        ApplyOutputWorldFromModel, among others.
     void* hkbCharacter_MakeFrameOutput(void* out, ::hkbCharacter* character, ::hkbBehaviorGraph* behavior, void* buffer);
 
+    /// @brief Whether the game runs the foot IK pass (hkbFootIkDriver::doFootIk) on `character`'s output this update.
+    /// @note  BShkbAnimationGraph_Update copies the animation update's request there; the player has it only while standing.
+    /// @pre   `character` is a game animation graph's own (every one with a behavior of the game's is).
+    inline bool WantsFootIk(const ::hkbCharacter* character)
+    {
+        constexpr std::size_t kCharacter = 0xC0;   ///< RE::BShkbAnimationGraph::characterInstance
+        const auto*           graph = reinterpret_cast<const RE::BShkbAnimationGraph*>(reinterpret_cast<const std::byte*>(character) - kCharacter);
+        return graph->doFootIK != 0;
+    }
+
 }  // namespace CB::platform::game

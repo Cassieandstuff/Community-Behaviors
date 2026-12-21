@@ -31,6 +31,8 @@
 # duplicated either.
 
 symbols:
+  # --- Shapes of CB's own, for casts ---
+  - { name: hkpCylinderShape_Ctor, kind: func, se: 0, ae: 60720, vr: 0 }  # 0x140b25c90: (this, const hkVector4& vertexA, const hkVector4& vertexB, float cylinderRadius, float paddingRadius); writes to +0x70
   # --- Animation data (AnimationDataSingleFile) ---
   - { name: AnimationClipDataSingleton_LoadAdsf, kind: func, se: 31797, ae: 32571, vr: 0 }  # ctor that opens + parses AnimationDataSingleFile.txt
   - { name: Adsf_OpenCall, kind: call, se: 31797+0xd1, ae: 32571+0xce, vr: 0 }  # CALL that opens the adsf stream (CB serve seam)
@@ -196,6 +198,16 @@ symbols:
   # --- Actor movement ---
   - { name: Actor_ApplyFrameMovement, kind: func, se: 36365, ae: 37356, vr: 0 }  # uses animationDelta only when graph bIsSynced
   - { name: MovementControllerNPC_ComputeFrameMovement, kind: func, se: 0, ae: 91877, vr: 0, cpp: "CB::platform::game::MovementControllerNPC_ComputeFrameMovement", mangled: "?MovementControllerNPC_ComputeFrameMovement@game@platform@CB@@YAXPEAVMovementControllerNPC@RE@@MPEAUMovementFrame@123@@Z", header: "platform/game/Movement.h" }  # vfunc +0x38, 0x1411f6800 (1.6.1170); its speed feeds graph Speed AND the frame movement
+  - { name: MovementControllerNPC_SelectIdle, kind: func, se: 0, ae: 41694, vr: 0, cpp: "CB::platform::game::MovementControllerNPC_SelectIdle", mangled: "?MovementControllerNPC_SelectIdle@game@platform@CB@@YA_NPEAVIMovementSelectIdle@RE@@PEBXPEAX2@Z", header: "platform/game/Movement.h" }  # IMovementSelectIdle slot 1, 0x140782510 (1.6.1170) / 0x140795350 (1.7.104): the AI's canned start, stop and turn clips
+  - { name: PathFollower_DirectionAhead, kind: func, se: 0, ae: 93210, vr: 0, cpp: "CB::platform::game::PathFollower_DirectionAhead", mangled: "?PathFollower_DirectionAhead@game@platform@CB@@YA_NPEBUPathFollowContext@123@PEAM@Z", header: "platform/game/Movement.h" }  # 0x141228e70 (1.6.1170); false and nothing written at the goal
+  - { name: HeadingOfDirection, kind: func, se: 0, ae: 70172, vr: 0, cpp: "CB::platform::game::HeadingOfDirection", mangled: "?HeadingOfDirection@game@platform@CB@@YAMPEBM@Z", header: "platform/game/Movement.h" }  # 0x140d17400 (1.6.1170); wraps to [0, 2 pi] by loops
+  - { name: Actor_WarpToLocation, kind: func, se: 0, ae: 37877, vr: 0, cpp: "CB::platform::game::Actor_WarpToLocation", mangled: "?Actor_WarpToLocation@game@platform@CB@@YA_KPEAVActor@RE@@PEAX@Z", header: "platform/game/Movement.h" }  # the actor's MovementMessageWarpToLocation handler, 0x140695430 (1.6.1170) / 0x1406a7fb0 (1.7.104)
+  - { name: Actor_MoveOnNavmesh, kind: func, se: 0, ae: 38308, vr: 0, cpp: "CB::platform::game::Actor_MoveOnNavmesh", mangled: "?Actor_MoveOnNavmesh@game@platform@CB@@YA_JPEAVActor@RE@@PEAM1H@Z", header: "platform/game/Movement.h" }  # Actor::Move's navmesh short cut, 0x1406ab870 (1.6.1170) / 0x1406be2f0 (1.7.104)
+  - { name: Actor_SubmitPathingRequest, kind: func, se: 0, ae: 37801, vr: 0, cpp: "CB::platform::game::Actor_SubmitPathingRequest", mangled: "?Actor_SubmitPathingRequest@game@platform@CB@@YAXPEAVActor@RE@@PEAX11@Z", header: "platform/game/Movement.h" }  # a path request to the actor's mover, 0x140692b40 (1.6.1170); 1.7.104 not checked
+  - { name: BSPathBuilder_Build, kind: func, se: 0, ae: 91713, vr: 0, cpp: "CB::platform::game::BSPathBuilder_Build", mangled: "?BSPathBuilder_Build@game@platform@CB@@YA_NPEAVBSPathBuilder@RE@@@Z", header: "platform/game/Movement.h" }  # BSPathBuilder::Build on the path thread, 0x1411e7e50 (1.6.1170); 1.7.104 not checked
+  - { name: PathBuilder_DetailedBetween, kind: func, se: 0, ae: 91723, vr: 0, cpp: "CB::platform::game::PathBuilder_DetailedBetween", mangled: "?PathBuilder_DetailedBetween@game@platform@CB@@YA_NPEAVBSPathBuilder@RE@@II@Z", header: "platform/game/Movement.h" }  # the detailed way between two virtual nodes, 0x1411e94e0 (1.6.1170); 1.7.104 not checked
+  - { name: PathingSolution_AppendNode, kind: func, se: 0, ae: 31480, vr: 0, cpp: "CB::platform::game::PathingSolution_AppendNode", mangled: "?PathingSolution_AppendNode@game@platform@CB@@YAIPEAUBSPathingSolution@RE@@PEBVBSPathingLocation@5@PEBVNiPoint3@5@@Z", header: "platform/game/Movement.h" }  # append a node to a path, 0x1404f1cc0 (1.6.1170); 1.7.104 not checked
+  - { name: Follow_DistanceToTargetCall, kind: call, se: 0, ae: 28644+0x5ed, vr: 0 }  # CALL TESObjectREFR::GetDistanceBetweenSquared (0x1402edc50) in BGSProcedureFollow's update 0x140468f10: the follower's 3D distance to its target, against the procedure's max distance (move or not) and min distance (stop) (1.6.1170); 1.7.104 not checked
   - { name: Actor_ProcessTransformDeltaEvent, kind: func, se: 36971, ae: 37996, vr: 0 }  # sink at Actor+0xC8 SE / +0xD0 AE
   - { name: IMovementTweenerAgent_Func2, kind: func, se: 41160, ae: 42246, vr: 0 }
   - { name: String_bIsSynced, kind: data, se: 232640, ae: 188574, vr: 0 }

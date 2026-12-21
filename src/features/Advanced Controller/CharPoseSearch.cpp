@@ -11,7 +11,9 @@
 #include "features/Animation 64/BindingIndex.h"
 #include "features/Animation 64/Loader.h"
 
+#include <platform/profile/Hitch.h>
 #include <hky/locomotion/DeadBlend.h>
+#include <hky/locomotion/TrunkInertia.h>
 #include <core/debug/Settings.h>
 #include <platform/classes/ClassRegistry.h>
 #include <platform/game/Character.h>
@@ -19,6 +21,9 @@
 
 #include <Common/Base/hkBase.h>
 #include <Common/Base/Reflection/hkClass.h>
+#include <Behavior/Behavior/BehaviorGraph/hkbBehaviorGraphData.h>
+#include <Behavior/Behavior/BehaviorGraph/hkbBehaviorGraphStringData.h>
+#include <Behavior/Behavior/Generator/Clip/hkbClipTriggerArray.h>
 #include <Behavior/Behavior/BehaviorGraph/hkbNodeInfo.h>
 #include <Behavior/Behavior/Character/hkbCharacter.h>
 #include <Behavior/Behavior/Character/hkbCharacterSetup.h>
@@ -44,6 +49,7 @@
 #include <new>
 #include <numbers>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -98,6 +104,11 @@ namespace CB::feature::controller::motion {
             std::vector<loco::Bone> frozen;
         }                                     fade;
         std::vector<loco::Bone>               shown;   ///< the last output pose (a frozen fade's source)
+        /// @brief The crossfade's heavy part: her body's place and her chest, which take `trunkTime` (BlendNext) where the rest takes `blendTime`.
+        loco::TrunkInertia                    trunk;
+        const void*                           trunkSkeleton = nullptr;   ///< the skeleton `trunk` was resolved on
+        float                                 trunkTime = 0.0f, trunkDt = 0.0f;   ///< trunkDt: the last update's timestep
+        std::vector<loco::Bone>               live;    ///< the playing child's pose, before anything is blended into it
         /// @brief The matcher moved the playing clip to another time (jumpPending, this update); the output that shows it
         ///        blends (jumpNow, the next generate).
         /// @note  The graph updates children before their parent, so the clip shows the new time a frame after the matcher
@@ -249,8 +260,18 @@ namespace CB::feature::controller::motion {
         m_currentIndex(0),
         m_selectedTime(0.0f),
         m_selectedCost(0.0f),
-        m_blendRemaining(0.0f)
+        m_blendRemaining(0.0f),
+        m_rootCatchUp(other.m_rootCatchUp),
+        m_blendTimeTrunk(other.m_blendTimeTrunk),
+        m_livePlaying(false)
     {
+        /// @note What is kept for a node goes by its address, and another node may have had this one: an arms' search would go on over the body's database.
+        ForgetNode(this);
+        {
+            BlendTable&      table = Blends();
+            std::scoped_lock lock(table.lock);
+            table.slots.erase(this);
+        }
         m_children  = other.m_children;
         m_channels  = other.m_channels;
         m_profiles  = other.m_profiles;
@@ -422,6 +443,22 @@ namespace CB::feature::controller::motion {
             return pin;
         }
 
+        /// @brief Calls `fn` with every clip generator at or under `node`: as authored, or those playing in the character's clones (`active`).
+        /// @note  A child of the search is mostly a clip itself; a live one holds its own somewhere below.
+        template <class Fn>
+        void EachClip(const ::hkbContext& context, ::hkbNode* node, bool active, Fn&& fn, int depth = 0)
+        {
+            constexpr int kDeepest = 16;
+            if (!node || depth > kDeepest) return;
+            if (active)
+                if (::hkbNode* clone = context.m_character->m_behaviorGraph->getNodeClone(node)) node = clone;
+            if (node->getClassType() == &::hkbClipGenerator::staticClass()) return fn(static_cast<::hkbClipGenerator*>(node));
+            ::hkArray<::hkbNode::ChildInfo> children;
+            ::hkbNode::ChildrenInfo         info(children);
+            node->getChildren(::hkbNode::FLAG_GENERATORS_ONLY | (active ? ::hkbNode::FLAG_ACTIVE_ONLY : 0), info);
+            for (int i = 0; i < children.getSize(); ++i) EachClip(context, children[i].m_node, active, fn, depth + 1);
+        }
+
         /// @brief Asks the loader for every index of `slot` this clone does not hold yet; each that is loaded now takes
         ///        one reference.
         /// @note  loadAnimation returns false while the file streams in and takes no reference then, so it is asked again
@@ -458,10 +495,10 @@ namespace CB::feature::controller::motion {
             if (KeepAllChildren() || !PinAnimations()) return;
             PinSlot slot;
             int     skipped = 0;
-            for (int i = 0; i < node.m_children.getSize(); ++i) {
-                ::hkbGenerator* child = node.m_children[i].m_generator;
-                if (!child || child->getClassType() != &::hkbClipGenerator::staticClass()) continue;
-                const std::int64_t index = widen::BindingIndex(static_cast<::hkbClipGenerator*>(child));
+            std::vector<::hkbClipGenerator*> clips;
+            for (int i = 0; i < node.m_children.getSize(); ++i) EachClip(context, node.m_children[i].m_generator, false, [&](::hkbClipGenerator* clip) { clips.push_back(clip); });
+            for (::hkbClipGenerator* clip : clips) {
+                const std::int64_t index = widen::BindingIndex(clip);
                 /// @note -1 = unrostered (LoadClips attached the clip's own control); past 16 bits the loader's slot
                 ///       cannot name it.
                 if (index < 0 || index > std::numeric_limits<std::int16_t>::max()) {
@@ -474,10 +511,7 @@ namespace CB::feature::controller::motion {
             slot.indices.erase(std::unique(slot.indices.begin(), slot.indices.end()), slot.indices.end());
             slot.loaded.assign(slot.indices.size(), 0);
             slot.names.assign(slot.indices.size(), std::string());
-            for (int i = 0; i < node.m_children.getSize(); ++i) {
-                ::hkbGenerator* child = node.m_children[i].m_generator;
-                if (!child || child->getClassType() != &::hkbClipGenerator::staticClass()) continue;
-                auto*      clip = static_cast<::hkbClipGenerator*>(child);
+            for (::hkbClipGenerator* clip : clips) {
                 const auto at   = std::lower_bound(slot.indices.begin(), slot.indices.end(), static_cast<std::int16_t>(widen::BindingIndex(clip)));
                 if (at != slot.indices.end() && *at == widen::BindingIndex(clip) && clip->m_animationName.cString())
                     slot.names[static_cast<std::size_t>(at - slot.indices.begin())] = clip->m_animationName.cString();
@@ -539,6 +573,7 @@ namespace CB::feature::controller::motion {
     ///       writes here reaches the child that first plays.
     void PoseSearchGenerator::activate(const ::hkbContext& context)
     {
+        CB_HITCH("PoseSearchGenerator::activate");
         CB_ZONE(zone, "MM activate");
         int lastShown = -1;
         {
@@ -584,6 +619,7 @@ namespace CB::feature::controller::motion {
 
     void PoseSearchGenerator::update(const ::hkbContext& context, ::hkReal timestep)
     {
+        CB_HITCH("PoseSearchGenerator::update");
         CB_ZONE(zone, "MM update");
         bool refreshChildren = false;
         if (timestep > 0.0f) {
@@ -591,6 +627,7 @@ namespace CB::feature::controller::motion {
             std::scoped_lock lock(table.lock);
             if (const auto it = table.slots.find(this); it != table.slots.end()) {
                 it->second.blend.dt = timestep;
+                it->second.trunkDt  = timestep;
                 /// @note A live fade ends: the child faded from goes back to frozen (getChildren).
                 if (BlendSlot::Fade& f = it->second.fade; f.time > 0.0f && (f.t += timestep) >= f.time) {
                     refreshChildren = f.from >= 0;
@@ -614,6 +651,7 @@ namespace CB::feature::controller::motion {
             if (switched && KeepAllChildren()) f.from = previous;
             else f.frozen = slot.shown;
             slot.fade = f.time > 0.0f ? std::move(f) : BlendSlot::Fade{};
+            slot.trunk.Begin(slot.trunkTime);
         }
         if (switched || refreshChildren) {
             ::hkbBehaviorGraph* rootBehavior = context.m_character->m_behaviorGraph;
@@ -621,12 +659,13 @@ namespace CB::feature::controller::motion {
         }
     }
 
-    void PoseSearchGenerator::BlendNext(float blendTime, bool jump)
+    void PoseSearchGenerator::BlendNext(float blendTime, bool jump, float trunkTime)
     {
         BlendTable&      table = Blends();
         std::scoped_lock lock(table.lock);
         if (const auto it = table.slots.find(this); it != table.slots.end()) {
             it->second.blendTime = blendTime;
+            it->second.trunkTime = trunkTime;
             if (jump) it->second.jumpPending = true;
         }
     }
@@ -637,20 +676,82 @@ namespace CB::feature::controller::motion {
         return std::isfinite(t) ? std::clamp(t, 0.0f, 1.0f) : 0.2f;
     }
 
-    void PoseSearchGenerator::PlayPick(const ::hkbContext& context, int index, ::hkReal fraction)
+    void PoseSearchGenerator::PlayPick(const ::hkbContext& context, int index, const loco::Clip& known, const loco::ClipPlay& play)
     {
         if (index < 0 || index >= m_children.getSize()) return;
         ::hkbGenerator* child = m_children[index].m_generator;
         if (!child || child->getClassType() != &::hkbClipGenerator::staticClass()) return;
         auto* clip = static_cast<::hkbClipGenerator*>(context.m_character->m_behaviorGraph->getOrCreateNodeClone(child));
         if (!clip) return;
-        clip->m_userControlledTimeFraction         = fraction;
-        clip->m_previousUserControlledTimeFraction = fraction;
-        /// @note As resetAtEnd positions a user-controlled clip: the cropped part's local time.
-        if (clip->m_animationControl) {
-            clip->m_localTime = clip->computeUsableDuration() * fraction + clip->m_cropStartAmountLocalTime;
-            clip->m_animationControl->setLocalTime(clip->m_localTime);
+        clip->m_playbackSpeed = std::isfinite(play.speed) ? (std::max)(play.speed, 0.0f) : 1.0f;
+        clip->m_startTime     = static_cast<::hkReal>(play.time) - clip->m_cropStartAmountLocalTime;
+        if (!play.start) return;
+        const bool loops = known.loopPeriod > 0.0;
+        clip->m_mode     = loops ? ::hkbClipGenerator::MODE_LOOPING : ::hkbClipGenerator::MODE_SINGLE_PLAY;
+        clip->m_flags    = static_cast<::hkInt8>(clip->m_flags | ::hkbClipGenerator::FLAG_IGNORE_MOTION);
+        /// @note A loop goes round at its measured period, which may end before its animation does: the rest is cropped.
+        if (loops) clip->m_cropEndAmountLocalTime = static_cast<::hkReal>((std::max)(known.duration - known.loopPeriod, 0.0));
+        clip->m_ignoreStartTime  = false;
+        clip->m_pingPongBackward = false;
+        clip->m_atEnd            = false;
+        clip->m_localTime        = static_cast<::hkReal>(play.time);
+        if (::hkaDefaultAnimationControl* control = clip->m_animationControl) {
+            control->setCropStartAmountLocalTime(clip->m_cropStartAmountLocalTime);
+            control->setCropEndAmountLocalTime(clip->m_cropEndAmountLocalTime);
+            control->setLocalTime(clip->m_localTime);
         }
+    }
+
+    std::optional<double> PoseSearchGenerator::PlayedTo(const ::hkbContext& context, int index) const
+    {
+        if (index < 0 || index >= m_children.getSize()) return std::nullopt;
+        ::hkbGenerator* child = m_children[index].m_generator;
+        if (!child || child->getClassType() != &::hkbClipGenerator::staticClass()) return std::nullopt;
+        const auto* clip = static_cast<const ::hkbClipGenerator*>(context.m_character->m_behaviorGraph->getNodeClone(child));
+        if (!clip || clip->m_mode == ::hkbClipGenerator::MODE_USER_CONTROLLED || !clip->m_animationControl) return std::nullopt;
+        const ::hkaAnimationBinding* binding = clip->m_animationControl->getAnimationBinding();
+        if (!binding || !binding->m_animation) return std::nullopt;
+        return static_cast<double>(clip->m_localTime);
+    }
+
+    std::vector<std::string> PoseSearchGenerator::EventsBetween(const ::hkbContext& context, int index, double from, double to) const
+    {
+        std::vector<std::string> out;
+        if (index < 0 || index >= m_children.getSize()) return out;
+        ::hkbGenerator* child = m_children[index].m_generator;
+        if (!child || child->getClassType() != &::hkbClipGenerator::staticClass()) return out;
+        const auto* clip = static_cast<const ::hkbClipGenerator*>(context.m_character->m_behaviorGraph->getNodeClone(child));
+        /// @note The ids are the clip's own behavior's: the node's, which is the one updating.
+        const ::hkbBehaviorGraphData*       data  = context.m_behavior ? context.m_behavior->m_data.val() : nullptr;
+        const ::hkbBehaviorGraphStringData* names = data ? data->m_stringData.val() : nullptr;
+        if (!clip || !clip->m_triggers || !names) return out;
+        for (int i = 0; i < clip->m_triggers->m_triggers.getSize(); ++i) {
+            const ::hkbClipTrigger& t = clip->m_triggers->m_triggers[i];
+            const int               id = t.m_event.getId();
+            if (t.m_relativeToEndOfClip || t.m_localTime <= from || t.m_localTime > to || id < 0 || id >= names->m_eventNames.getSize()) continue;
+            if (const char* n = names->m_eventNames[id].cString()) out.emplace_back(n);
+        }
+        return out;
+    }
+
+    float PoseSearchGenerator::LiveLeft(const ::hkbContext& context, int index) const
+    {
+        constexpr float kForEver = std::numeric_limits<float>::infinity();
+        if (index < 0 || index >= m_children.getSize()) return kForEver;
+        float left = -1.0f;
+        EachClip(context, m_children[index].m_generator, true, [&](const ::hkbClipGenerator* clip) {
+            const float speed = clip->m_playbackSpeed;
+            if (clip->m_userData != 0xc || !clip->m_animationControl || clip->m_mode != ::hkbClipGenerator::MODE_SINGLE_PLAY || speed <= 0.0f) left = kForEver;
+            else left = (std::max)(left, clip->m_atEnd ? 0.0f : (clip->computeUsableDuration() - (clip->m_localTime - clip->m_cropStartAmountLocalTime)) / speed);
+        });
+        return left < 0.0f ? kForEver : left;
+    }
+
+    void PoseSearchGenerator::PublishLive(const ::hkbContext& context, const NodeBinds& binds, bool playing)
+    {
+        if (static_cast<bool>(m_livePlaying) == playing) return;
+        m_livePlaying = playing;
+        if (RE::Actor* actor = platform::game::ActorOf(context.m_character); actor && !binds.livePlaying.empty()) SetGraphBool(actor, binds.livePlaying, playing);
     }
 
     void PoseSearchGenerator::Publish(const ::hkbContext& context, const NodeBinds& binds, int clip, float time, float cost)
@@ -745,11 +846,14 @@ namespace CB::feature::controller::motion {
             out.loopingCostBias        = name(db.m_loopingCostBias);
             out.standingCandidate      = name(db.m_standingCandidate);
             out.movingCandidate        = name(db.m_movingCandidate);
+            out.phase                  = name(db.m_phase);
+            out.endEvent               = name(db.m_endEvent);
             for (int t = 0; t < db.m_tags.getSize(); ++t)
                 if (const std::string tag = name(db.m_tags[t]); tag == "Pivots") out.pivots = true;
                 else if (tag == "Stops") out.stops = true;
                 else if (tag == "TurnInPlace") out.rootTurns = true;
                 else if (tag == "Traversal") out.traversal = desc.traversal = true;
+                else if (tag == "Part") out.part = desc.part = true;
             spec.databases.push_back(std::move(out));
         }
         for (int i = 0; i < from->m_children.getSize(); ++i) {
@@ -761,7 +865,9 @@ namespace CB::feature::controller::motion {
                 out.clip         = name(clip->m_animationName);
                 out.cropStart    = clip->m_cropStartAmountLocalTime;
                 out.cropEnd      = clip->m_cropEndAmountLocalTime;
+                out.loops        = clip->m_mode == ::hkbClipGenerator::MODE_LOOPING;
             }
+            out.live       = cls && out.clip.empty();
             out.database   = text(row.m_database);
             out.entryStart = row.m_entryStart;
             out.entryEnd   = row.m_entryEnd;
@@ -776,8 +882,9 @@ namespace CB::feature::controller::motion {
             loco::SpecChannel        out;
             if (channel) {
                 out.name  = name(channel->m_name);
-                out.kind  = static_cast<loco::ChannelKind>(std::clamp<int>(channel->m_kind, 0, static_cast<int>(loco::ChannelKind::Curve)));
+                out.kind  = static_cast<loco::ChannelKind>(std::clamp<int>(channel->m_kind, 0, static_cast<int>(loco::ChannelKind::Contact)));
                 out.axis  = channel->m_axis;
+                out.carry = std::isfinite(channel->m_carry) ? channel->m_carry : 0.0f;
                 out.curve = name(channel->m_curve);
                 out.bones = BoneSet(context, *channel, "bones", channel->m_bones, desc.rig);
                 if (const auto origin = BoneSet(context, *channel, "origin", channel->m_origin, desc.rig); !origin.empty()) out.origin = origin.front();
@@ -786,7 +893,10 @@ namespace CB::feature::controller::motion {
                     int              k = 0;
                     std::string_view part;
                     if (IndexedPath(path, "samples", k, part) && k < channel->m_samples.getSize() && (part == "pose" || part == "motion"))
-                        desc.binds.samples.push_back({ c, k, part == "pose", variable });
+                        desc.binds.samples.push_back({ c, k, part == "pose", variable, channel->m_samples[k].m_time });
+                    else if (path == "source") desc.binds.sources.push_back({ c, variable });
+                    else if (path == "query" && out.kind == loco::ChannelKind::Contact) desc.binds.contacts.push_back({ c, variable });
+                    else if (path == "query" && out.kind == loco::ChannelKind::Curve) desc.binds.curves.push_back({ c, variable });
                 });
             }
             spec.channels.push_back(std::move(out));
@@ -822,6 +932,7 @@ namespace CB::feature::controller::motion {
             else if (path == "selectedTime") desc.binds.selectedTime = variable;
             else if (path == "selectedCost") desc.binds.selectedCost = variable;
             else if (path == "blendRemaining") desc.binds.blendRemaining = variable;
+            else if (path == "livePlaying") desc.binds.livePlaying = variable;
         });
 
         desc.chooser = from->m_chooser;
@@ -930,6 +1041,7 @@ namespace CB::feature::controller::motion {
     void PoseSearchGenerator::generate(const ::hkbContext& context, const ::hkbGeneratorOutput** activeChildrenOutput,
                                        ::hkbGeneratorOutput& output, ::hkReal timeOffset)
     {
+        CB_HITCH("PoseSearchGenerator::generate");
         CB_ZONE(zone, "MM generate");
         if (&output != activeChildrenOutput[0]) ::hkbGeneratorOutputUtils::copyGeneratorOutput(*activeChildrenOutput[0], output);
         if (Crossfade()) crossFade(context, activeChildrenOutput, output);
@@ -952,7 +1064,7 @@ namespace CB::feature::controller::motion {
         std::scoped_lock        lock(table.lock);
         BlendSlot&              slot   = table.slots[this];
         slot.used                      = Clock::now();
-        if (std::exchange(slot.activated, false)) slot.fade = BlendSlot::Fade{};
+        if (std::exchange(slot.activated, false)) slot.fade = BlendSlot::Fade{}, slot.trunk.Forget();
         /// @note The playing clip's animation is not bound yet (the loader writes 0xC into its m_userData once it is): it
         ///       generates the reference pose, an A-pose for a frame or two. The pose last shown is held instead, into a
         ///       plain pose track with room for it.
@@ -961,12 +1073,10 @@ namespace CB::feature::controller::motion {
         ///          "unbound" on every frame and froze the player in the first pose (2026-12-10). getNodeClone hands the
         ///          template back when it has no clone: a template is never read as unbound.
         const ::hkbGenerator* playing = m_currentIndex >= 0 && m_currentIndex < m_children.getSize() ? m_children[m_currentIndex].m_generator : nullptr;
-        const ::hkbNode*      clone   = playing && playing->getClassType() == &::hkbClipGenerator::staticClass() && context.m_character &&
-                                         context.m_character->m_behaviorGraph
-                                            ? context.m_character->m_behaviorGraph->getNodeClone(playing)
-                                            : nullptr;
-        const bool unbound = clone && clone->m_cloneState != ::hkbNode::CLONE_STATE_TEMPLATE &&
-                             static_cast<const ::hkbClipGenerator*>(clone)->m_userData != 0xc;
+        bool unbound = false;
+        if (playing && context.m_character && context.m_character->m_behaviorGraph)
+            EachClip(context, const_cast<::hkbGenerator*>(playing), true,
+                     [&](const ::hkbClipGenerator* clip) { unbound |= clip->m_cloneState != ::hkbNode::CLONE_STATE_TEMPLATE && clip->m_userData != 0xc; });
         if (!(header.m_flags & kPlain) && (unbound || bones <= 0 || header.m_onFraction <= 0.0f) && !slot.shown.empty() &&
             header.m_capacity >= static_cast<int>(slot.shown.size())) {
             Out::TrackHeader& h = output.getTrackHeader(Out::TRACK_POSE);
@@ -991,7 +1101,9 @@ namespace CB::feature::controller::motion {
             f.time   = slot.blendTime >= 0.0f ? slot.blendTime : SituationBlendTime(*this, false, false, 0.0f);
             f.frozen = slot.shown;
             if (f.time > 0.0f) slot.fade = std::move(f);
+            slot.trunk.Begin(slot.trunkTime);
         }
+        slot.live.assign(out, out + bones);
         if (BlendSlot::Fade& f = slot.fade; f.time > 0.0f) {
             const loco::Bone* from = nullptr;
             const int         n    = m_children.getSize();
@@ -1011,6 +1123,19 @@ namespace CB::feature::controller::motion {
             }
             if (IsPlayerCharacter(context.m_character).value_or(false)) g_blendRemaining.store((std::max)(0.0f, f.time - f.t), std::memory_order_relaxed);
         }
+        const ::hkbCharacterSetup* setup    = context.m_character ? context.m_character->m_setup.val() : nullptr;
+        const ::hkaSkeleton*       skeleton = setup ? setup->m_animationSkeleton.val() : nullptr;
+        if (skeleton && skeleton != slot.trunkSkeleton) {
+            slot.trunkSkeleton = skeleton;
+            std::vector<std::string> names;
+            std::vector<int>         parents;
+            for (int b = 0; b < skeleton->m_bones.getSize() && b < skeleton->m_parentIndices.getSize(); ++b) {
+                const char* name = skeleton->m_bones[b].m_name.cString();
+                names.push_back(name ? name : ""), parents.push_back(skeleton->m_parentIndices[b]);
+            }
+            slot.trunk.Resolve(names, parents);
+        }
+        slot.trunk.Step(slot.live, std::span<loco::Bone>(out, static_cast<std::size_t>(bones)), slot.trunkDt);
         slot.shown.assign(out, out + bones);
     }
 
@@ -1122,7 +1247,7 @@ namespace CB::feature::controller::motion {
     }
 
     /// @note The node is no sync source and no proxy: the matcher owns its clip's time. As a proxy of the playing clip
-    ///       (MODE_USER_CONTROLLED, its time re-derived from the bound fraction every update), a FLAG_SYNC transition
+    ///       (MODE_USER_CONTROLLED, its time set every update, as it was then), a FLAG_SYNC transition
     ///       above it (Sprint/SneakSyncBlendTransition) handed it the effect's phase error modulo the clip's period as
     ///       its timestep: 0.5-3.1 s in one frame on the long sprint transitions, which leapt the clip forward. A base
     ///       frequency of 0 makes the graph pass the frame's timestep straight through (playback speed 1: 0 freezes it).

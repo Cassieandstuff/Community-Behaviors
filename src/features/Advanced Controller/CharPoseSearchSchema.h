@@ -49,7 +49,9 @@ namespace CB::feature::controller::motion {
         ::hkArray<PoseSearchChannelSample>  m_samples;  ///< +0x50
         ::hkInt8                            m_kind;     ///< +0x60 PoseSearchChannelKind
         ::hkInt8                            m_axis;     ///< +0x61
-        ::hkUint8                           m_pad62[0x70 - 0x62];
+        ::hkUint8                           m_pad62[0x64 - 0x62];
+        ::hkReal                            m_carry;    ///< +0x64
+        ::hkReferencedObject*               m_source;   ///< +0x68, only ever bound: always null here (read by name, CharPoseQuery.h)
         ::hkVector4                         m_query;    ///< +0x70
 
         explicit PoseSearchChannel(::hkFinishLoadedObjectFlag flag);

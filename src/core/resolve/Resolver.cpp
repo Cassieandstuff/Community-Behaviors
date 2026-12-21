@@ -1077,6 +1077,16 @@ namespace CB {
             // animations during validation; the per-bundle compile gate makes it unnecessary — a bundle that
             // doesn't opt in isn't compiled at all, so there is nothing to clobber.
             const fs::path out = dataRoot / fs::path(outKey);
+            /// @note Patched with curves alone there is nothing to compile: the pose search reads them from the text.
+            if (a.patchedOnly && std::all_of(a.patches.begin(), a.patches.end(), [&](const NativeAnim& p) {
+                    try {
+                        const auto text = ReadNativeAnim(p);
+                        return text && hky::anim::ParseAnimationPatch(*text, p.stem + "/" + outKey).floatTracks.empty();
+                    } catch (const std::exception&) {
+                        return false;   ///< said below, where it is laid on
+                    }
+                }))
+                return;
             /// @note A patched clip of a bundle that does not opt in is vanilla's or a conversion's: a loose file there that CB
             ///       did not write is a mod's own clip, which the patched one must not replace.
             if (a.patchedOnly)
@@ -1628,9 +1638,26 @@ namespace CB {
         for (auto a = m_nativeAnims.rbegin(); a != m_nativeAnims.rend(); ++a) {
             if (PathKey(a->outKey) != want) continue;
             try {
-                return ReadNativeAnim(*a);
+                auto text = ReadNativeAnim(*a);
+                if (!text || a->patches.empty()) return text;
+                auto def = hky::anim::AnimationYamlLoader::LoadFromString(*text, a->outKey);
+                for (const auto& p : a->patches)
+                    if (const auto over = ReadNativeAnim(p)) hky::anim::ApplyAnimationPatch(def, hky::anim::ParseAnimationPatch(*over, p.stem + "/" + a->outKey));
+                return hky::anim::EmitAnimationYaml(def);
             } catch (const std::exception& e) {
                 LOG_WARN("Resolver: native animation '{}' could not be read: {}", a->outKey, e.what());
+                return std::nullopt;
+            }
+        }
+        /// @note A clip nobody compiles, the game's own for one: as the last bundle that carries it has it.
+        for (auto b = m_bundleFiles.rbegin(); b != m_bundleFiles.rend(); ++b) {
+            try {
+                if (b->arc) {
+                    if (b->arc->entry(want)) return b->arc->file(want);
+                } else if (std::error_code ec; std::filesystem::is_regular_file(b->dir / std::filesystem::path(path), ec))
+                    return disk::ReadFile(b->dir / std::filesystem::path(path));
+            } catch (const std::exception& e) {
+                LOG_WARN("Resolver: animation '{}' of '{}' could not be read: {}", path, b->stem, e.what());
                 return std::nullopt;
             }
         }

@@ -44,7 +44,19 @@ namespace CB::feature::controller::hud {
             Parkour     parkour;
             Affordances affordances;
             HandTargets handTargets;
+            Body        body;
+            double      bodyAt = -1.0e9;
             Places      places;
+            MeshEdges   meshEdges;
+            double     meshEdgesAt = -1.0e9;
+            Spots      spots;
+            Nodes      nodes;
+            double     nodesAt = -1.0e9;
+            double     spotsAt = -1.0e9;
+            Feet       feet;
+            double     feetAt = -1.0e9;
+            RootOffset rootOffset;
+            double     rootOffsetAt = -1.0e9;
             ItemReach   itemReach;
             double     itemReachAt = -1.0e9;
             double     handTargetsAt = -1.0e9, placesAt = -1.0e9;
@@ -79,6 +91,9 @@ namespace CB::feature::controller::hud {
         const ImU32 kItem        = IM_COL32(255, 90, 200, 255);
         /// @brief How far past the arm (game units) a place on an item shows fully red.
         constexpr float kItemFar = 60.0f;
+
+        /// @brief Edges read out of the collision's triangles: magenta, nothing else's.
+        const ImU32 kMesh        = IM_COL32(255, 60, 255, 255);
 
         /// @brief kUnreachable through kReachable by `w` (0..1): a hold the hands only partly reach.
         ImU32 ReachColor(float w)
@@ -190,6 +205,23 @@ namespace CB::feature::controller::hud {
             ArrowHead(dl, sa, sb, color);
         }
 
+        /// @brief Gravity as she feels it, from her middle: at rest it ends between her feet, and off them she is out of balance by as much.
+        /// @note  Black, with a light edge to be seen by at night. No longer than three times her weight, however hard she lands.
+        void DrawWeight(ImDrawList* dl, const Projector& proj, const Controller& c)
+        {
+            constexpr float kMiddle = 68.0f / kGameUnitsPerHavok, kMost = 3.0f;
+            const float     pull    = std::sqrt(c.weight.x * c.weight.x + c.weight.y * c.weight.y + c.weight.z * c.weight.z);
+            const float     reach   = pull > kMost ? kMiddle * kMost / pull : kMiddle;
+            const Point     from{ c.feet.x, c.feet.y, c.feet.z + kMiddle };
+            const Point     to{ from.x + c.weight.x * reach, from.y + c.weight.y * reach, from.z + c.weight.z * reach };
+            ImVec2          sa, sb;
+            if (!proj(from, sa) || !proj(to, sb)) return;
+            dl->AddLine(sa, sb, IM_COL32(235, 235, 235, 200), 7.0f);
+            dl->AddCircleFilled(sb, 8.0f, IM_COL32(235, 235, 235, 200));
+            dl->AddLine(sa, sb, IM_COL32(0, 0, 0, 255), 4.0f);
+            dl->AddCircleFilled(sb, 6.0f, IM_COL32(0, 0, 0, 255));
+        }
+
         void Ring(ImDrawList* dl, const Projector& proj, const Point& c, float radius, ImU32 color)
         {
             constexpr int kSegments = 24;
@@ -203,6 +235,7 @@ namespace CB::feature::controller::hud {
         }
 
         const ImU32 kShape    = IM_COL32(0, 210, 210, 200);
+        const ImU32 kBody     = IM_COL32(255, 120, 190, 255);   ///< the room her body takes up
         const ImU32 kPogoPush = IM_COL32(170, 120, 255, 255);  ///< violet (Box3D's lime green is kReachable's): the spring pushes the feet up
         const ImU32 kPogoPull = IM_COL32(0, 191, 255, 255);    ///< Box3D's deep sky blue: it pulls them down
         const ImU32 kPogoIdle = IM_COL32(211, 211, 211, 255);
@@ -375,6 +408,131 @@ namespace CB::feature::controller::hud {
             }
         }
 
+        /// @brief A spot she fits on and cannot get to from here: a soft blue, between the greens and the red.
+        const ImU32 kLater = IM_COL32(130, 160, 255, 255);
+        ImU32       ColorOf(Spots::Kind k) { return k == Spots::Kind::Red ? kWall : k == Spots::Kind::Later ? kLater : k == Spots::Kind::Waiting ? kMiss : kReachable; }
+
+        /// @brief Every spot as a ring at her feet, and the nearest as her whole body: green where she can go (the pick thick), blue where she fits
+        ///        but cannot get to from here, red where she does not fit, crossed where something is in her way. Each but a plain green says why.
+        void DrawSpots(ImDrawList* dl, const Projector& proj, const Spots& p)
+        {
+            const auto faint = [](ImU32 c, unsigned alpha) { return (c & ~IM_COL32_A_MASK) | (alpha << IM_COL32_A_SHIFT); };
+            for (const Spots::Ring& r : p.rings) Ring(dl, proj, r.at, 0.09f, faint(ColorOf(r.kind), r.kind == Spots::Kind::Waiting ? 90u : 190u));
+            Labels labels;
+            for (const Spots::Body& b : p.bodies) {
+                const bool  pick  = b.kind == Spots::Kind::Pick, red = b.kind == Spots::Kind::Red;
+                const ImU32 color = faint(ColorOf(b.kind), pick ? 255u : red ? 220u : b.kind == Spots::Kind::Now ? 170u : 120u);
+                for (int i = 0; i < p.shapeCount; ++i) {
+                    const Capsule& c = p.shape[static_cast<std::size_t>(i)];
+                    Capsule        there{ { c.a.x + b.at.x, c.a.y + b.at.y, c.a.z + b.at.z }, { c.b.x + b.at.x, c.b.y + b.at.y, c.b.z + b.at.z }, c.radius };
+                    DrawCapsule(dl, proj, there, color);
+                    if (pick) there.radius *= 1.04f, DrawCapsule(dl, proj, there, color);
+                }
+                if (p.boxed) {
+                    const auto there = [&](const Point& q) { return Point{ q.x + b.at.x, q.y + b.at.y, q.z + b.at.z }; };
+                    DrawBox(dl, proj, there(p.boxMin), there(p.boxMax), color);
+                    if (pick) DrawBox(dl, proj, Add(there(p.boxMin), { -1.0f, -1.0f, 0.0f }, 0.02f), Add(there(p.boxMax), { 1.0f, 1.0f, 0.0f }, 0.02f), color);
+                }
+                ImVec2 at;
+                if (b.touched && proj(b.hit, at)) {
+                    dl->AddLine(ImVec2(at.x - 8, at.y - 8), ImVec2(at.x + 8, at.y + 8), kWall, 3.5f);
+                    dl->AddLine(ImVec2(at.x - 8, at.y + 8), ImVec2(at.x + 8, at.y - 8), kWall, 3.5f);
+                }
+                if (!*b.why && !pick) continue;
+                std::vector<Labels::TextLine> lines;
+                if (*b.move) lines.push_back({ b.move, ColorOf(b.kind) });
+                if (*b.why) lines.push_back({ b.touched ? std::format("{}, {:.0f} up", b.why, b.hitUp) : std::string(b.why), red ? kWall : kMiss });
+                labels.Add(dl, proj, b.touched ? b.hit : Point{ b.at.x, b.at.y, b.at.z + 0.9f }, lines);
+            }
+        }
+
+        /// @brief The nodes: dim links, the way in white over them, leaps as arcs by what she has to spare; a ring for a crossing, a dot for an
+        ///        end, a small square for a post. Violet along the lips her hands can hold, paler where she would hang free, a tick out from each;
+        ///        thin pink between two she could get from one to the other of without a leap. Green is Jump's: thick what a press does now, thin
+        ///        what that leads to, numbered, with a ring round the place it was chosen for.
+        void DrawNodes(ImDrawList* dl, const Projector& proj, const Nodes& p)
+        {
+            constexpr ImU32 kDim = IM_COL32(120, 160, 200, 130), kBorder = IM_COL32(160, 160, 160, 60), kTop = IM_COL32(190, 190, 190, 90);
+            constexpr ImU32 kHold = IM_COL32(205, 110, 255, 235), kHoldFree = IM_COL32(225, 190, 255, 170);
+            const auto      spare = [](float s, unsigned alpha) { return s > 0.3f ? IM_COL32(90, 230, 120, alpha) : s > 0.12f ? IM_COL32(240, 220, 70, alpha) : IM_COL32(255, 140, 40, alpha); };
+            for (const Point& t : p.tops)
+                if (ImVec2 at; proj(t, at)) dl->AddRectFilled(ImVec2(at.x - 1.0f, at.y - 1.0f), ImVec2(at.x + 1.0f, at.y + 1.0f), kTop);
+            for (const bool way : { false, true })
+                for (const Nodes::Line& l : p.lines) {
+                    const bool jump = l.kind == Nodes::Line::Jump || l.kind == Nodes::Line::JumpOn;
+                    if ((jump || l.kind == Nodes::Line::Way || l.kind == Nodes::Line::Leap) != way) continue;
+                    if (l.kind == Nodes::Line::Low) {
+                        Line(dl, proj, l.points.front(), l.points.back(), kParkour, 2.0f);
+                        continue;
+                    }
+                    if (jump) {
+                        for (std::size_t i = 1; i < l.points.size(); ++i) Line(dl, proj, l.points[i - 1], l.points[i], kReachable, l.kind == Nodes::Line::Jump ? 6.0f : 3.0f);
+                        continue;
+                    }
+                    const ImU32 color = l.kind == Nodes::Line::SectionLeap ? IM_COL32(80, 220, 255, 230) : l.kind == Nodes::Line::SectionClimb ? IM_COL32(120, 255, 120, 230) : l.kind == Nodes::Line::SectionDrop ? IM_COL32(255, 170, 60, 230) : l.kind == Nodes::Line::WallApex ? IM_COL32(255, 230, 80, 240) : l.kind == Nodes::Line::WallTop ? IM_COL32(200, 200, 200, 160) : l.kind == Nodes::Line::WallFoot ? IM_COL32(160, 120, 255, 170) : l.kind == Nodes::Line::Border ? kBorder : l.kind == Nodes::Line::Hold ? kHold : l.kind == Nodes::Line::HoldFree ? kHoldFree : l.kind == Nodes::Line::HoldReach ? IM_COL32(255, 120, 190, 255) : l.kind == Nodes::Line::Link ? kDim : l.kind == Nodes::Line::Other ? IM_COL32(170, 200, 230, 200)
+                                      : l.kind == Nodes::Line::OtherLeap ? spare(l.spare, 130) : l.kind == Nodes::Line::Leap ? spare(l.spare, 255) : kVelocity;
+                    const float thick = l.kind == Nodes::Line::SectionLeap || l.kind == Nodes::Line::SectionClimb || l.kind == Nodes::Line::SectionDrop || l.kind == Nodes::Line::WallApex ? 3.0f : l.kind == Nodes::Line::WallTop || l.kind == Nodes::Line::WallFoot ? 1.5f : l.kind == Nodes::Line::Border ? 1.0f : l.kind == Nodes::Line::Link || l.kind == Nodes::Line::OtherLeap || l.kind == Nodes::Line::HoldReach ? 2.0f : l.kind == Nodes::Line::Other ? 3.0f : 5.0f;
+                    for (std::size_t i = 1; i < l.points.size(); ++i) {
+                        Line(dl, proj, l.points[i - 1], l.points[i], color, thick);
+                        /// @note The way's leaps are white too, inside their colour.
+                        if (l.kind == Nodes::Line::Leap) Line(dl, proj, l.points[i - 1], l.points[i], kVelocity, 2.0f);
+                    }
+                }
+            Labels labels;
+            for (const Nodes::Node& n : p.nodes) {
+                ImVec2 at;
+                if (!proj(n.at, at)) continue;
+                const ImU32 color = !n.fits ? kWall : n.choice ? kVelocity : kDim | IM_COL32_A_MASK;
+                switch (n.kind) {
+                case Nodes::Kind::Crossing: dl->AddCircle(at, n.choice ? 10.0f : 8.0f, color, 18, 3.0f); break;
+                case Nodes::Kind::End: dl->AddCircleFilled(at, n.choice ? 7.0f : 5.0f, color, 12); break;
+                case Nodes::Kind::Post: dl->AddRect(ImVec2(at.x - 6.0f, at.y - 6.0f), ImVec2(at.x + 6.0f, at.y + 6.0f), color, 0.0f, 0, 2.5f); break;
+                case Nodes::Kind::Hold: dl->AddNgon(at, n.choice ? 9.0f : 6.0f, n.choice ? kVelocity : kHold, 4, 3.0f); break;
+                default: dl->AddCircle(at, 3.0f, color, 8, 1.5f); break;
+                }
+                if (!n.jump.empty()) {
+                    if (n.goal) dl->AddCircle(at, 15.0f, kReachable, 20, 3.0f);
+                    labels.Add(dl, proj, n.at, { { n.jump, kReachable } });
+                } else if (*n.foot) labels.Add(dl, proj, n.at, { { n.foot, kTarget } });
+                else if (n.kind == Nodes::Kind::Crossing) labels.Add(dl, proj, n.at, { { std::format("crossing, {} ways", n.arms), color } });
+                else if (n.choice && *n.end) labels.Add(dl, proj, n.at, { { n.end, color } });
+            }
+        }
+
+        /// @brief A footprint where each foot comes down next: yellow, filled in as it nears; a thin line from where the clip alone would put it
+        ///        when it was moved to fit, and red there when there is no place for it.
+        void DrawFeet(ImDrawList* dl, const Projector& proj, const Feet& f)
+        {
+            constexpr float kUnit = 1.0f / kGameUnitsPerHavok;
+            for (std::size_t i = 0; i < 2; ++i) {
+                const Feet::Foot& foot = f.feet[i];
+                if (!foot.found) continue;
+                const float s = std::sin(foot.yaw), c = std::cos(foot.yaw), nz = (std::max)(foot.normal.z, 0.2f);
+                /// @brief The sole's outline: across (+ her right) and ahead of the bone, game units, a little narrower at the heel.
+                constexpr float kSole[8][2] = { { -2.5f, -5.0f }, { -3.2f, 2.0f }, { -4.5f, 9.0f }, { -2.5f, 15.0f }, { 2.0f, 15.0f }, { 4.2f, 9.0f }, { 3.2f, 2.0f }, { 2.5f, -5.0f } };
+                ImVec2 print[8];
+                bool   seen = true;
+                for (int p = 0; p < 8; ++p) {
+                    const float x = kSole[p][0] * c + kSole[p][1] * s, y = -kSole[p][0] * s + kSole[p][1] * c;
+                    const float up = foot.fits ? -(foot.normal.x * x + foot.normal.y * y) / nz : 0.0f;
+                    seen = seen && proj({ foot.place.x + x * kUnit, foot.place.y + y * kUnit, foot.place.z + (up + 0.8f) * kUnit }, print[p]);
+                }
+                if (!seen) continue;
+                const ImU32 color = foot.fits ? kTarget : kWall;
+                const int   fill  = static_cast<int>(150.0f * std::clamp(1.0f - foot.in / 0.6f, 0.1f, 1.0f));
+                dl->AddConvexPolyFilled(print, 8, (color & ~IM_COL32_A_MASK) | (static_cast<ImU32>(fill) << IM_COL32_A_SHIFT));
+                dl->AddPolyline(print, 8, color, ImDrawFlags_Closed, 2.5f);
+                if (foot.fits && foot.moved > 0.0f) {
+                    const Point from{ foot.clip.x, foot.clip.y, foot.place.z };
+                    Line(dl, proj, from, foot.place, kMiss, 2.0f);
+                    ImVec2 at;
+                    if (proj(from, at)) dl->AddCircle(at, 4.0f, kMiss, 10, 2.0f);
+                }
+                ImVec2 at;
+                if (proj(foot.place, at)) dl->AddText(ImVec2(at.x + 10.0f, at.y - 6.0f), color, std::format("{} {:.1f}", i ? "R" : "L", foot.in).c_str());
+            }
+        }
+
         /// @brief The place query: the shape underfoot (teal where it runs, amber to a drop, red to a wall), and a green arrow
         ///        to everything she could do, its move and score written beside its head with why it lost. The pick is solid
         ///        (white for a leap to no place), the rest brighter the higher they score, and thin when her body cannot as she
@@ -389,6 +547,16 @@ namespace CB::feature::controller::hud {
                 if (proj(w.at, end)) dl->AddCircleFilled(end, 3.0f, c);
             }
             Labels labels;
+            /// @note The beam she is on: white, a ring at each end, and what it ends in.
+            for (int i = 1; i < p.railCount && i < Places::kRail; i++)
+                Line(dl, proj, p.rail[static_cast<std::size_t>(i - 1)], p.rail[static_cast<std::size_t>(i)], kVelocity, 5.0f);
+            if (p.railCount > 1)
+                for (const bool last : { false, true }) {
+                    const Point& tip = p.rail[static_cast<std::size_t>(last ? p.railCount - 1 : 0)];
+                    ImVec2       st;
+                    if (proj(tip, st)) dl->AddCircle(st, 9.0f, kVelocity, 16, 3.0f);
+                    labels.Add(dl, proj, tip, { { std::string(last ? p.railTo : p.railFrom), kVelocity } });
+                }
             /// @note The pick last, over the rest; its label first, so it is the one that stays put.
             for (const bool text : { false, true })
                 for (const bool picked : { text, !text })
@@ -466,9 +634,22 @@ namespace CB::feature::controller::hud {
             Parkour     pk;
             Affordances af;
             HandTargets ht;
+            Body        body;
+            bool        haveBody = false;
             Places      pl;
-            ItemReach   ir;
-            bool       havePlaces = false, haveItem = false;
+            bool       havePlaces = false;
+            MeshEdges  me;
+            bool       haveMesh = false;
+            Spots      sp;
+            bool       haveSpots = false;
+            Nodes      nd;
+            bool       haveNodes = false;
+            Feet       ft;
+            bool       haveFeet = false;
+            RootOffset ro;
+            bool       haveRoot = false;
+            ItemReach  ir;
+            bool       haveItem = false;
             bool       haveCtrl, havePred, haveMove, haveMatch, haveParkour, haveAffordances, haveTargets;
             {
                 const double now = Now();
@@ -476,9 +657,21 @@ namespace CB::feature::controller::hud {
                 c = s.ctrl, p = s.pred, mv = s.move, m = s.match, pk = s.parkour, af = s.affordances;
                 haveAffordances = now - s.affordancesAt < kStale;
                 ht              = s.handTargets;
+                haveBody        = now - s.bodyAt < kStale;
+                if (haveBody) body = s.body;
                 haveTargets     = now - s.handTargetsAt < kStale;
                 pl              = s.places;
                 havePlaces      = now - s.placesAt < kStale;
+                haveMesh        = now - s.meshEdgesAt < kStale;
+                if (haveMesh) me = s.meshEdges;
+                haveSpots       = now - s.spotsAt < kStale;
+                if (haveSpots) sp = s.spots;
+                haveNodes       = now - s.nodesAt < kStale;
+                if (haveNodes) nd = s.nodes;
+                haveFeet        = now - s.feetAt < kStale;
+                if (haveFeet) ft = s.feet;
+                haveRoot        = now - s.rootOffsetAt < kStale;
+                if (haveRoot) ro = s.rootOffset;
                 ir              = s.itemReach;
                 haveItem        = now - s.itemReachAt < kItemStale;
                 haveCtrl = now - s.ctrlAt < kStale;
@@ -496,6 +689,7 @@ namespace CB::feature::controller::hud {
 
             if (haveCtrl) {
                 for (int i = 0; i < c.capsuleCount; i++) DrawCapsule(dl, proj, c.capsules[i], kShape);
+                for (int e = 0; e < c.hullEdgeCount; e++) Line(dl, proj, c.hullPoints[c.hullEdges[e][0]], c.hullPoints[c.hullEdges[e][1]], kShape, 1.5f);
                 if (c.otherShape) DrawBox(dl, proj, c.boxMin, c.boxMax, kShape);
                 if (c.pogo) DrawPogo(dl, proj, c);
                 Ring(dl, proj, c.feet, c.radius, GroundColor(c.verdict, c.support));
@@ -512,8 +706,12 @@ namespace CB::feature::controller::hud {
                 const Point chest{ c.feet.x, c.feet.y, c.feet.z + c.height * 0.5f };
                 Arrow(dl, proj, chest, c.desired, kDesired);
                 Arrow(dl, proj, chest, c.slide, kSteep);
-                Arrow(dl, proj, chest, c.velocity, kVelocity);
+                Arrow(dl, proj, chest, c.momentum, kVelocity);
+                DrawWeight(dl, proj, c);
             }
+
+            if (haveBody)
+                for (const Capsule& part : body.parts) DrawCapsule(dl, proj, part, kBody);
 
             if (haveCtrl && haveMove) {
                 Tick(dl, proj, c.feet, c.radius, mv.yaw, kFacingTick);
@@ -527,6 +725,13 @@ namespace CB::feature::controller::hud {
                     Line(dl, proj, prev, p.path[i], interact ? kReachable : GroundColor(p.pathGround[i], p.pathSupport[i]), 3.0f);
                     prev = p.path[i];
                 }
+                /// @note Black, as the pull she feels: where her weight goes by itself, and from it a rung to where she is asked to be by then.
+                Point on = haveCtrl ? c.feet : p.path[0];
+                for (const auto& [color, thick] : { std::pair{ IM_COL32(235, 235, 235, 170), 7.0f }, std::pair{ IM_COL32(0, 0, 0, 255), 4.0f } }) {
+                    Point last = on;
+                    for (int i = 0; i < p.carriedCount; i++) Line(dl, proj, last, p.carried[i], color, thick), last = p.carried[i];
+                }
+                for (int i = 0; i < p.carriedCount && i < p.pathCount; i++) Line(dl, proj, p.carried[i], p.path[i], IM_COL32(0, 0, 0, 150), 1.5f);
                 ImVec2 at;
                 for (int k = 0; k < Prediction::kSamples; k++)
                     if (proj(p.at[k], at)) dl->AddCircleFilled(at, 5.0f, interact ? kReachable : GroundColor(p.ground[k], p.support[k]));
@@ -543,13 +748,28 @@ namespace CB::feature::controller::hud {
                     if (proj(p.pastAt[k], at)) dl->AddCircleFilled(at, 5.0f, kPast);
             }
             if (haveAffordances) DrawAffordances(dl, proj, af);
+            /// @note A little over the lip, so both show where both are.
+            if (haveMesh)
+                for (const MeshEdges::Segment& l : me.lines) {
+                    const Point up{ 0.0f, 0.0f, 1.0f };
+                    Line(dl, proj, Add(l.a, up, 0.03f), Add(l.b, up, 0.03f), l.lip ? kMesh : (kMesh & ~IM_COL32_A_MASK) | (60u << IM_COL32_A_SHIFT), l.lip ? 2.5f : 1.0f);
+                }
+            if (haveSpots) DrawSpots(dl, proj, sp);
+            if (haveNodes) DrawNodes(dl, proj, nd);
             if (havePlaces) DrawPlaces(dl, proj, pl);
-            /// @note The solve's targets as the graph holds them: a yellow sphere per hand, larger as its weight rises.
+            if (haveFeet) DrawFeet(dl, proj, ft);
+            /// @note A white line from where physics has her to where she is drawn, in a ring of how far that may be.
+            if (haveRoot && ro.most > 0.0f) {
+                Ring(dl, proj, ro.at, ro.most / kGameUnitsPerHavok, kMiss);
+                Line(dl, proj, ro.at, ro.drawn, kVelocity, 3.0f);
+                if (ImVec2 at; proj(ro.drawn, at)) dl->AddCircleFilled(at, 5.0f, kVelocity);
+            }
+            /// @note Where each hand is going: a yellow sphere, larger as its weight rises, none for a hand with no hold.
             if (haveTargets && ht.have)
-                for (const Point& at : { ht.left, ht.right }) {
+                for (const auto& [at, weight] : { std::pair{ ht.left, ht.weightL }, std::pair{ ht.right, ht.weightR } }) {
                     ImVec2 sa;
-                    if (!proj(at, sa)) continue;
-                    const float r = 4.0f + 6.0f * std::clamp(ht.weight, 0.0f, 1.0f);
+                    if (weight <= 0.0f || !proj(at, sa)) continue;
+                    const float r = 4.0f + 6.0f * std::clamp(weight, 0.0f, 1.0f);
                     dl->AddCircleFilled(sa, r, kTarget);
                     dl->AddCircle(sa, r + 1.5f, IM_COL32(0, 0, 0, 200), 16, 1.5f);
                 }
@@ -567,7 +787,12 @@ namespace CB::feature::controller::hud {
                 ImGui::Text("mode %s   verdict %s   n.z %.2f   hits %d/%d", c.mode, Name(c.verdict), c.groundNz, c.supportHits, c.walkableHits);
                 ImGui::Text("support %.2f   slide %.0f   air %.2f s (%s)", c.support, HorizontalSpeed(c.slide), c.airTime, c.entry);
                 ImGui::Text("speed %.0f   desired %.0f   vz %.0f", HorizontalSpeed(c.velocity), HorizontalSpeed(c.desired), c.velocity.z * kGameUnitsPerHavok);
-                if (c.variableJump) ImGui::Text("variable jump: %s", c.jumpReleased ? "released" : "held");
+                ImGui::Text("momentum %.0f   vz %.0f   weight %.2f   would lean %.0f deg", HorizontalSpeed(c.momentum), c.momentum.z * kGameUnitsPerHavok,
+                            std::sqrt(c.weight.x * c.weight.x + c.weight.y * c.weight.y + c.weight.z * c.weight.z), c.lean * kRadToDeg);
+                if (havePred && p.carriedCount > 0) ImGui::Text("fights her own weight with %.2f of it", p.fight);
+                if (haveBody)
+                    ImGui::Text("body %.0f wide, %.0f deep, %.0f to %.0f up   the box %.0f, %.0f to %.0f up", body.width, body.depth, body.bottom, body.top,
+                                2.0f * c.radius * kGameUnitsPerHavok, c.lift * kGameUnitsPerHavok, c.height * kGameUnitsPerHavok);
                 if (c.jumpIn >= 0.0f) ImGui::Text("jump wind-up %.0f ms left", c.jumpIn * 1000.0f);
                 if (c.lift > 0.0f) {
                     if (c.pogo)
@@ -609,9 +834,12 @@ namespace CB::feature::controller::hud {
                 if (p.blocked) ImGui::Text("iState %d   blocked in %.2f s", p.iState, p.blockedIn);
                 else           ImGui::Text("iState %d", p.iState);
             }
-            if (haveTargets)
-                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kTarget), "hand IK (read from the graph): hold %s   weight %.2f   gesture %.2f   palms off L %.1f R %.1f",
-                                   ht.have ? "yes" : "no", ht.weight, ht.gesture, ht.missL, ht.missR);
+            if (haveTargets) {
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kTarget), "hands: left %.2f   right %.2f   lean %.2f   palms off L %.1f R %.1f",
+                                   ht.weightL, ht.weightR, ht.gesture, ht.missL, ht.missR);
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ht.depthL > 0.0f || ht.depthR > 0.0f ? kUnreachable : kTarget),
+                                   "arms: elbows swung L %.0f R %.0f deg   in her body L %.1f R %.1f (below 0: clear)", ht.swingL, ht.swingR, ht.depthL, ht.depthR);
+            }
             if (haveItem) {
                 const std::string hand  = ir.hasHand ? std::string(ir.hand) + " hand" : std::string("no hand: ") + ir.why;
                 const std::string reach = ir.armShort <= 0.0f ? std::string("the arm reaches") : std::format("{:.0f} past the arm", ir.armShort);
@@ -620,12 +848,51 @@ namespace CB::feature::controller::hud {
             }
             if (haveAffordances)
                 ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kParkour), "affordances: %d edges, %d posts in the ring", af.count, af.postCount);
+            if (haveMesh) {
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kMesh), "mesh: %d edges from %d triangles of %d bodies%s, %d places to ask, %d round shapes left out", me.paths,
+                                   me.triangles, me.bodies, me.full ? " (full)" : "", me.left, me.round);
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kMesh), "      read in %.2f ms (worst %.2f), searched in %.2f ms on a worker   ground faces up %d, down %d", me.readMs,
+                                   me.worstMs, me.searchMs, me.up, me.down);
+                if (me.ringInMesh >= 0.0f || me.meshInRing >= 0.0f)
+                    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kMesh), "      %.0f%% of the orange is on the mesh's   %.0f%% of the mesh's is orange", (std::max)(0.0f, me.ringInMesh),
+                                       (std::max)(0.0f, me.meshInRing));
+            }
+            if (haveSpots) {
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kReachable), "spots: %d, she fits on %d, red %d, %d to try", sp.total, sp.fits, sp.red, sp.left);
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(sp.wrongRed ? kWall : kReachable), "       %d landings, half within %.1f of where they were meant, worst %.1f   stood on %d red",
+                                   sp.landings, sp.offHalf, sp.offWorst, sp.wrongRed);
+            }
+            if (haveNodes) {
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kVelocity), "nodes: %d crossings, %d ends, %d posts, %d lips, %d links   %d places up over low edges", nd.crossings, nd.ends, nd.posts, nd.lips,
+                                   nd.links, nd.lows);
+                ImGui::TextColored(ImVec4(0.80f, 0.43f, 1.0f, 1.0f), "holds: %d lips for her hands, %d of them with nothing under for her feet   %d places along them   %d within a hand of one another", nd.holds, nd.holdsFree, nd.spots, nd.reaches);
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kReachable), "Jump: %s   (%.2f, found in %.2f ms)", nd.jump.empty() ? "no place" : nd.jump.c_str(), nd.jumpScore, nd.jumpMs);
+                if (*nd.lastFoot) ImGui::Text("trail: the last node on the %s foot   %d of %d leaps came down on the one asked for", nd.lastFoot, nd.got, nd.asked);
+                ImGui::Text("field: %d blocks, %d KB   a block read in %.2f ms (worst %.2f), made in %.2f, nodes %.1f (worker)   %s", nd.blocks, nd.kilobytes, nd.readMs, nd.worstMs, nd.fieldMs,
+                            nd.graphMs, nd.cellsLeft ? std::format("{} cells to count", nd.cellsLeft).c_str() : "");
+            }
+            if (haveRoot)
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kVelocity), "root: drawn %.1f off where physics has her, of %.0f allowed   turned %.0f deg   %s, back in %.2f s%s", ro.off, ro.most, ro.turn,
+                                   ro.clip ? "goes as the clip does" : "only closes", ro.catchUp, ro.feetUp ? "   feet up" : "");
+            if (haveFeet) {
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kTarget), "feet: %d landings, half within %.1f of where they were told, nine in ten %.1f   %d moved to fit, %d no place",
+                                   ft.landings, ft.offHalf, ft.offMost, ft.moved, ft.nowhere);
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kTarget), "      a foot slides %.1f while it is down, nine in ten %.1f   left %s, right %s", ft.slidHalf, ft.slidMost,
+                                   ft.feet[0].down ? "down" : "up", ft.feet[1].down ? "down" : "up");
+            }
+            if (havePlaces && pl.tilt != 0.0f)
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kReachable), "looking %s: her level is tilted %.0f deg", pl.tilt > 0.0f ? "up" : "down", std::atan(std::fabs(pl.tilt)) * kRadToDeg);
+            if (havePlaces && pl.railCount > 0)
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kReachable), "on a %s, %.0f long: %s to %s", pl.footing, pl.railLength, pl.railFrom, pl.railTo);
             if (havePlaces) {
                 const std::string next = !pl.moves ? std::string(pl.move)
                                                    : std::format("{} to {}{}, {:.0f} away, {:+.0f} up - {}", pl.move, pl.nowhere ? "wherever it lands" : pl.place,
                                                                  pl.atEnd ? " from the end" : "", pl.distance, pl.rise, pl.needsJump ? "on Jump" : "by itself");
                 ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(pl.moves && !pl.nowhere ? kReachable : kVelocity), "next: %s   (on %s, %d weighed)", next.c_str(),
                                    pl.footing, pl.optionCount);
+                if (pl.confirm >= 0.0f)
+                    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kTarget), "%s", (pl.confirmNeeds > 100.0f ? std::format("off an edge {:.0f} deep: only by Jump", pl.confirmDrop)
+                                                                                                             : std::format("stepping off an edge {:.0f} deep: {:.0f}% of {:.2f} s held", pl.confirmDrop, 100.0f * pl.confirm, pl.confirmNeeds)).c_str());
                 if (pl.facing)
                     ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(pl.moves ? kReachable : kUnreachable), "in front: %s, %.0f up%s%s", pl.height, pl.frontRise,
                                        pl.sprint ? " (sprinting: one class easier)" : "", pl.hands ? " - hands on the wall" : pl.moves ? "" : " - no way up");
@@ -710,12 +977,60 @@ namespace CB::feature::controller::hud {
         s.matchAt = Now();
     }
 
+    void Publish(const Body& b)
+    {
+        Store&           s = S();
+        std::scoped_lock lock(s.lock);
+        s.body   = b;
+        s.bodyAt = Now();
+    }
+
     void Publish(const HandTargets& h)
     {
         Store& s = S();
         std::scoped_lock lock(s.lock);
         s.handTargets   = h;
         s.handTargetsAt = Now();
+    }
+
+    void Publish(MeshEdges&& m)
+    {
+        Store& s = S();
+        std::scoped_lock lock(s.lock);
+        s.meshEdges   = std::move(m);
+        s.meshEdgesAt = Now();
+    }
+
+    void Publish(Nodes&& n)
+    {
+        Store& s = S();
+        std::scoped_lock lock(s.lock);
+        s.nodes   = std::move(n);
+        s.nodesAt = Now();
+    }
+
+    void Publish(Spots&& p)
+    {
+        Store& s = S();
+        std::scoped_lock lock(s.lock);
+        s.spots   = std::move(p);
+        s.spotsAt = Now();
+    }
+
+    void Publish(const Feet& f)
+    {
+        Store& s = S();
+        std::scoped_lock lock(s.lock);
+        s.feet   = f;
+        s.feetAt = Now();
+    }
+
+    void Publish(const RootOffset& r)
+    {
+        Store& s = S();
+        std::scoped_lock lock(s.lock);
+        s.rootOffset   = r;
+        s.rootOffsetAt = Now();
     }
 
     void Publish(const Places& p)

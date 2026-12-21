@@ -1,8 +1,22 @@
 #include "PCH.h"
 
+#include "CharCareful.h"
+#include "CharRail.h"
+#include "CharTravel.h"
+#include "CharSpots.h"
 #include "CharAffordance.h"
+#include "CharHands.h"
+#include "CharShape.h"
+#include "CharHang.h"
+#include "CharStride.h"
+#include "CharThrough.h"
 #include "CharDebugHud.h"
+#include "CharFeet.h"
+#include "CharGraph.h"
+#include "CharNodes.h"
 #include "CharLaunch.h"
+#include "CharMotionMatching.h"
+#include "CharMeshEdges.h"
 #include "CharFacing.h"
 #include "CharItemReach.h"
 #include "CharMoveRules.h"
@@ -12,6 +26,7 @@
 #include <features/Advanced Dodge/Dodge.h>
 #include <features/Advanced Input/Input.h>
 #include <features/Advanced Input/Timeline.h>
+#include "features/Hand IK/HandIk.h"
 #include <features/Camera/CameraLock.h>
 #include <features/Camera/CameraRules.h>
 #include <features/Camera/CameraTracks.h>
@@ -170,9 +185,9 @@ namespace CB::feature::controller::config {
             dodge::Settings s       = dodge::Current();
             bool            changed = false;
 
-            static const char* const kTriggers[] = { "Tap Sprint (hold to sprint)", "Dodge key", "Double tap a direction" };
+            static const char* const kTriggers[] = { "Tap Sprint (hold to sprint)", "Dodge key", "Double tap a direction", "Left trigger + Sprint (Sprint alone is a toggle)" };
             int                      trigger     = static_cast<int>(s.trigger);
-            if (ImGuiMCP::Combo("Input", &trigger, kTriggers, 3)) {
+            if (ImGuiMCP::Combo("Input", &trigger, kTriggers, 4)) {
                 s.trigger = static_cast<loco::DodgeTrigger>(trigger);
                 changed   = true;
             }
@@ -188,6 +203,9 @@ namespace CB::feature::controller::config {
             case loco::DodgeTrigger::DoubleTap:
                 changed |= ImGuiMCP::SliderFloat("Double tap window (s)", &s.doubleTapWindow, 0.05f, 1.0f, "%.2f");
                 ImGuiMCP::TextDisabled("Two pushes the same way, each from rest (keys or stick).");
+                break;
+            case loco::DodgeTrigger::Careful:
+                ImGuiMCP::TextDisabled("On a beam or hanging the two together go down: off it, or let go.");
                 break;
             }
 
@@ -228,8 +246,42 @@ namespace CB::feature::controller::config {
             ImGuiMCP::TextColored(ImGuiMCP::ImVec4{ 1.0f, 0.47f, 0.0f, 1.0f }, "Parkour");
             bool launches = launch::On();
             if (ImGuiMCP::Checkbox("Solved launches", &launches)) launch::SetOn(launches);
-            ImGuiMCP::TextDisabled("Jumps at a fence or low wall leave where their arc clears it; a sprint goes over with no press.");
+            ImGuiMCP::TextDisabled("Jumps at a fence or low wall leave where their arc clears it; the stick held straight at one a moment goes over with no press, at any gait.");
             ImGuiMCP::TextDisabled("Needs Ground States. Saved to settings.ini [Character] bSolvedLaunch.");
+            bool parkour = rail::On();
+            if (ImGuiMCP::Checkbox("Parkour (beams and ledges)", &parkour)) rail::SetOn(parkour);
+            ImGuiMCP::TextDisabled("On a ledge: the stick goes along it, or by hand to another in reach; at the wall it climbs, away from it goes down. Jump goes up to what is over her, or leaps on; Sneak, or the left trigger with the stick away from the wall, lets go.");
+            bool over = stride::On();
+            if (ImGuiMCP::Checkbox("Runs over low things", &over)) stride::SetOn(over);
+            ImGuiMCP::TextDisabled("The stick held at what is about knee high in her way a moment, at any gait: on to it, from one to the next and off again, without losing her speed. What a step walks up is walked. Saved to [Character] bRunOver.");
+            bool foot = controller::motion::FreeFoot();
+            if (ImGuiMCP::Checkbox("Lands on the free foot", &foot)) controller::motion::SetFreeFoot(foot);
+            ImGuiMCP::TextDisabled("A jump comes down on the other foot than it pushed off with, as a stride does. Off: whichever clip is nearest. Saved to [Character] bFreeFoot.");
+            bool thru = through::On();
+            if (ImGuiMCP::Checkbox("Goes through stalls and windows", &thru)) through::SetOn(thru);
+            ImGuiMCP::TextDisabled("Running straight at an opening over a waist high edge, the stick held at it a moment, she rolls through it. Saved to [Character] bThrough.");
+            bool leapOn = hang::LeapOn();
+            if (ImGuiMCP::Checkbox("Leaps on by herself while the stick is held", &leapOn)) hang::SetLeapOn(leapOn);
+            ImGuiMCP::TextDisabled("On a ledge, where her hands get no further. Off: each leap takes Jump. Saved to [Character] bLeapOn.");
+            ImGuiMCP::TextDisabled("On a fence's top or a beam she walks along it and stops at its ends. Jump goes up onto a fence, or off to the next place; the stick held at the next foothold a moment steps to it. The left trigger held, pushing off a side or an end, takes her down.");
+            ImGuiMCP::TextDisabled("Needs Ground States. Saved to settings.ini [Character] bParkour.");
+            float flow = rail::FlowSet();
+            if (ImGuiMCP::SliderFloat("Flow", &flow, 0.0f, 1.0f, "%.2f")) rail::SetFlow(flow);
+            ImGuiMCP::TextDisabled("What Jump goes for off a top or a ledge. 1: what takes her on fastest the way the stick points. 0: the next thing there is.");
+            bool trigger = careful::On();
+            if (ImGuiMCP::Checkbox("Left trigger: careful", &trigger)) careful::SetOn(trigger);
+            ImGuiMCP::TextDisabled("Left Attack held with weapons away: she walks, Jump takes the next thing there is, and pushing into an edge takes her down it. It no longer draws them. Saved to [Character] bCarefulTrigger.");
+            bool chase = travel::Chase() == travel::Chasers::Everyone;
+            if (ImGuiMCP::Checkbox("Everyone near comes after her (test)", &chase)) travel::SetChase(chase ? travel::Chasers::Everyone : travel::Chasers::Nobody);
+            if (ImGuiMCP::Button("Everyone near to where she stands now")) travel::CallHere();
+            static int nazeems = 20;
+            ImGuiMCP::SliderInt("Nazeems", &nazeems, 1, 20);
+            if (ImGuiMCP::Button("Do you get to the Cloud District very often?")) travel::SendNazeems(nazeems);
+            ImGuiMCP::SameLine();
+            if (ImGuiMCP::Button("Send the Nazeems home")) travel::RemoveNazeems();
+            ImGuiMCP::TextDisabled("Puts them round her and has them come after her. Send them home before saving: a save keeps them.");
+            ImGuiMCP::TextDisabled("%s", travel::Words().c_str());
+            ImGuiMCP::TextDisabled("By the same nodes as hers, up and over things. Needs Parkour and [Character] bNpcController. Off again with every launch.");
             bool ring = affordance::OwnOn();
             if (ImGuiMCP::Checkbox("Affordance ring", &ring)) affordance::SetOn(ring);
             ImGuiMCP::TextDisabled(launches ? "Runs anyway while solved launches are on. Saved to [Character] bAffordances."
@@ -238,41 +290,151 @@ namespace CB::feature::controller::config {
             if (ImGuiMCP::Checkbox("Paint affordances", &paint)) affordance::SetPaint(paint);
             ImGuiMCP::TextDisabled("Draws the ring's edges in orange on the debug HUD. Saved to [Character] bDebugAffordances.");
 
+            bool meshEdges = mesh::On();
+            if (ImGuiMCP::Checkbox("Show the mesh's own edges (test)", &meshEdges)) mesh::SetOn(meshEdges);
+            ImGuiMCP::TextDisabled("Magenta: edges read out of the collision's triangles, beside the orange ones rays find. It changes nothing she does.");
+            ImGuiMCP::TextDisabled("Needs the debug HUD, with the affordances painted. Off again at the next launch.");
+
+            bool bodies = spots::On();
+            if (ImGuiMCP::Checkbox("Show her body wherever she could stand (test)", &bodies)) spots::SetOn(bodies);
+            ImGuiMCP::TextDisabled("Green: she can go there now, the thick one is what she would do. Blue: she fits, but not from here. Red: she does not fit, and what is in the way.");
+            ImGuiMCP::TextDisabled("It changes nothing she does. Needs the debug HUD. Off again at the next launch.");
+
+            bool graph = nodes::On();
+            if (ImGuiMCP::Checkbox("Show the nodes and her way through them (test)", &graph)) nodes::SetOn(graph);
+            ImGuiMCP::TextDisabled("White: the way the stick asks for, a few links on. Dim: every other link, and what else there is at the next crossing. Arcs: leaps, green with plenty to spare, orange with little.");
+            ImGuiMCP::TextDisabled("Violet: ledges her hands could hold, pale where her feet would have no wall, ticks on the side she would hang. A square marked hands: she would catch it, not land on it. Jump: hands is the one Jump goes for now.");
+            ImGuiMCP::TextDisabled("Grey dots: tops the height field knows. Thin grey lines: the blocks' borders. It changes nothing she does. Needs the debug HUD. Off again at the next launch.");
+
+            bool prints = feet::On();
+            if (ImGuiMCP::Checkbox("Show where her feet will land (test)", &prints)) feet::SetOn(prints);
+            ImGuiMCP::TextDisabled("Yellow footprints: each foot's next landing, on the nearest place it fits. Grey: where the clip alone would put it. Red: no place there.");
+            ImGuiMCP::TextDisabled("It changes nothing she does. Needs the debug HUD. Off again at the next launch.");
+
             bool item = itemreach::On();
             if (ImGuiMCP::Checkbox("Item reach", &item)) itemreach::SetOn(item);
             ImGuiMCP::TextDisabled("Shows on the debug HUD where a hand would take the selected item; nothing moves yet. Saved to [Character] bItemReach.");
 
-            /// @note Hand IK's knobs (affordance::HandTuning): live, for this session; Log writes them for baking into AL.
             ImGuiMCP::Separator();
-            ImGuiMCP::TextColored(ImGuiMCP::ImVec4{ 1.0f, 0.47f, 0.0f, 1.0f }, "Hand IK (vanilla hkbHandIkModifier)");
-            affordance::HandTuning t  = affordance::GetHandTuning();
-            bool                   ch = false;
-            static const char* const kSpaces[] = { "Model (the 3D root's frame)", "World (game units)", "World (Havok units)" };
-            ch |= ImGuiMCP::Combo("Target space", &t.space, kSpaces, 3);
-            ch |= ImGuiMCP::DragFloat3("Palm offset (hand bone frame)", t.palm, 0.05f, -20.0f, 20.0f, "%.2f");
-            ch |= ImGuiMCP::Checkbox("Mirror the palm's x for the right hand", &t.mirrorPalm);
-            ch |= ImGuiMCP::DragFloat3("Back of hand normal (hand bone frame)", t.back, 0.01f, -1.0f, 1.0f, "%.2f");
-            ch |= ImGuiMCP::Checkbox("Mirror the normal's x for the right hand", &t.mirrorBack);
-            ch |= ImGuiMCP::SliderFloat("Turn the back of the hand toward the target", &t.normalOn, 0.0f, 1.0f, "%.2f");
-            ch |= ImGuiMCP::DragFloat3("Target back-of-hand direction (world)", t.normal, 0.01f, -1.0f, 1.0f, "%.2f");
-            ch |= ImGuiMCP::DragFloat3("Elbow hinge axis (forearm frame)", t.elbow, 0.01f, -1.0f, 1.0f, "%.2f");
-            ch |= ImGuiMCP::Checkbox("Mirror the hinge's x for the right hand", &t.mirrorElbow);
-            ch |= ImGuiMCP::SliderFloat("Elbow angle min", &t.elbowMin, 0.0f, 180.0f, "%.0f deg");
-            ch |= ImGuiMCP::SliderFloat("Elbow angle max", &t.elbowMax, 0.0f, 180.0f, "%.0f deg");
-            ch |= ImGuiMCP::SliderFloat("Hands apart (each way along the edge)", &t.spread, 0.0f, 40.0f, "%.1f");
-            ch |= ImGuiMCP::SliderFloat("Hold back from the lip", &t.inset, -10.0f, 20.0f, "%.1f");
-            ch |= ImGuiMCP::SliderFloat("Hold fully when the edge is closer than", &t.rest, 0.0f, affordance::kReach, "%.0f");
-            ch |= ImGuiMCP::SliderFloat("Stop reaching when the edge is farther than", &t.reach, 1.0f, affordance::kReach, "%.0f");
-            if (ch) affordance::SetHandTuning(t);
-            if (ImGuiMCP::Button("Reset hand IK")) affordance::SetHandTuning(affordance::HandTuning{});
-            if (ImGuiMCP::Button("Log the hand IK values")) {
-                LOG_INFO("hand IK tuning: palm ({:.2f} {:.2f} {:.2f}) mirror {}, back ({:.2f} {:.2f} {:.2f}) mirror {}, normal ({:.2f} {:.2f} {:.2f}) "
-                         "on {:.2f}, hinge ({:.2f} {:.2f} {:.2f}) mirror {}, elbow {:.0f}-{:.0f}, spread {:.1f}, inset {:.1f}, rest {:.0f}, reach {:.0f}, space {}",
-                         t.palm[0], t.palm[1], t.palm[2], t.mirrorPalm, t.back[0], t.back[1], t.back[2], t.mirrorBack, t.normal[0], t.normal[1],
-                         t.normal[2], t.normalOn, t.elbow[0], t.elbow[1], t.elbow[2], t.mirrorElbow, t.elbowMin, t.elbowMax, t.spread, t.inset,
-                         t.rest, t.reach, t.space);
+            float reach = rail::LeapReach();
+            if (ImGuiMCP::SliderFloat("How far she can leap to a place (times now)", &reach, 1.0f, 2.0f, "%.2f")) rail::SetLeapReach(reach);
+            ImGuiMCP::TextDisabled("1: her own speed and jump, as before. Above it Jump reaches further, with as much more push as the place needs. Not higher up. For this session.");
+
+            /// @note The graph's own variables (0_master's two CBRootOffsetControlsModifiers, and the pose search node's), written for the session.
+            ImGuiMCP::Separator();
+            ImGuiMCP::TextColored(ImGuiMCP::ImVec4{ 1.0f, 0.47f, 0.0f, 1.0f }, "Root offset");
+            if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+                const auto slider = [&](const char* label, const char* variable, float least, float most, const char* format) {
+                    float value = 0.0f;
+                    if (!GetGraphFloat(player, variable, value)) return false;
+                    if (ImGuiMCP::SliderFloat(label, &value, least, most, format)) SetGraphFloat(player, variable, value);
+                    return true;
+                };
+                bool have = slider("Her body may be off its place by (units)", "RO_MaxDistance", 0.0f, 40.0f, "%.0f");
+                have &= slider("Her body may be turned off her facing by (deg)", "RO_MaxTurn", 0.0f, 90.0f, "%.0f");
+                have &= slider("Motion matching brings it back in (s)", "MM_RootCatchUp", 0.1f, 2.0f, "%.2f");
+                if (!have) ImGuiMCP::TextDisabled("Some are missing: Advanced Locomotion is older than this plugin.");
             }
-            ImGuiMCP::TextDisabled("AL's vanilla hand IK nodes run whatever [HandIk] bEnable says; the holds come from the affordance ring.");
+            ImGuiMCP::TextDisabled("0 and 0: she is drawn as physics has her. Place and turn are each their own. With the debug HUD on, how far her feet slide goes to the log by itself.");
+
+            ImGuiMCP::Separator();
+            ImGuiMCP::TextColored(ImGuiMCP::ImVec4{ 1.0f, 0.47f, 0.0f, 1.0f }, "Which clips may play");
+            if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+                bool  free = false;
+                float cost = 0.0f;
+                if (GetGraphBool(player, "MM_FreePivots", free) && GetGraphFloat(player, "MM_PivotCost", cost)) {
+                    if (ImGuiMCP::Checkbox("Turning clips may play whenever they fit", &free)) SetGraphBool(player, "MM_FreePivots", free);
+                    if (ImGuiMCP::SliderFloat("... at a cost, while she is not turning back", &cost, 0.0f, 20.0f, "%.1f")) SetGraphFloat(player, "MM_PivotCost", cost);
+                } else {
+                    ImGuiMCP::TextDisabled("Some are missing: Advanced Locomotion is older than this plugin.");
+                }
+                if (float roll = 0.0f; GetGraphFloat(player, "MM_RollSpeed", roll) && ImGuiMCP::SliderFloat("On the run she rolls out of a landing from (units/s down)", &roll, 490.0f, 1500.0f, "%.0f"))
+                    SetGraphFloat(player, "MM_RollSpeed", roll);
+            }
+            if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+                float least = 0.0f, most = 0.0f;
+                if (GetGraphFloat(player, "MM_IdleBreakLeast", least) && GetGraphFloat(player, "MM_IdleBreakMost", most)) {
+                    if (ImGuiMCP::SliderFloat("Standing still she does something after at least (s)", &least, 0.0f, 60.0f, "%.0f")) SetGraphFloat(player, "MM_IdleBreakLeast", least);
+                    if (ImGuiMCP::SliderFloat("... and at most (s; 0: never)", &most, 0.0f, 120.0f, "%.0f")) SetGraphFloat(player, "MM_IdleBreakMost", most);
+                }
+            }
+            ImGuiMCP::TextDisabled("Off: only in a reversal, as the chooser says. On: the search finds them by her path, as it does strafes. For this session.");
+
+            ImGuiMCP::Separator();
+            ImGuiMCP::TextColored(ImGuiMCP::ImVec4{ 1.0f, 0.47f, 0.0f, 1.0f }, "Feet and body");
+            if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+                const auto slider = [&](const char* label, const char* variable, float most) {
+                    float value = 0.0f;
+                    if (!GetGraphFloat(player, variable, value)) return false;
+                    if (ImGuiMCP::SliderFloat(label, &value, 0.0f, most, "%.0f")) SetGraphFloat(player, variable, value);
+                    return true;
+                };
+                bool have = slider("A standing foot stays where it came down, reaching up to (units)", "LH_MaxReach", 40.0f);
+                have &= slider("Her body may come down for it by (units)", "LH_MaxDrop", 12.0f);
+                {
+                    float value = 0.0f;
+                    if (GetGraphFloat(player, "MM_BlendTimeTrunk", value)) {
+                        if (ImGuiMCP::SliderFloat("Her trunk takes this long into another clip (s)", &value, 0.0f, 1.5f, "%.2f")) SetGraphFloat(player, "MM_BlendTimeTrunk", value);
+                    } else {
+                        have = false;
+                    }
+                }
+                have &= slider("Her legs may turn toward the way she goes by (deg)", "BT_MaxLegs", 90.0f);
+                have &= slider("Her chest may go ahead into a turn by (deg)", "BT_MaxTwist", 45.0f);
+                have &= slider("She may lean into it by (deg)", "BT_MaxLean", 30.0f);
+                {
+                    float value = 0.0f;
+                    if (GetGraphFloat(player, "SL_Share", value)) {
+                        if (ImGuiMCP::SliderFloat("Up and down slopes she moves as the slope clips do (times)", &value, 0.0f, 1.5f, "%.2f")) SetGraphFloat(player, "SL_Share", value);
+                    } else {
+                        have = false;
+                    }
+                }
+                {
+                    float value = 0.0f;
+                    if (GetGraphFloat(player, "WP_Share", value)) {
+                        if (ImGuiMCP::SliderFloat("With a weapon out her arms move as the weapon's clips do (times)", &value, 0.0f, 1.0f, "%.2f")) SetGraphFloat(player, "WP_Share", value);
+                    } else {
+                        have = false;
+                    }
+                }
+                if (!have) ImGuiMCP::TextDisabled("Some are missing: Advanced Locomotion is older than this plugin.");
+            }
+            ImGuiMCP::TextDisabled("0: her feet are the clips'. The log says what it makes of their sliding. For this session.");
+
+            /// @note Her hands' knobs (hands::Tuning): live, for this session; Log writes them for baking in.
+            ImGuiMCP::Separator();
+            ImGuiMCP::TextColored(ImGuiMCP::ImVec4{ 1.0f, 0.47f, 0.0f, 1.0f }, "Hands");
+            hands::Tuning t  = hands::Get();
+            bool          ch = false;
+            ch |= ImGuiMCP::Checkbox("Hands take hold of what is round her", &t.on);
+            ch |= ImGuiMCP::SliderFloat("Reach ahead, from the shoulder", &t.solver.grab, 10.0f, 60.0f, "%.0f");
+            ch |= ImGuiMCP::SliderFloat("... and out to the side", &t.solver.grabSide, 0.0f, 60.0f, "%.0f");
+            ch |= ImGuiMCP::SliderFloat("Let go past", &t.solver.keep, 12.0f, 62.0f, "%.0f");
+            ch |= ImGuiMCP::SliderFloat("No new hold faster than (units/s)", &t.solver.walk, 0.0f, 600.0f, "%.0f");
+            ch |= ImGuiMCP::SliderFloat("Keep a hold at least (s)", &t.solver.least, 0.0f, 2.0f, "%.2f");
+            ch |= ImGuiMCP::SliderFloat("Swing to the next in (s)", &t.solver.swing, 0.05f, 1.0f, "%.2f");
+            ch |= ImGuiMCP::SliderFloat("Turn the palm to a wall", &t.faceOn, 0.0f, 1.0f, "%.2f");
+            ch |= ImGuiMCP::SliderFloat("... and to a top", &t.topOn, 0.0f, 1.0f, "%.2f");
+            ch |= ImGuiMCP::SliderFloat("Hold back from the lip", &t.inset, -10.0f, 20.0f, "%.1f");
+            if (ch) hands::Set(t);
+            handik::ArmTuning a  = handik::Arms();
+            bool              ac = false;
+            ac |= ImGuiMCP::Checkbox("Arms go round her body", &a.on);
+            ac |= ImGuiMCP::SliderFloat("Her body's size (more for heavy armour)", &a.body, 0.5f, 1.6f, "%.2f");
+            ac |= ImGuiMCP::SliderFloat("Room for the arm's own thickness", &a.arm.thick, 0.0f, 10.0f, "%.1f");
+            ac |= ImGuiMCP::SliderFloat("The elbow swings no faster than (rad/s)", &a.arm.fast, 1.0f, 30.0f, "%.1f");
+            ac |= ImGuiMCP::SliderAngle("The collarbone gives up to", &a.arm.collar, 0.0f, 40.0f, "%.0f deg");
+            if (ac) handik::SetArms(a);
+            if (ImGuiMCP::Button("Reset hands")) hands::Set(hands::Tuning{}), handik::SetArms({});
+            if (ImGuiMCP::Button("Log the hands' values")) {
+                LOG_INFO("hands tuning: reach {:.0f} ahead, {:.0f} aside, keep {:.0f}, walk {:.0f}, least {:.2f}, swing {:.2f}, palm to a wall {:.2f}, "
+                         "to a top {:.2f}, inset {:.1f}",
+                         t.solver.grab, t.solver.grabSide, t.solver.keep, t.solver.walk, t.solver.least, t.solver.swing, t.faceOn, t.topOn, t.inset);
+                LOG_INFO("arms tuning: {}, body {:.2f}, thick {:.1f}, fast {:.1f}, collarbone {:.2f}", a.on ? "on" : "off", a.body, a.arm.thick, a.arm.fast,
+                         a.arm.collar);
+            }
+            ImGuiMCP::TextDisabled("Tops come from the affordance ring, walls from a few rays out of each shoulder. Needs Advanced Locomotion.");
         }
 
         /// @brief CB's camera zoom and the rule files, live; Save writes settings.ini [Camera].

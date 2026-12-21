@@ -276,7 +276,7 @@ namespace CB {
         /// @note  Independent of the compile: a warm launch that reuses the cache still reads the load order's graph.
         bool MergedGraph(const std::string& key, hky::decompile::ParsedHky& out) const;
         /// @brief A bundle-authored animation's YAML by its meshes-relative path (path identity), read from the last
-        ///        bundle in scan order that ships it; nullopt when none does or the read fails.
+        ///        bundle in scan order that ships it, the patches over it laid on; nullopt when none does or the read fails.
         /// @pre   Init() done.
         std::optional<std::string> NativeAnimationText(std::string_view path) const;
 

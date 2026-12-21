@@ -12,8 +12,10 @@
 #include <Common/Base/Types/Geometry/Aabb/hkAabb.h>
 #include <Physics/Collide/Shape/Compound/Collection/List/hkpListShape.h>
 #include <Physics/Collide/Shape/Convex/Capsule/hkpCapsuleShape.h>
+#include <Physics/Collide/Shape/Convex/ConvexVertices/hkpConvexVerticesShape.h>
 #include <Physics/Dynamics/Phantom/hkpCachingShapePhantom.h>
 #include <Physics/Utilities/CharacterControl/StateMachine/Util/hkpCharacterMovementUtil.h>
+#include <BSHavok/bhkCollisionFilter.h>
 
 #include <algorithm>
 #include <core/debug/Settings.h>
@@ -42,6 +44,27 @@ namespace CB::feature::controller {
             using Fn      = void (*)(const ::hkpShape*, const ::hkTransform&, float, ::hkAabb&);
             const auto fn = reinterpret_cast<Fn>((*reinterpret_cast<void* const* const*>(shape))[7]);
             fn(shape, transform, 0.0f, out);
+        }
+
+        /// @brief The box round what of `shape` collides: a list's enabled children only.
+        /// @note  A list keeps one box for all its children, the switched-off bumper too (FUN_140ea4020 builds it so): under the pogo's capsule,
+        ///        which floats over the feet, that box reached below it and put her feet where they were not, so the spring held her up off
+        ///        the floor by the difference. Children carry no transform of their own (hkpListShape).
+        void CollidingAabb(const ::hkpShape* shape, const ::hkTransform& transform, ::hkAabb& out)
+        {
+            if (!shape || shape->getType() != ::HK_SHAPE_LIST) return GetAabb(shape, transform, out);
+            const auto* list = static_cast<const ::hkpListShape*>(shape);
+            bool        any  = false;
+            for (int i = 0; i < list->m_childInfo.getSize(); i++) {
+                const ::hkpShape* child = list->m_childInfo[i].m_shape;
+                if (!child || !(list->m_enabledChildren[(i >> 5) & 7] & (1u << (i & 31)))) continue;
+                ::hkAabb one;
+                GetAabb(child, transform, one);
+                if (!any) out = one, any = true;
+                else
+                    for (int k = 0; k < 3; k++) out.m_min(k) = (std::min)(out.m_min(k), one.m_min(k)), out.m_max(k) = (std::max)(out.m_max(k), one.m_max(k));
+            }
+            if (!any) GetAabb(shape, transform, out);
         }
 
         /// @brief A body this much longer than it is wide is read as a long body.
@@ -255,7 +278,16 @@ namespace CB::feature::controller {
         const ::hkpShape* shape = h.collidable->getShape();
         if (!shape) return h;
         ::hkAabb aabb;
-        GetAabb(shape, h.collidable->getTransform(), aabb);
+        CollidingAabb(shape, h.collidable->getTransform(), aabb);
+        /// @note How far apart the two boxes' bottoms are, the first few times: the evidence for CollidingAabb.
+        /// @note A count, not the last shape seen: with many characters each differs from the last, and it logged every one, every step.
+        static std::atomic<int> told{ 0 };
+        if (shape->getType() == ::HK_SHAPE_LIST && told.load(std::memory_order_relaxed) < 4 && told.fetch_add(1, std::memory_order_relaxed) < 4) {
+            ::hkAabb whole;
+            GetAabb(shape, h.collidable->getTransform(), whole);
+            LOG_INFO("hull: its colliding part's bottom is {:.1f} over the whole list's (the bumper's with it), top {:.1f} under", (aabb.m_min(2) - whole.m_min(2)) * 69.99125f,
+                     (whole.m_max(2) - aabb.m_max(2)) * 69.99125f);
+        }
         h.lift   = Lift(ctrl);
         h.feetZ  = aabb.m_min(2) - h.lift;
         h.topZ   = aabb.m_max(2);
@@ -268,6 +300,40 @@ namespace CB::feature::controller {
     }
 
     namespace {
+
+        /// @brief A convex hull's vertices (read from its packed rotated vertices, as the shape stores them) and its edges: two vertices on two
+        ///        common face planes.
+        void CollectHull(const ::hkpConvexVerticesShape* hull, const ::hkTransform& world, HullShape& out)
+        {
+            const int first = out.pointCount;
+            const int n     = hull->m_numVertices;
+            if (n <= 0 || first + n > HullShape::kPoints || hull->m_rotatedVertices.getSize() * 4 < n) {
+                out.other = true;
+                return;
+            }
+            std::array<::hkVector4, HullShape::kPoints> local{};
+            for (int i = 0; i < n; i++) {
+                const auto& four = hull->m_rotatedVertices[i >> 2];
+                local[i].set(four.m_x(i & 3), four.m_y(i & 3), four.m_z(i & 3), 0.0f);
+                ::hkVector4 w;
+                w._setTransformedPos(world, local[i]);
+                for (int k = 0; k < 3; k++) out.points[first + i][k] = w(k);
+            }
+            out.pointCount                       = first + n;
+            const ::hkArray<::hkVector4>& planes = hull->m_planeEquations;
+            constexpr float               kOnPlane = 1.0e-3f;
+            for (int a = 0; a < n; a++)
+                for (int b = a + 1; b < n && out.edgeCount < HullShape::kEdges; b++) {
+                    int shared = 0;
+                    for (int p = 0; p < planes.getSize() && shared < 2; p++) {
+                        const ::hkVector4& e  = planes[p];
+                        const float        da = e(0) * local[a](0) + e(1) * local[a](1) + e(2) * local[a](2) + e(3);
+                        const float        db = e(0) * local[b](0) + e(1) * local[b](1) + e(2) * local[b](2) + e(3);
+                        if (std::fabs(da) < kOnPlane && std::fabs(db) < kOnPlane) ++shared;
+                    }
+                    if (shared >= 2) out.edges[out.edgeCount++] = { static_cast<std::uint8_t>(first + a), static_cast<std::uint8_t>(first + b) };
+                }
+        }
 
         /// @note List children carry no transform of their own (hkpListShape), so every capsule is in the shape's frame.
         void CollectCapsules(const ::hkpShape* shape, const ::hkTransform& world, HullShape& out, int depth)
@@ -285,6 +351,10 @@ namespace CB::feature::controller {
                 b._setTransformedPos(world, capsule->getVertex(1));
                 for (int i = 0; i < 3; i++) c.a[i] = a(i), c.b[i] = b(i);
                 c.radius = capsule->getRadius();
+                return;
+            }
+            if (shape->getType() == ::HK_SHAPE_CONVEX_VERTICES) {
+                CollectHull(static_cast<const ::hkpConvexVerticesShape*>(shape), world, out);
                 return;
             }
             /// @note Only enabled children collide: the player's list holds a disabled clone of the skeleton's own capsule
@@ -310,7 +380,7 @@ namespace CB::feature::controller {
         const ::hkTransform& world = hull.collidable->getTransform();
         CollectCapsules(shape, world, out, 0);
         ::hkAabb aabb;
-        GetAabb(shape, world, aabb);
+        CollidingAabb(shape, world, aabb);
         for (int i = 0; i < 3; i++) out.min[i] = aabb.m_min(i), out.max[i] = aabb.m_max(i);
         return out;
     }
@@ -396,6 +466,17 @@ namespace CB::feature::controller {
         lc::FloorRayXY(BodyOf(hull), i, TunablesOf(t), x, y, hind);
     }
 
+    hky::physics::QueryFilter SceneryFilter(const ::hkpCollidable& self)
+    {
+        /// @brief Skyrim's collision layers: weapons, bipeds, character controllers, dead bipeds, bipeds without controllers.
+        constexpr std::uint64_t kPeople = 1ull << 5 | 1ull << 8 | 1ull << kCharControllerLayer | 1ull << 32 | 1ull << 33;
+        const ::bhkCollisionFilter* filter = ::bhkCollisionFilter::s_singleton;
+        hky::physics::QueryFilter   q;
+        q.native       = self.getCollisionFilterInfo();
+        q.ignoreLayers = kPeople | (filter ? static_cast<std::uint64_t>(filter->m_sensorField) : 0ull);
+        return q;
+    }
+
     FloorVerdict QueryFloor(platform::physics::QueryTag& tag, ::bhkCharacterController& ctrl, const Hull& hull, const FloorTunables& t)
     {
         return QueryFloorAt(tag, ctrl, hull, 0.0f, 0.0f, 0.0f, t);
@@ -416,6 +497,9 @@ namespace CB::feature::controller {
         q.stepHeight     = ctrl.m_stepHeight;
         q.walkableZ      = WalkableZ(ctrl);
         q.characterLayer = kCharControllerLayer;
+        /// @note Shared through an aliasing pointer that owns nothing: it lives as long as the query.
+        const platform::physics::LiveShape foot(hull.collidable, platform::physics::FootShape());
+        if (foot.Shape() && hull.collidable) q.foot = hky::physics::ShapeRef(hky::physics::ShapeRef{}, &foot);
         q.support        = [&ctrl](float groundNz) { return Support(ctrl, groundNz); };
         const lc::FloorVerdict v = lc::QueryFloorAt(q, BodyOf(hull), dx, dy, dz, TunablesOf(t));
         CountFootprint(v.ringCast);

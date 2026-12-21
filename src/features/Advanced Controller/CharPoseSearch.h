@@ -76,6 +76,8 @@ namespace CB::feature::controller::motion {
         ::hkArray<::hkStringPtr> m_tags;                   ///< +0x38
         ::hkStringPtr          m_standingCandidate;        ///< +0x48
         ::hkStringPtr          m_movingCandidate;          ///< +0x50
+        ::hkStringPtr          m_phase;                    ///< +0x58
+        ::hkStringPtr          m_endEvent;                 ///< +0x60
     };
     HKY_LAYOUT_CHECK(PoseSearchDatabase, hky::layout::CBPoseSearchDatabase);
 
@@ -101,21 +103,44 @@ namespace CB::feature::controller::motion {
     };
     HKY_LAYOUT_CHECK(PoseSearchChooser, hky::layout::CBPoseSearchChooser);
 
-    /// @brief A trajectory sample's query bound to a variable: channel `channel`'s sample `sample`, its pose or its motion.
+    /// @brief A trajectory sample's query bound to a variable, in place of its source's: channel `channel`'s sample `sample`, its pose or its motion.
     struct SampleBind {
         int         channel = 0;
         int         sample  = 0;
         bool        pose    = true;
         std::string variable;   ///< byte-exact
+        float       time    = 0.0f;   ///< the sample's, seconds from now
+    };
+
+    /// @brief A contact channel's query bound to a variable, in place of its source's: (seconds until it is to come down or, below 0, since it has, -, whether that is asked).
+    struct ContactBind {
+        int         channel = 0;
+        std::string variable;   ///< byte-exact
+    };
+
+    /// @brief A curve channel's query bound to a float variable: the value the clips' curve is asked to be near (a wall on her left, a climb along it).
+    struct CurveBind {
+        int         channel = 0;
+        std::string variable;   ///< byte-exact
+    };
+
+    /// @brief A channel's `source` bound to an object pointer variable: channel `channel` reads its part of the object each character has there.
+    struct SourceBind {
+        int         channel = 0;
+        std::string variable;    ///< byte-exact
+        int         at = -1;     ///< the variable's index as last found (QuestionOf)
     };
 
     /// @brief What a node's channels, profiles and databases bind, by variable name, and where its outputs go.
     /// @note  Read by name for each character: the channel and profile objects serve every clone of the node.
     struct NodeBinds {
+        std::vector<SourceBind>               sources;
         std::vector<SampleBind>               samples;
+        std::vector<ContactBind>              contacts;
+        std::vector<CurveBind>                curves;
         std::vector<std::vector<std::string>> weights;   ///< [profile][weight]: the variable its value comes from, or empty
         std::vector<std::string>              blends;    ///< [database]: the variable its profileBlend comes from, or empty
-        std::string selectedIndex, selectedTime, selectedCost, blendRemaining;   ///< output-bound variables, or empty
+        std::string selectedIndex, selectedTime, selectedCost, blendRemaining, livePlaying;   ///< output-bound variables, or empty
     };
 
     /// @brief What a node loaded, for its database, its query and its chooser, as one character's graph runs it.
@@ -126,6 +151,7 @@ namespace CB::feature::controller::motion {
         const PoseSearchChooser*       chooser = nullptr;   ///< the character's bound one, else the node's inline one
         bool                           speedBound = false;  ///< m_speed is bound: the node trims its own rate
         bool                           traversal  = false;  ///< a database is tagged "Traversal"
+        bool                           part       = false;  ///< a database is tagged "Part"
     };
 
     class PoseSearchGenerator : public ::hkbGenerator {
@@ -164,6 +190,9 @@ namespace CB::feature::controller::motion {
         ::hkReal                            m_selectedTime;   ///< +0xec, output: seconds into it
         ::hkReal                            m_selectedCost;   ///< +0xf0, output
         ::hkReal                            m_blendRemaining; ///< +0xf4, output
+        ::hkReal                            m_rootCatchUp;    ///< +0xf8, seconds
+        ::hkReal                            m_blendTimeTrunk; ///< +0xfc, seconds
+        ::hkBool                            m_livePlaying;    ///< +0x100, output: a live child plays
 
         /// @brief The finish constructor: the vtable on loaded bytes; serialized members stay as loaded.
         explicit PoseSearchGenerator(::hkFinishLoadedObjectFlag flag);
@@ -188,13 +217,24 @@ namespace CB::feature::controller::motion {
 
         /// @brief The matcher switched: the switch the output shows next blends over `blendTime` seconds (SituationBlendTime),
         ///        and with `jump` (the playing child moved to another time) it blends though the child stays.
-        void BlendNext(float blendTime, bool jump);
-        /// @brief Play child `index` at `fraction` of its cropped length, on this character's clone of it, from this frame's
-        ///        output on.
-        /// @note  The children update before their parent, so this sets the clone's local time too: its generate, after
-        ///        this update, samples the pick at once. Its previous fraction follows, so its next update steps nothing
-        ///        across the jump (no triggers, no extracted motion).
-        void PlayPick(const ::hkbContext& context, int index, ::hkReal fraction);
+        void BlendNext(float blendTime, bool jump, float trunkTime);
+
+        /// @brief Seconds the clips playing under live child `index` have left, the longest one's; infinite where one goes on for ever, where none is found
+        ///        or one is not loaded yet.
+        float LiveLeft(const ::hkbContext& context, int index) const;
+        /// @brief Tells the output-bound variable whether a live child plays, when that changes.
+        void  PublishLive(const ::hkbContext& context, const NodeBinds& binds, bool playing);
+        /// @brief Play child `index`, a clip, on this character's clone of it: started at a time, then only told its speed. It runs by itself, so its
+        ///        triggers, its annotations and its loop are the clip generator's own.
+        /// @param clip `index`'s in the database: its loop, its crops
+        /// @note  A start sets the local time on the spot: this frame's output shows it, and nothing it skips is raised. What is activated only now, or whose
+        ///        animation comes in late, starts at `m_startTime`, which goes on following the pick.
+        /// @note  The clip's extracted motion is left out (the character's movement is not the clip's).
+        void PlayPick(const ::hkbContext& context, int index, const hky::locomotion::Clip& clip, const hky::locomotion::ClipPlay& play);
+        /// @return the local time child `index` has run to by itself; none while it is no clip, does not run or its animation is not there
+        std::optional<double> PlayedTo(const ::hkbContext& context, int index) const;
+        /// @return the events child `index`'s clip raises in (from, to] of its local time, by name, its own marks among them; none past its end are counted
+        std::vector<std::string> EventsBetween(const ::hkbContext& context, int index, double from, double to) const;
 
         /// @return what this node loaded, for its database, as `context`'s character runs it; nothing when its template
         ///         cannot be found

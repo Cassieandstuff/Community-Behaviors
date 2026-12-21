@@ -31,14 +31,23 @@ namespace CB::platform::physics {
 /// @note  A live shape keeps its collidable's rotation whatever the cast's `from` says: the hull turns with its body.
 class LiveShape final : public hky::physics::IShape {
 public:
-    explicit LiveShape(const ::hkpCollidable* collidable) : m_collidable(collidable) {}
+    /// @param shape cast in place of the collidable's own, with its filter (Foot); null = its own
+    explicit LiveShape(const ::hkpCollidable* collidable, const ::hkpShape* shape = nullptr) : m_collidable(collidable), m_shape(shape) {}
     [[nodiscard]] const ::hkpCollidable* Collidable() const { return m_collidable; }
+    [[nodiscard]] const ::hkpShape* Shape() const { return m_shape; }
     /// @note Not read from the game: empty.
     [[nodiscard]] hky::physics::Aabb LocalBounds() const override { return {}; }
 
 private:
     const ::hkpCollidable* m_collidable;
+    const ::hkpShape*      m_shape;
 };
+
+/// @brief A foot: a flat disc about a foot across, its origin at its sole, for asking where ground is level enough to rest on
+///        (hky::locomotion::ReadIncline). Null where the runtime has no pin for the game's cylinder.
+/// @note  One for the process, made on first use by the game's own constructor in memory of CB's, never freed: it belongs to no
+///        body, so nothing in the game holds or releases it.
+[[nodiscard]] const ::hkpShape* FootShape();
 
 class GameWorld final : public hky::physics::IPhysicsWorld {
 public:
@@ -61,6 +70,7 @@ public:
     void ReadBodies(std::vector<hky::physics::BodyState>& out) const override { out.clear(); }
     float Step(float) override { return 0.0f; }
 
+    /// @note What `ignoreLayers` passes over never hides what is behind it: the pick goes on from past it, a few times at most.
     /// @brief bhkWorld::PickObject from `from` to `to`, with `filter.native` as the ray's Havok filter info (else the
     ///        filter's layer); `ignoreLayers`, `maxNormalZ` and `accept` are applied to its one hit. A pick the game skips
     ///        for its frame budget is no hit, counted as skipped.
@@ -74,8 +84,11 @@ public:
     ///        `rejectLeaving`, `startTolerance` and `accept` apply, the collidable itself is never a hit.
     void CastShape(const hky::physics::ShapeRef& shape, const hky::physics::Transform& from, const hky::physics::Vec3& to,
                    const hky::physics::QueryFilter& filter, std::vector<hky::physics::Hit>& out) const override;
-    void Overlap(const hky::physics::ShapeRef&, const hky::physics::Transform&, const hky::physics::QueryFilter&,
-                 std::vector<hky::physics::Hit>& out) const override { out.clear(); }
+    /// @brief What a LiveShape placed at `at` is in, by more than `filter.startTolerance`, the deepest first: hkpWorld::linearCast's start
+    ///        points (the caster's second collector, real distances, below 0 inside), as vanilla's character proxy reads them.
+    /// @note  `at`'s rotation turns the shape further from the collidable's own (about z alone is read). A shape wholly inside a mesh touches none of its triangles and is in nothing.
+    void Overlap(const hky::physics::ShapeRef& shape, const hky::physics::Transform& at, const hky::physics::QueryFilter& filter,
+                 std::vector<hky::physics::Hit>& out) const override;
     void DebugTriangles(hky::physics::BodyId, std::vector<hky::physics::Vec3>& out) const override { out.clear(); }
 
 private:

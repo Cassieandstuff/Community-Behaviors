@@ -3,6 +3,7 @@
 #include "CharMotionModifier.h"
 #include "CharMovementTuning.h"
 
+#include <platform/profile/Hitch.h>
 #include <nlohmann/json.hpp>
 #include <platform/classes/ClassRegistry.h>
 #include <platform/game/Character.h>
@@ -107,6 +108,7 @@ namespace CB::feature::controller {
 
     void MotionModifier::update(const ::hkbContext& context, ::hkReal timestep)
     {
+        CB_HITCH("MotionModifier::update");
         RE::Actor* actor = ActorOf(context.m_character);
         if (!actor) return;
         tuning::Published out;

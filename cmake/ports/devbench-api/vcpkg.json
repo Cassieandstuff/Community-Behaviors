@@ -1,0 +1,7 @@
+{
+  "name": "devbench-api",
+  "version": "1.0.0",
+  "description": "DevBench's cross-plugin interface (DevBenchAPI.h and .cpp, MIT) for an SKSE plugin to register tools and events in a running DevBench.",
+  "homepage": "https://github.com/alandtse/devbench",
+  "license": "MIT"
+}

@@ -23,7 +23,7 @@
 namespace CB::feature::dodge {
 
     struct Settings {
-        hky::locomotion::DodgeTrigger trigger         = hky::locomotion::DodgeTrigger::SprintTap;
+        hky::locomotion::DodgeTrigger trigger         = hky::locomotion::DodgeTrigger::Careful;
         float                                tapMaxHold      = 0.25f;   ///< fTapMaxHold: seconds a Sprint press may last and still dodge
         float                                doubleTapWindow = 0.25f;   ///< fDoubleTapWindow: seconds between the two pushes
         /// @brief iKeyboardKey: DirectInput scan code (keyboard) or 256 + button (mouse); 0 = none.

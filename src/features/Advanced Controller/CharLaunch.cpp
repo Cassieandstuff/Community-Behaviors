@@ -71,7 +71,7 @@ namespace CB::feature::controller::launch {
         const float               feetZ = hull.feetZ * k;
         const lc::TraversalResult r     = affordance::Check(hull, hull.cx * k, hull.cy * k, feetZ, std::atan2(vx, vy), speed, speed * kReachSeconds, false);
         if (!r.found) return a;
-        affordance::Note(r, feetZ);
+        affordance::Note(hull, r, feetZ);
         a.seen     = true;
         a.height   = r.obstacleHeight;
         a.depth    = r.hasBackLedge ? r.obstacleDepth : 0.0f;

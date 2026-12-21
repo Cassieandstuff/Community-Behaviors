@@ -214,6 +214,7 @@ namespace CB::feature::camera {
 
         /// @brief What ControlYaw hands out, stamped with the camera frame that wrote it.
         std::atomic<float>  g_yaw{ 0.0f };
+        std::atomic<float>  g_pitch{ 0.0f };   ///< ControlPitch's, written with g_yaw
         std::atomic<double> g_at{ -1.0e9 };
         /// @brief What BlockFacing hands out, written with g_yaw.
         std::atomic<float>  g_blockYaw{ 0.0f };
@@ -722,6 +723,7 @@ namespace CB::feature::camera {
             }
 
             g_yaw.store(l.view.yaw, std::memory_order_relaxed);
+            g_pitch.store(l.view.pitch, std::memory_order_relaxed);
             g_blockYaw.store(l.blockYaw, std::memory_order_relaxed);
             g_blockOn.store(l.blocking, std::memory_order_relaxed);
             g_at.store(Seconds(now), std::memory_order_release);
@@ -832,6 +834,14 @@ namespace CB::feature::camera {
         if (!camera || !camera->IsCurrentState(RE::CameraState::kThirdPerson, RE::CameraState::kVRThirdPerson)) return false;
         if (Seconds(Clock::now()) - g_at.load(std::memory_order_acquire) > kStale) return false;
         yaw = g_yaw.load(std::memory_order_relaxed);
+        return true;
+    }
+
+    bool ControlPitch(float& pitch)
+    {
+        float yaw = 0.0f;
+        if (!ControlYaw(yaw)) return false;
+        pitch = g_pitch.load(std::memory_order_relaxed);
         return true;
     }
 

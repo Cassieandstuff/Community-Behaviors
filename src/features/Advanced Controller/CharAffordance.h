@@ -4,6 +4,9 @@
 #include "CharGround.h"
 
 #include <hky/locomotion/Affordance.h>
+#include <hky/locomotion/Hands.h>
+
+#include <vector>
 
 /// @file
 /// @brief The player's affordance ring (traversal plan stage 3, locomotion::AffordanceRing): what the world offers near
@@ -11,16 +14,7 @@
 ///        predictor) and by every check the launch probe runs. The HUD paints it orange (bDebugAffordances).
 /// @note  Game units in the records, Havok units at the hull and the path. The physics thread writes, the render thread
 ///        reads a copy: every call locks.
-/// @note  The player's hand hold goes to the graph every frame (the movement frame hook), for hand IK
-///        (CBHandIkModifier's world-space target): TR_HandHold (VECTOR3, world, game units: locomotion::HoldPoint on the
-///        record in reach), TR_HandHoldNormal (VECTOR3, horizontal, out of the face), TR_HandHoldDistance (REAL, the
-///        feet to the edge) and TR_HasHandHold (BOOL). Each hand's own: TR_HandHoldL / TR_HandHoldR (VECTOR3, kHandSpread
-///        either way along the edge's path, so a bend or a slope sets each its own; the right hand is the right as the face is faced) and
-///        TR_HandIkTargetL / R (VECTOR3: the hands' holds as the solve takes them, in HandTuning::space; by default world
-///        game units, which the solve maps through the output's world-from-model. The controls set w themselves).
-///        TR_HandIkRest / TR_HandIkReach (REAL, HandTuning's). AL's TR_GestureWeights expression turns them into the reach
-///        weight (TR_HandHoldWeight and TR_GestureWeight: 1 within rest of the edge, 0 at reach). With no hold only
-///        TR_HasHandHold changes: the last holds stay for a fade out.
+/// @note  Her hands take their holds on tops from here (CharHands.h).
 
 namespace CB::feature::controller::affordance {
 
@@ -66,42 +60,24 @@ namespace CB::feature::controller::affordance {
         bool  pushing = false;          ///< the stick is held
         float stick   = 0.0f;           ///< its heading in the world
         float vx = 0.0f, vy = 0.0f;     ///< her velocity, game units/s
-        bool  sprint  = false;          ///< the sprint state
     };
     /// @brief One step of the place query (traversal plan 2d: locomotion::ReadFooting, FindPlace), after Survey. Reads the
     ///        shape underfoot, keeps the path she stands on, looks out level for other tops toward the stick, and shows the
-    ///        place her input picks and the move there on the HUD (bDebugAffordances). Nothing follows it: it moves no one.
+    ///        place her input picks and the move there on the HUD (bDebugAffordances). Parkour takes its answer on Jump, or once
+    ///        the stick has been held at it (CharRail.h, CharIntent.h); without it nothing follows.
     /// @note  Two steps a round: the shape and the query on one, the look out on the other.
     void Query(const Hull& hull, const Wish& wish, float facing);
 
-    /// @brief TR_HandHoldWeight for a hold `distance` from the feet: 1 within HandTuning::rest, 0 at HandTuning::reach.
+    /// @brief The tops near `body`'s hands, added to `out` (locomotion::HoldsOf).
+    void HandHolds(const hky::locomotion::HandBody& body, float inset, const hky::locomotion::HandTunables& t, std::vector<hky::locomotion::HandHold>& out);
+
+    /// @brief One step of the mesh edge and spot test views (CharMeshEdges.h, CharSpots.h). Nothing while both are off.
+    void LookAtMesh(const Hull& hull);
+
+    /// @brief How the HUD colours an edge `distance` from the feet: 1 well within reach of her hands, 0 past it.
     float HoldWeight(float distance);
 
-    /// @brief Hand IK's knobs, tuned live from the Debug page and written to AL's TR_HandIk* variables every frame (the
-    ///        controls modifier's and the solve's bindings). Defaults are AL's declared values.
-    /// @note  Left-hand vectors; the right hand's mirror x when `mirror*` is set (the rig is mirrored across x).
-    struct HandTuning {
-        float palm[3]   = { -0.16f, -0.04f, 3.8f };   ///< handOffsetLS: the palm in the hand bone's frame
-        bool  mirrorPalm = true;
-        float back[3]   = { 0.0f, 1.0f, 0.0f };       ///< backHandNormalLS, normalized when written
-        bool  mirrorBack = false;
-        float normal[3] = { 0.0f, 0.0f, 1.0f };       ///< targetNormal (world): where the back of the hand faces
-        float normalOn  = 0.0f;                       ///< normalOnFraction
-        float elbowMin  = 30.0f, elbowMax = 180.0f;   ///< min/maxElbowAngleDegrees
-        float elbow[3]  = { -1.0f, 0.0f, 0.0f };      ///< elbowAxisLS: the hinge in the forearm's frame, normalized when written
-        bool  mirrorElbow = false;
-        float spread    = 14.0f;   ///< game units either way along the edge from the hold to each hand's
-        float inset     = 4.0f;    ///< game units the hold sits back over the top from the lip
-        float rest      = 26.0f;   ///< within this of the edge the hands hold fully: about as far as the arms get to a
-                                   ///< hip-high edge with the gesture's lean
-        float reach     = 50.0f;   ///< from this the hands do not reach (at most kReach: the ring is searched that far)
-        int   space     = 1;       ///< the solve's targets: 0 model (the 3D root's frame, game units), 1 world (game units,
-                                   ///< as measured: the output's world-from-model is the character's), 2 world (Havok units)
-    };
-    HandTuning GetHandTuning();
-    void       SetHandTuning(const HandTuning& t);
-
     /// @brief A check another caller ran that found something, seen from a floor at `floorZ` (game units).
-    void Note(const hky::locomotion::TraversalResult& r, float floorZ);
+    void Note(const Hull& hull, const hky::locomotion::TraversalResult& found, float floorZ);
 
 }  // namespace CB::feature::controller::affordance

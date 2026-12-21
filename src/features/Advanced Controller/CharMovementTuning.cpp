@@ -47,7 +47,7 @@ namespace CB::feature::controller::tuning {
             Field{ "lateralGrip", "Lateral grip (0 = off)", "units/s^2", &Profile::lateralGrip, 1.0f, 5000.0f },
             Field{ "brakingGrip", "Braking grip (0 = off)", "units/s^2", &Profile::brakingGrip, 1.0f, 5000.0f },
             Field{ "minTurnRadius", "Minimum turn radius", "units", &Profile::minTurnRadius, 1.0f, 1000.0f },
-            Field{ "facingSpeedFloor", "Facing holds below (moving)", "units/s", &Profile::facingSpeedFloor, 1.0f, 300.0f },
+            Field{ "facingSpeedFloor", "Facing turns fully from (moving)", "units/s", &Profile::facingSpeedFloor, 1.0f, 600.0f },
             Field{ "facingTurnRadius", "Facing turn radius (0 = off)", "units", &Profile::facingTurnRadius, 1.0f, 500.0f },
             Field{ "carveGrip", "Carve grip (0 = off)", "units/s^2", &Profile::carveGrip, 1.0f, 5000.0f },
             Field{ "carveMinRadius", "Carve minimum radius", "units", &Profile::carveMinRadius, 1.0f, 500.0f },

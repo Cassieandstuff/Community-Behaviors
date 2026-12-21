@@ -5,15 +5,25 @@
 #include "core/resolve/Resolver.h"
 #include "core/discover/ServeKey.h"
 
+#include <platform/classes/ClassRegistry.h>
 #include <platform/game/Resource.h>
 #include <platform/hooks/Override.h>
 #include <hky/codec/resource/PathKey.h>
+#include <hky/codec/serialization/packfile/PackFileTypes.h>
+#include <hky/disk/Disk.h>
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 // ByteServe — the unified byte-substitution serve layer (replaces the `.br` project rename).
 //
@@ -54,6 +64,81 @@ namespace CB::core::serve {
             CB::WaitForCompile();
             const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             if (secs >= 1.0) LOG_INFO("[byteserve] '{}' waited {:.1f} s for the warm-up.", a_raw, secs);
+        }
+
+        /// @return the class names of the packfile `bytes` (its __classnames__ section); nullopt when it is not one.
+        std::optional<std::vector<std::string>> PackfileClassNames(std::vector<std::uint8_t> bytes)
+        {
+            try {
+                if (bytes.size() < 0x40) return std::nullopt;
+                hky::codec::BinaryReaderEx br(false, true, std::move(bytes));
+                br.StepIn(0x11);
+                br.BigEndian = br.ReadByte() == 0x0;
+                br.StepOut();
+                hky::codec::HKXHeader header;
+                header.Read(br);
+                br.SetPosition(header.SectionOffset == -1 ? 0x40 : static_cast<std::size_t>(header.SectionOffset) + 0x40);
+                hky::codec::HKXSection section;
+                section.Read(br, header.ContentsVersionString);
+                std::vector<std::string> names;
+                for (auto& [offset, name] : section.ReadClassnames(header.Endian == 0, header.PointerSize == 8).OffsetClassNamesMap)
+                    names.push_back(std::move(name));
+                return names;
+            } catch (const std::exception&) {
+                return std::nullopt;
+            }
+        }
+
+        /// @brief Why the cached unit for `serveKey` must not be served: the classes it holds that the engine cannot load
+        ///        as CB writes them (ClassRegistry's Refusal), "<class> (<why>)" joined; empty when it may be served.
+        /// @note  Asked at every open, not once: the answer changes when RegisterAll runs at kDataLoaded, after the warm-up
+        ///        may already have compiled the unit (2026-12-19: 0_master compiled at 20:48:15, CBPath refused at
+        ///        20:48:18, then served to every human, who A-posed). A unit's class names are read once (the cache is
+        ///        immutable while serving); an unreadable file is served as before.
+        std::string RefusedClasses(const std::string& serveKey)
+        {
+            static std::mutex                                                                     lock;
+            static std::unordered_map<std::string, std::shared_ptr<const std::vector<std::string>>> classNames;
+            std::shared_ptr<const std::vector<std::string>> names;
+            {
+                std::scoped_lock guard(lock);
+                if (const auto it = classNames.find(serveKey); it != classNames.end()) names = it->second;
+            }
+            /// @note Read outside the lock, so one unit's first open never holds up another's; two threads opening the
+            ///       same unit first both read it, and the first to finish is kept.
+            if (!names) {
+                const std::filesystem::path file =
+                    std::filesystem::current_path() / "Data" / CB::core::discover::CacheDiskRel(serveKey);
+                std::optional<std::vector<std::uint8_t>> bytes = hky::disk::ReadBytes(file);
+                std::optional<std::vector<std::string>>  read  = bytes ? PackfileClassNames(std::move(*bytes)) : std::nullopt;
+                if (!read) {
+                    LOG_WARN("[byteserve] cannot read the classes '{}' holds ({}) - served unchecked.", file.string(),
+                             bytes ? "not a packfile" : "unreadable");
+                    read.emplace();
+                }
+                std::scoped_lock guard(lock);
+                names = classNames.try_emplace(serveKey, std::make_shared<const std::vector<std::string>>(std::move(*read)))
+                            .first->second;
+            }
+            std::string refused;
+            for (const std::string& name : *names) {
+                const std::string why = CB::platform::classes::Refusal(name);
+                if (why.empty()) continue;
+                if (!refused.empty()) refused += "; ";
+                refused += name + " (" + why + ")";
+            }
+            return refused;
+        }
+
+        /// @brief Log, once per unit, that it is not served.
+        void LogRefused(const std::string& serveKey, const std::string& refused)
+        {
+            static std::mutex                      lock;
+            static std::unordered_set<std::string> logged;
+            std::scoped_lock                       guard(lock);
+            if (logged.insert(serveKey).second)
+                LOG_ERROR("[byteserve] not serving '{}': it holds {} - the engine would crash on it or refuse it, so the "
+                          "vanilla unit loads instead.", serveKey, refused);
         }
 
         // SEH-guarded bounded C-string copy (POD-only; a bad pointer degrades to "" instead of AV).
@@ -97,7 +182,13 @@ namespace CB::core::serve {
                             // but has no cache file. Redirecting to a missing file abandons the vanilla
                             // open with no fallback (→ A-pose/CTD), so require the file to exist before
                             // swapping; otherwise fall through to vanilla (safe degradation).
+                            /// @note Nor is a unit holding a class the engine cannot load (ClassRegistry.h
+                            ///       RegisterAll): vanilla's loads instead of an A-pose or a crash.
                             if (s_resolver->RedirectReady() && s_resolver->HasCacheFile(serveKey)) {
+                                if (const std::string refused = RefusedClasses(serveKey); !refused.empty()) {
+                                    LogRefused(serveKey, refused);
+                                    return next(a_path, a_entry, a_flag, a_ctx);
+                                }
                                 thread_local std::string swap;
                                 swap = CB::core::discover::CacheSwapPath(serveKey);
                                 if (s_logBudget.fetch_sub(1) > 0)

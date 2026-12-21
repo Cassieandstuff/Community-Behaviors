@@ -1,6 +1,7 @@
 #include "PCH.h"
 
 #include <platform/classes/ClassRegistry.h>
+#include <platform/classes/MemberKinds.h>
 #include <platform/game/Reflection.h>
 #include <platform/hooks/Live.h>
 
@@ -20,7 +21,10 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <format>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -78,6 +82,7 @@ namespace CB::platform::classes {
             bool                          built      = false;
             bool                          building   = false;
             bool                          registered = false;
+            std::string                   refusal;   ///< why the engine cannot load it as the schema writes it (Refusal)
         };
 
         /// @note A deque, so an entry never moves once the game holds pointers into it.
@@ -93,6 +98,8 @@ namespace CB::platform::classes {
             std::mutex            lock;
             std::deque<Entry>     entries;
             std::deque<BuiltEnum> enums;   ///< a deque, so an enum never moves once a member points at it
+            /// @brief Vanilla classes whose extension failed: the engine refuses every packfile holding one (Refusal).
+            std::map<std::string, std::string, std::less<>> refusedVanilla;
         };
         State& S()
         {
@@ -170,33 +177,47 @@ namespace CB::platform::classes {
             return &b.cls;
         }
 
-        bool ScalarType(sc::Scalar s, ::hkClassMember::Type& out)
-        {
-            using M = ::hkClassMember;
-            switch (s) {
-            case sc::Scalar::Int8:   out = M::TYPE_INT8; return true;
-            case sc::Scalar::Byte:   out = M::TYPE_UINT8; return true;
-            case sc::Scalar::Int16:  out = M::TYPE_INT16; return true;
-            case sc::Scalar::UInt16: out = M::TYPE_UINT16; return true;
-            case sc::Scalar::Int32:  out = M::TYPE_INT32; return true;
-            case sc::Scalar::UInt32: out = M::TYPE_UINT32; return true;
-            case sc::Scalar::Int64:  out = M::TYPE_INT64; return true;
-            case sc::Scalar::UInt64: out = M::TYPE_UINT64; return true;
-            case sc::Scalar::Float:  out = M::TYPE_REAL; return true;
-            case sc::Scalar::Half:   out = M::TYPE_HALF; return true;
-            case sc::Scalar::Bool:   out = M::TYPE_BOOL; return true;
-            }
-            return false;
-        }
+        /// @note MemberKinds.h mirrors hkClassMember::Type, so the build-time seam check links without the game SDK.
+        static_assert(static_cast<int>(HkType::Void) == ::hkClassMember::TYPE_VOID);
+        static_assert(static_cast<int>(HkType::Bool) == ::hkClassMember::TYPE_BOOL);
+        static_assert(static_cast<int>(HkType::Int8) == ::hkClassMember::TYPE_INT8);
+        static_assert(static_cast<int>(HkType::UInt8) == ::hkClassMember::TYPE_UINT8);
+        static_assert(static_cast<int>(HkType::Int16) == ::hkClassMember::TYPE_INT16);
+        static_assert(static_cast<int>(HkType::UInt16) == ::hkClassMember::TYPE_UINT16);
+        static_assert(static_cast<int>(HkType::Int32) == ::hkClassMember::TYPE_INT32);
+        static_assert(static_cast<int>(HkType::UInt32) == ::hkClassMember::TYPE_UINT32);
+        static_assert(static_cast<int>(HkType::Int64) == ::hkClassMember::TYPE_INT64);
+        static_assert(static_cast<int>(HkType::UInt64) == ::hkClassMember::TYPE_UINT64);
+        static_assert(static_cast<int>(HkType::Real) == ::hkClassMember::TYPE_REAL);
+        static_assert(static_cast<int>(HkType::Vector4) == ::hkClassMember::TYPE_VECTOR4);
+        static_assert(static_cast<int>(HkType::Quaternion) == ::hkClassMember::TYPE_QUATERNION);
+        static_assert(static_cast<int>(HkType::Pointer) == ::hkClassMember::TYPE_POINTER);
+        static_assert(static_cast<int>(HkType::Array) == ::hkClassMember::TYPE_ARRAY);
+        static_assert(static_cast<int>(HkType::Enum) == ::hkClassMember::TYPE_ENUM);
+        static_assert(static_cast<int>(HkType::Struct) == ::hkClassMember::TYPE_STRUCT);
+        static_assert(static_cast<int>(HkType::Flags) == ::hkClassMember::TYPE_FLAGS);
+        static_assert(static_cast<int>(HkType::Half) == ::hkClassMember::TYPE_HALF);
+        static_assert(static_cast<int>(HkType::StringPtr) == ::hkClassMember::TYPE_STRINGPTR);
 
-        /// @brief `f` as a Havok member type; false with `why` set for a kind no CB class needs yet.
+        ::hkClassMember::Type Havok(HkType t) { return static_cast<::hkClassMember::Type>(t); }
+
+        /// @brief `f` as a Havok member type, by MemberKinds.h's table; false with `why` set for a kind no CB class can
+        ///        hold yet.
         bool MemberType(const sc::Field& f, ::hkClassMember& m, const sc::SchemaRegistry& schema, std::string& why)
         {
             using M = ::hkClassMember;
-            M::Type t{};
-            switch (f.kind) {
-            case sc::FieldKind::Scalar: {
-                if (!ScalarType(f.scalar, t)) break;
+            const std::optional<MemberKind> kind = KindOf(f.kind);
+            if (!kind) {
+                why = "no Havok member type for its field kind here";
+                return false;
+            }
+            const std::optional<HkType> scalar = kind->scalar ? ScalarOf(f.scalar) : std::nullopt;
+            if (kind->scalar && !scalar) {
+                why = "no Havok member type for its scalar";
+                return false;
+            }
+            if (f.kind == sc::FieldKind::Scalar) {
+                const M::Type t = Havok(*scalar);
                 /// @note The schema's reflection (HavokSchema.cpp Reflect): an `enum:` field, or `hktype: enum|flags`, is
                 ///       an ENUM/FLAGS member over its scalar storage, as the exe's static tables declare theirs
                 ///       (hkbBehaviorGraph's variableMode: TYPE_ENUM, TYPE_INT8, flags 0). An `hkyenum:` field is not.
@@ -215,47 +236,11 @@ namespace CB::platform::classes {
                 }
                 return true;
             }
-            case sc::FieldKind::String:      MemberAccess::type(m) = M::TYPE_STRINGPTR; return true;
-            case sc::FieldKind::Vector4:     MemberAccess::type(m) = M::TYPE_VECTOR4; return true;
-            case sc::FieldKind::Quaternion:  MemberAccess::type(m) = M::TYPE_QUATERNION; return true;
-            case sc::FieldKind::EmptyPtr:    MemberAccess::type(m) = M::TYPE_POINTER; MemberAccess::subtype(m) = M::TYPE_VOID; return true;
-            case sc::FieldKind::EmptyArray:  MemberAccess::type(m) = M::TYPE_ARRAY;   MemberAccess::subtype(m) = M::TYPE_VOID; return true;
-            case sc::FieldKind::StringArray: MemberAccess::type(m) = M::TYPE_ARRAY;   MemberAccess::subtype(m) = M::TYPE_STRINGPTR; return true;
-            case sc::FieldKind::ScalarArray:
-                if (!ScalarType(f.scalar, t)) break;
-                MemberAccess::type(m)    = M::TYPE_ARRAY;
-                MemberAccess::subtype(m) = t;
-                return true;
-            case sc::FieldKind::Ptr:         MemberAccess::type(m) = M::TYPE_POINTER; MemberAccess::subtype(m) = M::TYPE_STRUCT;  break;
-            case sc::FieldKind::PtrArray:    MemberAccess::type(m) = M::TYPE_ARRAY;   MemberAccess::subtype(m) = M::TYPE_POINTER; break;
-            case sc::FieldKind::StructArray: MemberAccess::type(m) = M::TYPE_ARRAY;   MemberAccess::subtype(m) = M::TYPE_STRUCT;  break;
-            case sc::FieldKind::Struct:      MemberAccess::type(m) = M::TYPE_STRUCT;  MemberAccess::subtype(m) = M::TYPE_VOID;    break;
-            default:
-                why = "no Havok member type for its field kind here";
-                return false;
-            }
-            if (MemberAccess::type(m) == M::TYPE_VOID) {
-                why = "no Havok member type for its scalar";
-                return false;
-            }
+            MemberAccess::type(m)    = Havok(kind->type);
+            MemberAccess::subtype(m) = Havok(scalar ? *scalar : kind->subtype);
+            if (!kind->klass) return true;
             MemberAccess::klass(m) = const_cast<::hkClass*>(ClassFor(f.ref, schema, why));
             return MemberAccess::klass(m) != nullptr;
-        }
-
-        /// @brief Whether a field is a member at all: padding is not, nor an unnamed void-typed ignored slot.
-        /// @note  A NAMED void slot is a SERIALIZE_IGNORED member (the way Havok reflects its own runtime pointers, as
-        ///        hkbBindable's cachedBindables): the schema hashes it into the class signature, so the registered class
-        ///        must carry it too, or the engine computes another signature and refuses every file holding the class.
-        bool IsMember(const sc::Field& f)
-        {
-            switch (f.kind) {
-            case sc::FieldKind::Pad:
-            case sc::FieldKind::Skip:
-            case sc::FieldKind::Vtable: return false;
-            case sc::FieldKind::EmptyArray:
-            case sc::FieldKind::EmptyPtr: return !f.name.empty();
-            default: return true;
-            }
         }
 
         /// @brief Fill `e`'s hkClass, members and type info from the schema; false with `why` set when it can't.
@@ -376,18 +361,22 @@ namespace CB::platform::classes {
                 ::hkClass* cls = ExeClass(registry, name.c_str());
                 if (!cls) {
                     LOG_ERROR("classes: {} extends no class the exe registers - not extended", name);
+                    S().refusedVanilla[name] = "the exe registers no such class to extend";
                     continue;
                 }
                 const std::uint32_t before = game::hkClass_GetSignature(cls, 0);
                 if (before != cs.vanillaSignature) {
                     LOG_ERROR("classes: {}: the exe's description hashes to {:#010x}, the schema describes {:#010x} - not extended",
                               name, before, cs.vanillaSignature);
+                    S().refusedVanilla[name] = std::format("not extended: the exe's description hashes to {:#010x}, the schema "
+                                                           "describes {:#010x}", before, cs.vanillaSignature);
                     continue;
                 }
                 std::string            why;
                 const std::vector<int> offsets = schema.OwnFieldOffsets(name, &why);
                 if (offsets.size() != cs.fields.size()) {
                     LOG_ERROR("classes: {}: no field offsets ({}) - not extended", name, why);
+                    S().refusedVanilla[name] = "not extended: no field offsets (" + why + ")";
                     continue;
                 }
                 Extension& x = Extensions().emplace_back();
@@ -404,6 +393,7 @@ namespace CB::platform::classes {
                     MemberAccess::flags(m)  = static_cast<::hkUint16>(f.ignored ? ::hkClassMember::SERIALIZE_IGNORED : 0);
                     if (!MemberType(f, m, schema, why)) {
                         LOG_ERROR("classes: {}.{}: {} - not extended", name, f.name, why);
+                        S().refusedVanilla[name] = "not extended: member '" + f.name + "': " + why;
                         ok = false;
                         break;
                     }
@@ -425,6 +415,8 @@ namespace CB::platform::classes {
                     LOG_ERROR("classes: {}: extended, the engine computes {:#010x}, the schema writes {:#010x} - restored the exe's "
                               "description: every behavior holding it is refused at load",
                               name, after, cs.signature);
+                    S().refusedVanilla[name] = std::format("not extended: the engine computes {:#010x}, the schema writes {:#010x}",
+                                                           after, cs.signature);
                     continue;
                 }
                 LOG_INFO("classes: extended {}: {} member(s) after the exe's {}, signature {:#010x} -> {:#010x} (the engine agrees)",
@@ -452,6 +444,8 @@ namespace CB::platform::classes {
         ::hkBuiltinTypeRegistry* registry = ::hkBuiltinTypeRegistry::s_instance;
         if (!registry) {
             LOG_ERROR("classes: Havok's type registry does not exist yet - {} CB class(es) not registered", S().entries.size());
+            for (Entry& e : S().entries)
+                if (e.declared) e.refusal = "not registered: Havok's type registry did not exist at kDataLoaded";
             return;
         }
         ExtendVanillaClasses(registry, schema);
@@ -463,6 +457,7 @@ namespace CB::platform::classes {
             std::string why;
             if (!e.built && !Build(e, schema, why)) {
                 LOG_ERROR("classes: {} not registered: {}", e.name, why);
+                e.refusal = "not registered: " + why;
                 continue;
             }
             /// @note addType is the registry's virtual slot 6 (+0x30): 0x140b143d0 in the vtable at 0x141966200 (AE
@@ -477,9 +472,12 @@ namespace CB::platform::classes {
             ///       behaviors with it. Registered either way: a refused file is an A-pose, an unregistered class a crash.
             const std::uint32_t engineSig = game::hkClass_GetSignature(&e.cls, 0);
             const std::uint32_t schemaSig = schema.Find(e.name)->signature;
-            if (engineSig != schemaSig)
+            if (engineSig != schemaSig) {
                 LOG_ERROR("classes: {} signature mismatch - the engine computes {:#010x}, the schema writes {:#010x}: "
                           "every behavior holding it is refused at load", e.name, engineSig, schemaSig);
+                e.refusal = std::format("signature mismatch: the engine computes {:#010x}, the schema writes {:#010x}", engineSig,
+                                        schemaSig);
+            }
             LOG_INFO("classes: registered {} ({} bytes, {} member(s), signature {:#010x})", e.name, ClassAccess::objectSize(e.cls),
                      e.members.size(), engineSig);
         }
@@ -499,6 +497,19 @@ namespace CB::platform::classes {
         for (const Entry& e : S().entries)
             if (e.name == name) return e.registered;
         return false;
+    }
+
+    std::string Refusal(std::string_view name)
+    {
+        std::scoped_lock lock(S().lock);
+        for (const Entry& e : S().entries) {
+            if (e.name != name || !e.declared) continue;
+            if (!e.refusal.empty()) return e.refusal;
+            if (!e.registered) return "not registered yet (RegisterAll runs at kDataLoaded)";
+            return {};
+        }
+        if (const auto it = S().refusedVanilla.find(name); it != S().refusedVanilla.end()) return it->second;
+        return {};
     }
 
     const void* ClassOf(const char* name)

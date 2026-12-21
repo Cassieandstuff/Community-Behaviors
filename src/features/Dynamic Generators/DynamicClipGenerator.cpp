@@ -4,6 +4,7 @@
 
 #include "ScopedConditions.h"
 
+#include <platform/profile/Hitch.h>
 #include <hky/locomotion/DeadBlend.h>
 #include <platform/classes/ClassRegistry.h>
 #include <platform/game/Character.h>
@@ -181,6 +182,7 @@ namespace CB::feature::dynamic {
 
     void DynamicClipGenerator::activate(const ::hkbContext& context)
     {
+        CB_HITCH("DynamicClipGenerator::activate");
         ++m_activations;
         m_loops         = 0;
         m_lastLocalTime = 0.0f;
@@ -195,6 +197,7 @@ namespace CB::feature::dynamic {
 
     void DynamicClipGenerator::update(const ::hkbContext& context, ::hkReal timestep)
     {
+        CB_HITCH("DynamicClipGenerator::update");
         CB_ZONE(zone, "Dynamic clip update");
         if (timestep > 0.0f) {
             BlendTable&      table = Blends();
@@ -265,6 +268,7 @@ namespace CB::feature::dynamic {
     void DynamicClipGenerator::generate(const ::hkbContext& context, const ::hkbGeneratorOutput** activeChildrenOutput,
                                         ::hkbGeneratorOutput& output, ::hkReal timeOffset)
     {
+        CB_HITCH("DynamicClipGenerator::generate");
         (void)context;
         (void)timeOffset;
         if (!currentChild() || !activeChildrenOutput || !activeChildrenOutput[0]) return;
