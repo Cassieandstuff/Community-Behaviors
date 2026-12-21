@@ -4,6 +4,8 @@
 #include "core/resolve/SymbolInjector.h"
 
 #include <hky/compile/DynamicClips.h>   // FolderClip: what a CBDynamicClipGenerator's folder holds
+#include <hky/compile/SharedBehaviors.h>   // SharedBehavior: participation\<name>.json
+#include <hky/compile/AnimDataProjection.h>   // hky::animdata::ClusterInput
 #include <hky/compile/AnimDataDeriver.h>   // hky::animdata::DeriveClipInput
 
 #include <hky/interface/BoneNames.h>   // BoneNameTable — per-rig skeleton bone list (bone-index -> name)
@@ -254,6 +256,16 @@ namespace CB {
 
         /// @brief The clip generators of the served graph `key`, merged across EVERY layer of the load order.
         std::vector<hky::animdata::DeriveClipInput> MergedClipInputs(const std::string& key) const;
+        /// @brief The clip cluster rows of the served graph `key`, merged across every layer (the adsf's cluster records).
+        std::vector<hky::animdata::ClusterInput> MergedClusterInputs(const std::string& key) const;
+        /// @brief The behavior units the served graph `key` references, as serve keys: its merged references, each
+        ///        resolved against its project's folder (the engine's join), plus the shared behavior the compile injects
+        ///        into it as a participant.
+        std::vector<std::string> MergedReferences(const std::string& key) const;
+        /// @brief Every bundle's shared behavior whose graphs pass the shared-graph checks; one that fails is logged and
+        ///        left out whole (no participant enters it), since a failed reference fails every participant's graph.
+        /// @pre   Init() done.
+        const std::vector<hky::compile::SharedBehavior>& SharedBehaviors() const;
         /// @brief The character's SERVED roster: its merged animationNames with the author roster drops folded in —
         ///        exactly the positions the served character file carries (ResolveCharacter applies the same fold).
         std::vector<std::string> ServedRoster(const std::string& characterKey) const;
@@ -310,6 +322,8 @@ namespace CB {
         /// @brief A merged CHARACTER's compile stage: fold the author roster additions into animationNames and
         ///        cache-qualify its behavior reference.
         void ResolveCharacter(const std::string& key, hky::decompile::GraphEdit& edit);
+        /// @brief Read one participation file into m_sharedDeclared; a file that does not parse is logged and skipped.
+        void IngestParticipation(const std::string& text, const std::string& where);
         /// @brief Fold the author roster drops (animationnames\<stem>.txt) onto `names` — an EXACT-case union.
         /// @return how many were added.
         std::size_t FoldAuthorRoster(const std::string& characterStem, std::vector<std::string>& names) const;
@@ -318,6 +332,12 @@ namespace CB {
         /// @note  Under a folder is path identity, matched through PathKey as the engine's own lookup folds; each clip's
         ///        name keeps its source's spelling.
         std::vector<hky::compile::FolderClip> ClipsUnder(std::string_view projectRoot, std::string_view folder) const;
+        /// @brief The clip cluster animations character `characterKey` plays: for every shared behavior one of its
+        ///        projects takes part in, the rows those projects play in every graph the shared behavior reaches.
+        ///        The clip registration for clusters: a project registered as a participant brings its clips with it.
+        std::vector<std::string> ClusterRoster(const std::string& characterKey) const;
+        /// @brief The serve keys `shared` reaches: its behavior, then every reference from there, at any depth.
+        std::vector<std::string> SharedGraphsOf(const hky::compile::SharedBehavior& shared) const;
         /// @brief The clips every CBDynamicClipGenerator of project `projectRoot` may play, so the project's characters
         ///        roster them (a clip binds only through the roster). Built once, from every behavior a mod touches.
         const std::vector<std::string>& DynamicClipRoster(const std::string& projectRoot) const;
@@ -420,6 +440,13 @@ namespace CB {
         /// @brief PathKey(project root) -> DynamicClipRoster's names; built on its first call.
         mutable std::unordered_map<std::string, std::vector<std::string>> m_dynamicRoster;
         mutable std::once_flag                                           m_dynamicRosterOnce;
+        /// @brief The participation files every bundle ships, in scan order (Init), before their checks.
+        std::vector<hky::compile::SharedBehavior>                        m_sharedDeclared;
+        /// @brief Each participation file's text, for the graph keys (every graph's compile may change with one).
+        std::vector<std::string>                                         m_sharedText;
+        /// @brief Those passing the shared-graph checks (SharedBehaviors), filled once.
+        mutable std::vector<hky::compile::SharedBehavior>                m_shared;
+        mutable std::once_flag                                           m_sharedOnce;
         // bundle stem (lowercase, e.g. "bfco") -> its parsed manifest.json (identity,
         // version, declared masters). Every scanned .hky has an entry (defaulted when
         // no manifest ships). Immutable after Init(); metadata only — never gates serve.

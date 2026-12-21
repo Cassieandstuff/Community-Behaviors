@@ -3,6 +3,7 @@
 #include <hky/interface/AnimationData.h>
 #include <hky/codec/format/AnimDataYaml.h>   // ProjectHeader, ParseAnimdataIndexYaml
 #include <hky/compile/AnimDataDeriver.h>     // DeriveClipInput
+#include <hky/compile/AnimDataProjection.h>  // ClusterInput
 
 #include <filesystem>
 #include <functional>
@@ -26,6 +27,8 @@ namespace CB::core::serve {
         std::function<std::vector<std::string>(const std::string& characterKey)>         roster;   ///< served roster
         std::function<std::vector<animdata::DeriveClipInput>(const std::string& unitKey)> clips;   ///< merged clips
         std::function<std::vector<std::string>()>                                         behaviorUnits;
+        std::function<std::vector<std::string>(const std::string& unitKey)>               references;   ///< resolved
+        std::function<std::vector<animdata::ClusterInput>(const std::string& unitKey)>    clusters;     ///< merged rows
     };
 
     /// @brief Runs a batch of independent tasks and returns once all have finished — the

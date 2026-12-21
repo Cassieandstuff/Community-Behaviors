@@ -271,6 +271,11 @@ namespace CB::core::debug {
           "Camera3rd bone's height) with vanilla's shoulder offsets, zoom and pitch zoom, then its own collision. "
           "Off while True Directional Movement or SmoothCam is loaded (they drive the same camera). Mounts, first person, killcams "
           "and furniture stay vanilla. SE and AE. Unproven in game." },
+        { "physics_doors", FlagKind::IniBool, "Doors", "bPhysicsTest", false, false,
+          "Physics door test",
+          "Test: the farmhouse door (Sleeping Giant Inn, most Jarls' longhouses) is a simulated body on a hinge instead "
+          "of an animation. Opening it swings it by a motor, walking into it pushes it, closing it latches it shut. It "
+          "makes no sound: vanilla's door sounds play from the animation. Needs a full restart. AE only. Unproven in game." },
         { "char_movement_model", FlagKind::IniBool, "Character", "bMovementModel", false, false,
           "Movement model (GASP)",
           "The player moves like Unreal's Game Animation Sample character: the velocity accelerates toward the stick "

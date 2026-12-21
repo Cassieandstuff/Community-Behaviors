@@ -11,6 +11,9 @@
 #include <hky/interface/UnitSource.h>
 #include <hky/codec/serialization/HkyArchive.h>
 #include <hky/compile/AnimDataFromBehavior.h>   // DeriveClipInputsFromGraph (ClipInputsOf)
+#include <hky/compile/ClipClusters.h>           // FillClipClusters, ClusterClipsFor
+#include <hky/compile/SharedBehaviors.h>        // participation\<name>.json
+#include <hky/codec/format/AnimDataYaml.h>      // CanonicalAnimPath: the engine's reference join
 #include <hky/codec/format/AnimationYamlLoader.h>  // native animation YAML (in a .hky) -> AnimationDef
 #include <hky/codec/format/LoadOrderText.h>
 #include <hky/merge/LoadPlan.h>                    // hky::merge::PlanLoadOrder (the shared load-order plan)
@@ -363,6 +366,16 @@ namespace CB {
                     }
                 }
 
+                /// @note Shared behaviors: <Mod>.hky\participation\<name>.json, one per shared behavior.
+                const fs::path participationDir = bundle / "participation";
+                if (fs::is_directory(participationDir, anec)) {
+                    for (fs::directory_iterator pi(participationDir, anec), pEnd; !anec && pi != pEnd; pi.increment(anec)) {
+                        std::error_code fec;
+                        if (!pi->is_regular_file(fec) || !HasExt(pi->path().filename().string(), ".json")) continue;
+                        if (const auto txt = disk::ReadFile(pi->path())) IngestParticipation(*txt, pi->path().string());
+                    }
+                }
+
               } else {
                 // ── Packed bundle (shipped form) — opened through its zip index. ──
                 // A single-file .hky is a zip of the same game-tree unit layout, read via
@@ -420,6 +433,10 @@ namespace CB {
                         if (!HasExt(full, ".txt")) continue;
                         const std::string charKey = PathKey(fs::path(full).stem().string());
                         if (auto txt = arc->file(full)) AppendRosterLines(*txt, m_characterAnimNames[charKey]);
+                    }
+                    for (const auto& full : arc->filesUnder("participation/")) {
+                        if (!HasExt(full, ".json")) continue;
+                        if (auto txt = arc->file(full)) IngestParticipation(*txt, bundle.string() + ":" + full);
                     }
 
                     // Native animations authored inside the packed bundle: a bare "<name>.hkx" FILE
@@ -711,6 +728,15 @@ namespace CB {
         std::sort(owned.begin(), owned.end());
         std::uint64_t seed = CB::core::resolve::SharedGraphInputs(dataRoot);
         for (const auto& o : owned) seed = Fnv64(o + '\n', seed);
+        /// @note Shared behaviors: a participation file changes its participants' graphs, and a shared graph's clusters
+        ///       change every participant's roster, so both reach every graph's key (coarse, and rare to change).
+        for (const auto& t : m_sharedText) seed = Fnv64("participation\t" + t + '\n', seed);
+        for (const auto& [k, gs] : m_sources) {
+            if (k.rfind("meshes/common/", 0) != 0) continue;
+            for (const auto& layer : gs.layers)
+                for (const auto& s : layer.source->stamps())
+                    seed = Fnv64(k + '\t' + s.rel + '\t' + std::to_string(s.size) + '\t' + std::to_string(s.stamp) + '\n', seed);
+        }
 
         for (const auto& [key, gs] : m_sources) {
             std::string in;
@@ -1609,6 +1635,118 @@ namespace CB {
         return it == m_sources.end() ? std::vector<hky::animdata::DeriveClipInput>{} : ClipInputsOf(it->first, it->second.layers);
     }
 
+    std::vector<hky::animdata::ClusterInput> Resolver::MergedClusterInputs(const std::string& key) const
+    {
+        hky::decompile::ParsedHky graph;
+        if (!MergedGraph(key, graph)) return {};
+        return hky::compile::DeriveClusterInputsFromGraph(graph.root);
+    }
+
+    std::vector<std::string> Resolver::MergedReferences(const std::string& key) const
+    {
+        const std::string        k = NormalizeKey(key);
+        std::vector<std::string> out;
+        const auto add = [&](const std::string& r) {
+            if (!r.empty() && std::find(out.begin(), out.end(), r) == out.end()) out.push_back(r);
+        };
+        if (const auto it = m_sources.find(k); it != m_sources.end() && !it->second.isCharacter) {
+            hky::decompile::ParsedHky graph;
+            if (MergedGraph(k, graph)) {
+                /// @note The engine joins every reference to the PROJECT's folder, whichever behavior holds it; a
+                ///       Meshes-rooted one is cut at its meshes component, the same from any project.
+                std::string base = hky::compile::ProjectRootOf(k);
+                if (!base.empty() && base.back() == '/') base.pop_back();
+                for (const auto& r : hky::compile::BehaviorReferencesOfGraph(graph.root))
+                    add(hky::animdata::CanonicalAnimPath(base, r));
+            }
+        }
+        for (const auto& [shared, who] : hky::compile::ParticipationIn(SharedBehaviors(), k))
+            add(hky::animdata::CanonicalAnimPath("meshes", shared->behavior));
+        return out;
+    }
+
+    void Resolver::IngestParticipation(const std::string& text, const std::string& where)
+    {
+        std::string err;
+        auto        shared = hky::compile::ParseSharedBehavior(text, err);
+        if (!shared) {
+            LOG_ERROR("Resolver: participation file '{}' is not usable ({}) - its shared behavior is left out.", where, err);
+            return;
+        }
+        LOG_INFO("Resolver: shared behavior '{}' ({}) declared by '{}' with {} participant(s).", shared->name, shared->behavior,
+                 where, shared->participants.size());
+        m_sharedText.push_back(text);
+        m_sharedDeclared.push_back(std::move(*shared));
+    }
+
+    std::vector<std::string> Resolver::SharedGraphsOf(const hky::compile::SharedBehavior& shared) const
+    {
+        std::vector<std::string> reach{ hky::animdata::CanonicalAnimPath("meshes", shared.behavior) };
+        for (std::size_t i = 0; i < reach.size(); ++i) {
+            const auto it = m_sources.find(reach[i]);
+            if (it == m_sources.end() || it->second.isCharacter) continue;
+            hky::decompile::ParsedHky graph;
+            if (!MergedGraph(reach[i], graph)) continue;
+            for (const auto& r : hky::compile::BehaviorReferencesOfGraph(graph.root)) {
+                const std::string k = hky::animdata::CanonicalAnimPath("meshes", r);
+                if (std::find(reach.begin(), reach.end(), k) == reach.end()) reach.push_back(k);
+            }
+        }
+        return reach;
+    }
+
+    const std::vector<hky::compile::SharedBehavior>& Resolver::SharedBehaviors() const
+    {
+        std::call_once(m_sharedOnce, [this] {
+            auto* reg = hky::schema::SharedRegistry();
+            if (!reg) return;
+            for (const auto& shared : m_sharedDeclared) {
+                /// @note A shared behavior every participant would fail to load (a graph missing, or one that can't be
+                ///       shared) is left out whole: a failed reference fails each participant's whole graph.
+                std::vector<std::string> problems;
+                for (const auto& k : SharedGraphsOf(shared)) {
+                    hky::decompile::ParsedHky graph;
+                    if (m_sources.find(k) == m_sources.end() || !MergedGraph(k, graph)) {
+                        problems.push_back(k + ": no bundle serves it");
+                        continue;
+                    }
+                    hky::decompile::GraphEdit edit(graph, *reg);
+                    for (auto& v : hky::compile::SharedGraphViolations(edit, graph, k)) problems.push_back(std::move(v));
+                }
+                if (!problems.empty()) {
+                    for (const auto& p : problems) LOG_ERROR("Resolver: shared behavior '{}': {}", shared.name, p);
+                    LOG_ERROR("Resolver: shared behavior '{}' is left out: no participant enters it.", shared.name);
+                    continue;
+                }
+                m_shared.push_back(shared);
+            }
+        });
+        return m_shared;
+    }
+
+    std::vector<std::string> Resolver::ClusterRoster(const std::string& characterKey) const
+    {
+        const auto* projects = m_rigIndex.ProjectsOf(NormalizeKey(characterKey));
+        if (!projects) return {};
+        std::vector<std::string> out;
+        for (const auto& shared : SharedBehaviors()) {
+            std::vector<std::string> stems;
+            for (const auto& p : shared.participants)
+                if (std::find(projects->begin(), projects->end(), p.project) != projects->end())
+                    stems.push_back(fs::path(p.project).stem().string());
+            if (stems.empty()) continue;
+            for (const auto& k : SharedGraphsOf(shared)) {
+                std::vector<hky::compile::ClusterClip> rows;
+                for (auto& in : MergedClusterInputs(k)) rows.push_back(std::move(in.row));
+                for (const auto& stem : stems)
+                    for (const auto* row : hky::compile::ClusterClipsFor(rows, stem))
+                        if (!row->animation.empty() && std::find(out.begin(), out.end(), row->animation) == out.end())
+                            out.push_back(row->animation);
+            }
+        }
+        return out;
+    }
+
     bool Resolver::MergedGraph(const std::string& key, hky::decompile::ParsedHky& out) const
     {
         auto*      reg = hky::schema::SharedRegistry();
@@ -1920,6 +2058,12 @@ namespace CB {
         for (const std::string& n : DynamicClipRoster(hky::compile::ProjectRootOf(key)))
             if (std::find(names.begin(), names.end(), n) == names.end()) { names.push_back(n); ++dynamic; }
         if (dynamic) LOG_INFO("Resolver: rostered {} dynamic clip(s) into character '{}'.", dynamic, key);
+        /// @note Exact-case union, as the author roster's; a cluster animation is Meshes-rooted, so every project
+        ///       reaches the one file.
+        std::size_t clusters = 0;
+        for (const std::string& n : ClusterRoster(key))
+            if (std::find(names.begin(), names.end(), n) == names.end()) { names.push_back(n); ++clusters; }
+        if (clusters) LOG_INFO("Resolver: rostered {} clip cluster animation(s) into character '{}'.", clusters, key);
 
         /// @note Cache-qualify the character's main behavior reference when CB serves that behavior, so the
         ///       redirected load reaches CB's compiled graph instead of the vanilla file.
@@ -1985,11 +2129,11 @@ namespace CB {
                 ResolveCharacter(key, edit);
             } else {
                 ResolverFeatureLog fLog;
-                CB::feature::FeatureContext fctx{ .graphKey = key, .log = fLog, .symbols = &m_symbols };
+                CB::feature::FeatureContext fctx{ .graphKey = key, .log = fLog, .symbols = &m_symbols, .shared = &SharedBehaviors() };
                 /// @note The ENABLED set is data (WHICH run); ResolveRunOrder derives the ORDER from each feature's
                 ///       RunsAfter/RunsBefore. The ER gate stays opt-in ([ERGate] bEnable): a fault there rewrites
                 ///       every wildcard and would T-pose every actor.
-                std::vector<std::string> enabledIds{ "cb.watermark", "cb.bdi-symbols" };
+                std::vector<std::string> enabledIds{ "cb.watermark", "cb.bdi-symbols", "cb.shared-behaviors" };
                 if (m_erGateEnabled) enabledIds.emplace_back("engine-relay.wildcard-gate");
                 auto& features = CB::feature::FeatureRegistry::Instance();
                 for (const auto& [id, r] : features.Run(features.ResolveRunOrder(enabledIds, fLog), edit, fctx))
@@ -2012,6 +2156,13 @@ namespace CB {
                 for (const std::string& w : dyn.warnings) LOG_WARN("Resolver: {}", w);
                 if (dyn.generators)
                     LOG_INFO("Resolver: filled {} dynamic clip generator(s) in '{}' with {} row(s).", dyn.generators, key, dyn.rows);
+
+                /// @note Every CBClipClusterGenerator's row clips: no animationName, so LoadClips never stamps the shared
+                ///       template; CB binds each character's clone (features/Sequencer).
+                const auto clu = hky::compile::FillClipClusters(edit, key);
+                for (const std::string& w : clu.warnings) LOG_WARN("Resolver: {}", w);
+                if (clu.clusters)
+                    LOG_INFO("Resolver: compiled {} clip cluster(s) in '{}' with {} row clip(s).", clu.clusters, key, clu.rows);
 
                 /// @warning hkbBehaviorGraph::nextUniqueID (the runtime node-id minter) is a SIGNED 16-bit counter
                 ///          (RE'd): a graph at/over 32767 hkbNodes mints negative ids into Havok's -1 "none" space,
