@@ -163,13 +163,23 @@ namespace CB::feature::controller::pathlog {
             return sum;
         }
 
+        /// @note The member is `unk2A8` on the MIT CommonLib and `navMeshInfoMap` upstream (the same field, renamed).
+        template <class Data>
+        RE::NavMeshInfoMap* NavMeshInfoMapOf(Data& data)
+        {
+            if constexpr (requires { data.navMeshInfoMap; })
+                return data.navMeshInfoMap;
+            else
+                return data.unk2A8;
+        }
+
         /// @brief The game's map of navmesh infos (its one NAVI form): TES holds it once pathing has used it; else the data handler's NAVI
         ///        form. Null before either is there.
         /// @note  Asked each time, not kept: TES makes it lazily, so an early ask may find none.
         RE::NavMeshInfoMap* InfoMap()
         {
             if (auto* tes = RE::TES::GetSingleton())
-                if (RE::NavMeshInfoMap* map = tes->GetRuntimeData2().navMeshInfoMap) return map;
+                if (RE::NavMeshInfoMap* map = NavMeshInfoMapOf(tes->GetRuntimeData2())) return map;
             auto* data = RE::TESDataHandler::GetSingleton();
             if (!data) return nullptr;
             auto& forms = data->GetFormArray<RE::NavMeshInfoMap>();

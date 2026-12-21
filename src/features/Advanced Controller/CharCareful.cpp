@@ -7,6 +7,7 @@
 #include <core/debug/DebugFlags.h>
 #include <core/debug/Settings.h>
 #include <core/ui/UiInput.h>
+#include <platform/game/Player.h>
 #include <platform/hooks/VirtualSlot.h>
 
 #include <atomic>
@@ -38,7 +39,7 @@ namespace CB::feature::controller::careful {
         struct AttackSlot {
             static constexpr const char* name = "AttackBlockHandler::ProcessButton";
             static REL::VariantID        Table() { return RE::VTABLE_AttackBlockHandler[0]; }
-            static std::size_t           Index() { return REL::Module::IsAtLeast(SKSE::RUNTIME_SSE_1_7_99) ? 6 : 4; }
+            static std::size_t           Index() { return platform::game::PlayerInputHandler_ProcessButtonSlot(); }
         };
         using Attack = hooks::VirtualSlot<AttackSlot, void(RE::AttackBlockHandler*, RE::ButtonEvent*, RE::PlayerControlsData*)>;
 

@@ -2,6 +2,7 @@
 
 #include "Dodge.h"
 
+#include <platform/game/Player.h>
 #include <platform/hooks/VirtualSlot.h>
 #include <core/debug/Settings.h>
 #include <features/Advanced Controller/CharMovementModel.h>
@@ -212,7 +213,7 @@ namespace CB::feature::dodge {
         struct SprintSlot {
             static constexpr const char* name = "SprintHandler::ProcessButton";
             static REL::VariantID        Table() { return RE::VTABLE_SprintHandler[0]; }
-            static std::size_t           Index() { return REL::Module::IsAtLeast(SKSE::RUNTIME_SSE_1_7_99) ? 6 : 4; }
+            static std::size_t           Index() { return platform::game::PlayerInputHandler_ProcessButtonSlot(); }
         };
         using Sprint = platform::hooks::VirtualSlot<SprintSlot, void(RE::SprintHandler*, RE::ButtonEvent*, RE::PlayerControlsData*)>;
 

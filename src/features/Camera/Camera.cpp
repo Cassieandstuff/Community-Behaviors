@@ -126,7 +126,7 @@ namespace CB::feature::camera {
         ///        retarget, the freeRotation reset and the transition blend.
         void ReleaseMount(RE::PlayerCamera* camera, const char* why)
         {
-            RE::HUDData::GenerateHUDMessage("HorseMode", false);
+            if (hooks::engine::Available(hooks::engine::HUDData_GenerateHUDMessage)) platform::game::HUDData_GenerateHUDMessage("HorseMode", false);
             if (auto* horse = HorseState(camera)) {
                 RE::RefHandle none = 0;
                 horse->SetCameraHandle(none);
@@ -831,7 +831,8 @@ namespace CB::feature::camera {
     bool ControlYaw(float& yaw)
     {
         const auto* camera = RE::PlayerCamera::GetSingleton();
-        if (!camera || !camera->IsCurrentState(RE::CameraState::kThirdPerson, RE::CameraState::kVRThirdPerson)) return false;
+        const auto* state = camera ? camera->currentState.get() : nullptr;
+        if (!state || (state->id != RE::CameraState::kThirdPerson && state->id != RE::CameraState::kVRThirdPerson)) return false;
         if (Seconds(Clock::now()) - g_at.load(std::memory_order_acquire) > kStale) return false;
         yaw = g_yaw.load(std::memory_order_relaxed);
         return true;

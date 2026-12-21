@@ -118,12 +118,19 @@ namespace CB::feature::controller::sprint {
             return "";
         }
 
+        /// @brief Whether `player`'s movement drives `player` (vanilla's evaluator works on the controlling actor).
+        /// @note Where Actor_GetControllingActor is not pinned (VR), riding is taken as the one case it hands control on.
+        bool SelfControlled(RE::PlayerCharacter* player)
+        {
+            if (!hooks::engine::Available(hooks::engine::Actor_GetControllingActor)) return !player->IsOnMount();
+            RE::NiPointer<RE::Actor> controlling;
+            return game::Actor_GetControllingActor(player, controlling) && controlling.get() == player;
+        }
+
         void OnEvaluate(Evaluate::Next next, RE::PlayerCharacter* player)
         {
             move::Snapshot snap;
-            RE::NiPointer<RE::Actor> controlling;
-            const bool               mine = move::Current(snap) && player == RE::PlayerCharacter::GetSingleton() &&
-                                             player->GetControllingActor(controlling) && controlling.get() == player;
+            const bool     mine = move::Current(snap) && player == RE::PlayerCharacter::GetSingleton() && SelfControlled(player);
             if (!mine) {
                 /// @note Diagnostic: why vanilla's evaluator ran instead of CB's rules, each time the reason changes.
                 static const char* lastWhy = "";
