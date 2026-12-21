@@ -60,7 +60,7 @@ endif()
 set(HKY_BUILD_NAV ON CACHE BOOL "Build hky::nav, navmeshes over Recast & Detour" FORCE)
 FetchContent_Declare(HKY-SDK
     GIT_REPOSITORY https://github.com/Cassieandstuff/HKY-SDK.git
-    GIT_TAG        c6b7ecfe1a50547c6d0616cc58d407b767a47e0a)
+    GIT_TAG        108295f542c26ce1d029c0d274aa83795f5bf358)
 FetchContent_MakeAvailable(HKY-SDK)
 get_property(HKY_SCHEMA_DIR GLOBAL PROPERTY HKY_SCHEMA_SOURCE_DIR)
 
