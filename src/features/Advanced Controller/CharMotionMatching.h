@@ -2,16 +2,22 @@
 
 #include "CharFacing.h"
 
+#include <hky/locomotion/Warp.h>
+#include <hky/locomotion/BodyTurn.h>
+#include <hky/locomotion/Footfalls.h>
+#include <hky/locomotion/PoseHistory.h>
 #include <hky/locomotion/PoseSearch.h>
+#include <hky/locomotion/SlopeLayer.h>
 
 #include <array>
 #include <string>
+#include <vector>
 
 /// @file
-/// @brief Motion matching: the character's side, which sets the graph variables CBPoseSearchGenerator reads, and the node's
-///        side, its per-character run and its database.
+/// @brief Motion matching: the character's side, which sets the graph variables its chooser asks and what its query object is
+///        filled from (CharPoseQuery.h), and the node's side, its per-character run and its database.
 /// @note  The predictor's query comes from the physics thread; the graph variables are written in the per-frame movement
-///        hook (the update thread), where the engine itself hands the graph its `Speed`; the node reads them on the job
+///        hook (the update thread), where the engine itself hands the graph its `Speed`; the node reads both on the job
 ///        updating its graph.
 
 class hkbContext;
@@ -32,7 +38,12 @@ namespace CB::feature::controller::motion {
     /// @brief Whether motion matching runs (char_motion_matching); the predictor builds no query otherwise.
     bool On();
 
-    /// @brief `actor`'s latest query, which the frame hook writes to its graph's variables.
+    /// @brief [Character] bFreeFoot (char_free_foot) at launch, then SetFreeFoot: the search is told when a foot comes down, and that it is the one she did
+    ///        not push off with. Needs an Advanced Locomotion with contact channels.
+    bool FreeFoot();
+    void SetFreeFoot(bool on);
+
+    /// @brief `actor`'s latest query, which its graph's query object is filled from (CharPoseQuery.h).
     /// @note  Called by the predictor each step.
     void Publish(RE::FormID actor, const Query& q);
     /// @brief The predictor has no query for `actor` this step: the node searches nothing until the next.
@@ -44,6 +55,12 @@ namespace CB::feature::controller::motion {
     /// @param restart forget what played: the graph is coming back to the node.
     /// @return the child that plays next, -1 when the matcher has none (no database yet, no query yet, or no actor)
     int RunMatcher(const ::hkbContext& context, PoseSearchGenerator& node, float timestep, bool restart);
+    /// @brief `actor`'s hands are wanted free within `seconds` (a leap to a hold): the graph hears `HandsFree`, which sheathes what is drawn as vanilla's
+    ///        Unequip does, and a sheathe still going a moment before that time is cut short, the weapon's own mark raised if it was still to come.
+    /// @note  Asks nothing of the game's code: what a cut leaves out, it raises as the clip would have.
+    void FreeHands(RE::Actor* actor, float seconds);
+    /// @brief Drops what is kept for the node at this address: a new one has taken it.
+    void ForgetNode(const void* node);
 
     /// @return the database `spec` states, measured through `rig`, null until it is built; the first request queues its build
     /// @note  Thread-safe. Equal selectors over equal rigs share one database, whichever graphs and characters they come from.
@@ -76,14 +93,59 @@ namespace CB::feature::controller::motion {
     std::shared_ptr<const hky::locomotion::DistanceCurve> DistanceCurveOf(const std::string& animationName,
                                                                                  hky::locomotion::DistanceMarker marker);
 
-    /// @brief The turn the playing clip's root made since the last call, while that clip is from a database tagged
-    ///        TurnInPlace (PoseDatabase::rootTurns): the clip turns the character as it turns its feet.
-    /// @param delta radians, the actor heading's convention (increasing turns right); 0 on the first frame of a clip, after
-    ///        a jump in its time, or when the call is the first since the node last played
-    /// @return whether such a clip plays now (the node published it within the last kRootTurnStale): the caller's facing
-    ///         spring then waits
-    /// @note  The frame hook's alone (one caller per actor): it keeps what it read last.
-    bool RootTurn(RE::FormID actor, float& delta);
+
+    /// @brief The root of the clip `animationName` frame by frame (x, y, z) in its own space, and the ledge its curves LedgeForward and
+    ///        LedgeHeight mark in it, from its animation unit.
+    /// @return false when CB ships no unit for it, it marks none, or the load order is not read yet
+    /// @note  Thread-safe, and slow: the whole unit is read and measured. Call it once, off the game's threads.
+    bool RootPathOf(const std::string& animationName, std::vector<float>& root, double& dt, float& ledgeForward, float& ledgeHeight);
+
+    /// @brief The root motion of the clip `animationName` as the warp reads it (HKY `WarpClipOf`, traversal-hfw.md P1.1): from its animation
+    ///        unit, measured on first use and kept.
+    /// @return null when CB ships no unit for it, or before the load order is read (asked again later)
+    /// @note  Thread-safe; the first ask for a clip measures it on the asking thread (milliseconds). A vanilla clip's motion is its adsf
+    ///        record (HKY's other `WarpClipOf`), which CB does not keep once served: not read here until a warp needs one.
+    std::shared_ptr<const hky::locomotion::WarpClip> ClipMotionOf(const std::string& animationName);
+
+    /// @brief What `actor`'s pose search node plays now: its clip, how far into it, and how fast.
+    struct Playing {
+        std::string clip;        ///< the clip generator's animationName
+        double      time = 0.0;  ///< seconds of the clip's own time, carried on to now at `rate`
+        float       rate = 1.0f; ///< clip seconds a second
+        double      ago  = 0.0;  ///< seconds since a node last showed it
+        bool        traversal = false;   ///< a Traversal node shows it (a step state's), not the locomotion's search
+    };
+    /// @return false with none shown within `within` seconds (the graph is elsewhere)
+    /// @note  Thread-safe.
+    bool PlayingOf(RE::FormID actor, Playing& out, double within = 0.25);
+
+    /// @brief What the player's node plays now, for her footfalls (locomotion::NextFootfalls): the clip's feet, where in it she is, its rate.
+    /// @return false with no clip playing, none lately (the graph is elsewhere), or one whose feet were not measured
+    /// @note  Thread-safe. The feet are the database's, which is never freed.
+    bool PlayerFeet(hky::locomotion::FeetPlaying& out);
+
+    /// @brief What `actor`'s pose search node asks of its drawn root (features/Root Offset): how its clip's root went in its last update, and
+    ///        how soon it wants the body back on the capsule.
+    /// @return false with none running lately; no travel in it for a clip without root positions, or a traversal's, whose travel the body
+    ///         itself is given
+    bool AskOf(RE::FormID actor, hky::locomotion::RootAsk& out);
+
+    /// @brief Which of `actor`'s limbs the clip its pose search node plays has down now, by its Contact channels' bones, into `out`.
+    /// @note  Through the first half of a blend what it comes from says it: that is what is mostly drawn.
+    /// @return false, and none, with no such node running lately, or a traversal's, whose clip carries the body itself
+    bool ContactsOf(RE::FormID actor, std::vector<hky::locomotion::BoneDown>& out);
+
+    /// @brief What the clip `actor`'s pose search node plays leaves to its body (features/Body Turn): its way and its turns against where `actor` goes.
+    /// @return false as ContactsOf, or where nobody predicts its path
+    bool BodyAskOf(RE::FormID actor, hky::locomotion::BodyAsk& out);
+
+    /// @brief How steep `actor`'s predicted way is, and where in its stride the clip is that plays (features/Slope Layer).
+    /// @return false as BodyAskOf; in the air and sneaking as well
+    bool SlopeAskOf(RE::FormID actor, hky::locomotion::SlopeAsk& out);
+    /// @brief One stride of the clip `animationName`, the bones a slope changes (locomotion::MeasureStride), from its animation unit.
+    /// @return none when CB ships no unit for it, it has no strides, or the load order is not read yet
+    /// @note  Thread-safe, and slow, as RootPathOf.
+    hky::locomotion::StrideShape StrideShapeOf(const std::string& animationName);
 
     /// @brief The player's motion matching state for a diagnostic line: the clip, its database and frame playing, the
     ///        dead blend's time left and the seconds since the last switch.

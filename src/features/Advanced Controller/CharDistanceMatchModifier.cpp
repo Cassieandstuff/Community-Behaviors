@@ -5,6 +5,7 @@
 #include "CharDistanceMatchModifier.h"
 #include "CharMotionMatching.h"
 
+#include <platform/profile/Hitch.h>
 #include <hky/locomotion/DistanceMatch.h>
 #include <platform/classes/ClassRegistry.h>
 #include <platform/game/Character.h>
@@ -83,6 +84,7 @@ namespace CB::feature::controller {
 
     void DistanceMatchModifier::update(const ::hkbContext& context, ::hkReal timestep)
     {
+        CB_HITCH("DistanceMatchModifier::update");
         const char* name = m_animationName.cString();
         const char* var  = m_timeVariable.cString();
         RE::Actor*  actor = ActorOf(context.m_character);

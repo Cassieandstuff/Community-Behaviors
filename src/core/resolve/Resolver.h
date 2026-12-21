@@ -276,7 +276,7 @@ namespace CB {
         /// @note  Independent of the compile: a warm launch that reuses the cache still reads the load order's graph.
         bool MergedGraph(const std::string& key, hky::decompile::ParsedHky& out) const;
         /// @brief A bundle-authored animation's YAML by its meshes-relative path (path identity), read from the last
-        ///        bundle in scan order that ships it; nullopt when none does or the read fails.
+        ///        bundle in scan order that ships it, the patches over it laid on; nullopt when none does or the read fails.
         /// @pre   Init() done.
         std::optional<std::string> NativeAnimationText(std::string_view path) const;
 
@@ -297,6 +297,8 @@ namespace CB {
         /// @note  Vanilla ships shared graphs over rigs of DIFFERENT bone order (dlc01 crossbow: plain vs
         ///        dwarven), so disagreement is reported via `ambiguous`, never fatal.
         RigBones BonesFor(const std::string& key) const;
+        /// @brief The tables of every rig that binds `key`, in BonesFor's order.
+        std::vector<const hky::common::BoneNameTable*> RigTablesFor(const std::string& key) const;
 
         // If BR serves the child a graph references (childRef is folderRoot-relative, e.g.
         // "Behaviors\1HM_Behavior.hkx"; graphKey is the referencing graph's serve key),
@@ -389,8 +391,28 @@ namespace CB {
             std::filesystem::path                                 file;
             std::uint64_t                                         size  = 0;
             std::uint64_t                                         stamp = 0;   ///< packed: CRC-32; on disk: mtime
+            std::string                                           stem;        ///< the bundle it comes from
+            std::string                                           source;      ///< packed: its path in `arc` when not outKey (a patch's)
+            /// @brief Patch files over it (`<clip>.hkx.patch.yaml`), lowest bundle first.
+            std::vector<NativeAnim>                               patches;
+            /// @brief Compiled only because it is patched: its own bundle does not opt into animation compile.
+            bool                                                  patchedOnly = false;
         };
-        /// @brief Collected in Init from opted-in bundles (manifest compile_animations=true). Immutable after Init().
+        /// @brief A source's text, read now: the clip's or one patch's.
+        static std::optional<std::string> ReadNativeAnim(const NativeAnim& a);
+        /// @brief Every whole clip's patches, from every bundle, put on it by load order; a clip no opted-in bundle carries
+        ///        joins m_nativeAnims from the highest bundle below its patches.
+        void BindAnimationPatches(std::vector<NativeAnim> patches, const std::unordered_map<std::string, int>& rank,
+                                  const std::unordered_set<std::string>& dropped);
+        /// @brief Every bundle's files, for a patched clip's base: stem, then the archive (packed) or the folder (unpacked).
+        struct BundleFiles {
+            std::string                                  stem;
+            std::shared_ptr<const hky::codec::HkyArchive> arc;
+            std::filesystem::path                        dir;
+        };
+        std::vector<BundleFiles> m_bundleFiles;
+        /// @brief Collected in Init from opted-in bundles (manifest compile_animations=true) and patched clips. Immutable
+        ///        after Init().
         std::vector<NativeAnim> m_nativeAnims;
         /// @brief m_nativeAnims' path keys, sorted; built on the first CompilesAnimationsUnder call.
         mutable std::vector<std::string> m_nativeAnimKeys;

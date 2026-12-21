@@ -2018,18 +2018,21 @@ enum class AnimBakeOutcome { Ok, Skip, Fail };
 ///   tracks decompile to those names, and the binding gate requires the recompiled track-to-bone map to equal the
 ///   source's. Null = no rig binds the clip: it keeps `track<N>` placeholders, which only an identity binding can
 ///   express (any other is a Skip).
+/// @param floatSlots that rig's float slot names by index: the float tracks decompile to those names, and the recompiled
+///   float-track-to-slot map must equal the source's too. Null keeps `slot<N>` placeholders, which carry the index.
 static AnimBakeOutcome BakeAnimationUnit(const std::vector<std::uint8_t>& abytes,
                                          const std::filesystem::path&     unitPath,
                                          const std::filesystem::path&     stageDir,
                                          std::string&                     reason,
                                          bool                             poseGate = true,
-                                         const std::vector<std::string>*  bones    = nullptr) {
+                                         const std::vector<std::string>*  bones    = nullptr,
+                                         const std::vector<std::string>*  floatSlots = nullptr) {
     namespace fs = std::filesystem;
     std::error_code ec;
     constexpr double kBakeMaxRotDeg = 0.5;   // character tree maxes 0.13deg after the codec fixes
     const fs::path bakeTmp = stageDir / "anim_bake";
     fs::remove_all(bakeTmp, ec); fs::create_directories(bakeTmp, ec);
-    const auto dc = hky::anim::DecompileAnimation(abytes, bakeTmp, bones, unitPath.stem().string());
+    const auto dc = hky::anim::DecompileAnimation(abytes, bakeTmp, bones, unitPath.stem().string(), floatSlots);
     if (!dc.ok) { reason = dc.error; return AnimBakeOutcome::Skip; }   // incl. "not spline-compressed"
 
     /// @note A decompile that reported ok but left no animation.yaml is a Fail — never an empty unit counted as baked.
@@ -2041,16 +2044,19 @@ static AnimBakeOutcome BakeAnimationUnit(const std::vector<std::uint8_t>& abytes
     };
 
     /// @note The binding as a full map (an empty transformTrackToBoneIndices is the identity: track t -> bone t).
-    const auto bindingOf = [](const std::vector<std::uint8_t>& hkx, std::vector<int>& map, std::string& err) {
+    const auto bindingOf = [](const std::vector<std::uint8_t>& hkx, std::vector<int>& map, std::vector<int>& floatMap, std::string& err) {
         hky::anim::DecodedAnimation d;
         if (!hky::anim::DecodeAnimation(hkx.data(), hkx.size(), d, err)) return false;
         map.assign(static_cast<std::size_t>(d.numTracks), 0);
         for (int t = 0; t < d.numTracks; ++t)
             map[static_cast<std::size_t>(t)] = static_cast<std::size_t>(t) < d.trackToBone.size() ? d.trackToBone[static_cast<std::size_t>(t)] : t;
+        floatMap.assign(static_cast<std::size_t>(d.numFloatTracks), 0);
+        for (int t = 0; t < d.numFloatTracks; ++t)
+            floatMap[static_cast<std::size_t>(t)] = static_cast<std::size_t>(t) < d.floatTrackToSlot.size() ? d.floatTrackToSlot[static_cast<std::size_t>(t)] : t;
         return true;
     };
-    std::vector<int> sourceMap;
-    if (std::string berr; !bindingOf(abytes, sourceMap, berr)) { reason = "decode: " + berr; return AnimBakeOutcome::Skip; }
+    std::vector<int> sourceMap, sourceFloats;
+    if (std::string berr; !bindingOf(abytes, sourceMap, sourceFloats, berr)) { reason = "decode: " + berr; return AnimBakeOutcome::Skip; }
     if (!bones) {
         for (std::size_t t = 0; t < sourceMap.size(); ++t)
             if (sourceMap[t] != static_cast<int>(t)) {
@@ -2069,20 +2075,24 @@ static AnimBakeOutcome BakeAnimationUnit(const std::vector<std::uint8_t>& abytes
     try {
         const auto ref = hky::anim::AnimationYamlLoader::Load(bakeTmp / "animation.yaml");
         // fps ignored: ref carries numFrames. Compiled against the same rig the runtime compiles against.
-        const auto rc  = hky::anim::CompileAnimation(ref, 30, hky::codec::HKXHeader::SkyrimSE(), bones);
+        const auto rc  = hky::anim::CompileAnimation(ref, 30, hky::codec::HKXHeader::SkyrimSE(), bones, floatSlots);
         if (!rc.ok) { reason = "recompile: " + rc.error; return AnimBakeOutcome::Skip; }
 
         /// @note The binding gate: the names must carry the binding back to the source's exact indices.
         if (bones) {
-            std::vector<int> back;
+            std::vector<int> back, backFloats;
             std::string      berr;
-            if (!bindingOf(rc.bytes, back, berr)) { reason = "binding: recompiled clip does not decode: " + berr; return AnimBakeOutcome::Skip; }
+            if (!bindingOf(rc.bytes, back, backFloats, berr)) { reason = "binding: recompiled clip does not decode: " + berr; return AnimBakeOutcome::Skip; }
             if (back != sourceMap) {
                 std::size_t t = 0;
                 while (t < back.size() && t < sourceMap.size() && back[t] == sourceMap[t]) ++t;
                 reason = "binding: recompiled track " + std::to_string(t) + " binds bone " +
                          (t < back.size() ? std::to_string(back[t]) : std::string("-")) + ", the source bone " +
                          (t < sourceMap.size() ? std::to_string(sourceMap[t]) : std::string("-"));
+                return AnimBakeOutcome::Skip;
+            }
+            if (backFloats != sourceFloats) {
+                reason = "binding: recompiled float tracks bind other slots than the source's";
                 return AnimBakeOutcome::Skip;
             }
         }
@@ -2169,6 +2179,7 @@ BaseBuildResult buildBaseBundle(const MeshSource& src, const std::string& outHky
 
     hky::skeleton::RigIndex                    rigIndex;
     std::map<std::string, std::vector<std::string>> rigBones;   // skeleton serve key -> bone names (original case)
+    std::map<std::string, std::vector<std::string>> rigFloats;   ///< skeleton serve key -> float slot names
     {
         /// @note The listing is the source's (.hkx by extension); the kind peeks and the skeleton / project / character
         ///       reads then fan out, and every map is assembled afterwards in listing order.
@@ -2179,6 +2190,7 @@ BaseBuildResult buildBaseBundle(const MeshSource& src, const std::string& outHky
 
         std::vector<HkxKind>                                listedKind(listed.size(), HkxKind::Other);
         std::vector<std::optional<std::vector<std::string>>> skelBones(listed.size());
+        std::vector<std::vector<std::string>>                skelFloats(listed.size());
         ParallelFor(listed.size(), [&](std::size_t i) {
             std::vector<std::uint8_t> b;
             if (!readSource(listed[i].rel, b, nullptr)) return;
@@ -2188,6 +2200,7 @@ BaseBuildResult buildBaseBundle(const MeshSource& src, const std::string& outHky
             if (hky::skeleton::LoadSkeletonsFromHkx(b.data(), b.size(), sk, nullptr) && !sk.empty()) {
                 auto& names = skelBones[i].emplace();
                 for (const auto& bone : sk[0].bones) names.push_back(bone.name);
+                skelFloats[i] = std::move(sk[0].floatSlots);
             }
         });
 
@@ -2197,7 +2210,10 @@ BaseBuildResult buildBaseBundle(const MeshSource& src, const std::string& outHky
             if (kind != HkxKind::Other) sources.push_back({ listed[i].rel, listed[i].key.substr(7), kind });
             if (kind == HkxKind::Project)   projects[listed[i].key] = listed[i].rel;
             if (kind == HkxKind::Character) characters[listed[i].key] = listed[i].rel;
-            if (kind == HkxKind::Skeleton && skelBones[i]) rigBones[listed[i].key] = std::move(*skelBones[i]);
+            if (kind == HkxKind::Skeleton && skelBones[i]) {
+                rigBones[listed[i].key]  = std::move(*skelBones[i]);
+                rigFloats[listed[i].key] = std::move(skelFloats[i]);
+            }
         }
 
         // Every character's rig and every project's character list, read in parallel; RigIndex is then fed serially.
@@ -2239,13 +2255,17 @@ BaseBuildResult buildBaseBundle(const MeshSource& src, const std::string& outHky
 
     /// @note An animation's binding indices count the bones of the skeleton the game serves, in the boneorder shim's
     ///       order (vanilla's bones, then each skeleton mod's appended layer, then the rest): each rig's served names.
-    std::map<std::string, std::vector<std::string>> animBones;
+    ///       A float slot number past the skeleton's own list (a few vanilla clips) takes the shim's name for it.
+    std::map<std::string, std::vector<std::string>> animBones, animFloats;
     for (const auto& [rig, bones] : rigBones) {
         const auto*                     entry = hky::skeleton::FindBoneOrder(*sreg, rig);
         const std::vector<std::string>* known = nullptr;
         if (entry)
             if (const auto it = entry->roles.find("animation"); it != entry->roles.end()) known = &it->second;
         animBones[rig] = hky::skeleton::BindBoneOrder(known, bones);
+        auto& slots = animFloats[rig] = rigFloats[rig];
+        if (const auto* listed = hky::skeleton::FindRole(entry, hky::skeleton::kFloatSlotRole))
+            for (std::size_t k = slots.size(); k < listed->size(); ++k) slots.push_back((*listed)[k]);
     }
     /// @brief The rig a clip's tracks are named from: the runtime's rule (Resolver::BonesFor) — the first rig the clip
     ///        binds that has a skeleton, flagged when another rig it binds names its bones differently.
@@ -2253,6 +2273,7 @@ BaseBuildResult buildBaseBundle(const MeshSource& src, const std::string& outHky
     ///       crossbows) compile back to the source's exact indices.
     struct AnimRig {
         const std::vector<std::string>* names = nullptr;
+        const std::vector<std::string>* floats = nullptr;
         std::string                     rig;
         bool                            ambiguous = false;
     };
@@ -2263,7 +2284,7 @@ BaseBuildResult buildBaseBundle(const MeshSource& src, const std::string& outHky
         for (const std::string& rigKey : *rigs) {
             const auto t = animBones.find(rigKey);
             if (t == animBones.end()) continue;
-            if (!out.names) { out.names = &t->second; out.rig = rigKey; }
+            if (!out.names) { out.names = &t->second; out.floats = &animFloats.at(rigKey); out.rig = rigKey; }
             else if (t->second != *out.names) out.ambiguous = true;
         }
         return out;
@@ -2326,7 +2347,7 @@ BaseBuildResult buildBaseBundle(const MeshSource& src, const std::string& outHky
             }
             std::string reason;
             const AnimRig rig = animRigFor("meshes/" + s.relKey);
-            switch (BakeAnimationUnit(abytes, unit, scratch, reason, /*poseGate=*/true, rig.names)) {
+            switch (BakeAnimationUnit(abytes, unit, scratch, reason, /*poseGate=*/true, rig.names, rig.floats)) {
                 case AnimBakeOutcome::Ok:
                     ++nAnimOk;
                     if (rig.names) ++nAnimNamed;
@@ -2788,6 +2809,7 @@ static void PackageModAnimations(const Mo2Layout& mo2, const fs::path& plugins,
     ///       rig the shim does not list takes its skeleton unit's served order. No master readable = every clip keeps
     ///       track<N> (flagged where that can't name its binding).
     std::map<std::string, std::vector<std::string>> rigNames;   ///< rig unit key -> its bone names by index
+    std::map<std::string, std::vector<std::string>> rigSlots;   ///< rig unit key -> its float slot names by index, as rigNames
     hky::merge::LoadOrderDocument             rigDoc;
     {
         const auto* reg = hky::schema::SharedRegistry();
@@ -2801,6 +2823,8 @@ static void PackageModAnimations(const Mo2Layout& mo2, const fs::path& plugins,
             for (const auto& u : rigDoc.Units()) {
                 if (u.kind != hky::codec::HkyArchive::UnitKind::Skeleton) continue;
                 const auto* entry = hky::skeleton::FindBoneOrder(*reg, u.key);
+                if (const auto* listed = hky::skeleton::FindRole(entry, hky::skeleton::kFloatSlotRole)) rigSlots[u.key] = *listed;
+                else if (auto served = rigDoc.SkeletonFloatSlots(u.key)) rigSlots[u.key] = std::move(*served);
                 if (entry)
                     if (const auto role = entry->roles.find("animation"); role != entry->roles.end()) {
                         rigNames[u.key] = role->second;
@@ -2923,8 +2947,9 @@ static void PackageModAnimations(const Mo2Layout& mo2, const fs::path& plugins,
             }
             std::string reason;
             const auto* names = rigFor(PathKey(src.rel), out.rig, out.ambiguous);
+            const auto  slots = rigSlots.find(out.rig);
             switch (BakeAnimationUnit(bytes, bundle / fs::path(src.rel), stage / ("worker" + std::to_string(worker)), reason,
-                                      /*poseGate=*/false, names)) {
+                                      /*poseGate=*/false, names, names && slots != rigSlots.end() ? &slots->second : nullptr)) {
                 case AnimBakeOutcome::Ok:   out = { Res::Ok, reason, out.rig, out.ambiguous }; break;
                 case AnimBakeOutcome::Skip: out = { Res::Skip, reason }; break;
                 case AnimBakeOutcome::Fail: out = { Res::Fail, reason }; break;

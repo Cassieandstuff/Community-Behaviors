@@ -4,6 +4,7 @@
 #include <PluginLogger.h>
 
 #include <core/debug/Settings.h>
+#include <platform/profile/Hitch.h>
 #include <platform/profile/Profile.h>
 
 #include <algorithm>
@@ -101,6 +102,7 @@ namespace CB::platform::hooks {
             /// @brief The subscriber's zone (name = who, function = the hook); its address must stay put while zones
             ///        open at it, which holds from install on (the chain never changes).
             tracy::SourceLocationData zone;
+            std::uint32_t             slot = 0;   ///< the hitch watch's (profile::hitch), set at install
         };
 
         struct PointT final : detail::ChainBase {
@@ -126,6 +128,7 @@ namespace CB::platform::hooks {
         {
             if (at < s_count) {
                 CB_ZONE_AT(zone, &s_chain[at].zone);
+                const profile::hitch::Scope timed(s_chain[at].slot);
                 return s_chain[at].fn(Next{ at + 1 }, a...);
             }
             return s_original(a...);
@@ -141,6 +144,7 @@ namespace CB::platform::hooks {
             });
             if (subs.empty()) return false;
             std::stable_sort(subs.begin(), subs.end(), [](const Sub& l, const Sub& r) { return l.prio < r.prio; });
+            for (Sub& s : subs) s.slot = profile::hitch::Register(s.who, Self::name);
             s_chain = subs.data();
             s_count = static_cast<std::uint32_t>(subs.size());
             std::string why;

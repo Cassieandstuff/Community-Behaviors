@@ -24,5 +24,7 @@ namespace CB::platform::relay {
     /// @brief Point the core's warnings at the log and register the built-in primitive/function roster (Builtins.cpp).
     /// @note  Idempotent; installs no hook. Called at SKSEPluginLoad, before anything compiles an expression.
     void RegisterBuiltins();
+    /// @brief What IsMotionMatching asks; false for everyone until it is given. @note Safe from a static initializer.
+    void ProvideMotionMatching(bool (*asks)(const RE::Actor*));
 
 }  // namespace CB::platform::relay

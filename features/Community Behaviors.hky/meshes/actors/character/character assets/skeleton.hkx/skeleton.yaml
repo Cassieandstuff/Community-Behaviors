@@ -1,0 +1,3 @@
+id: animation
+class: hkaSkeleton
+floatSlots: ['Camera:Boom', 'Camera:Fov', 'Camera:ShoulderX', 'Camera:ShoulderZ']

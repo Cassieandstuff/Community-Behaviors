@@ -3,6 +3,7 @@
 #include <Common/Base/hkBase.h>
 #include <BSHavok/bhkCharProxyController.h>
 
+#include <hky/runtime/Physics.h>
 #include <hky/locomotion/Movement.h>
 #include <hky/locomotion/Pogo.h>
 #include <hky/locomotion/Slope.h>
@@ -103,10 +104,16 @@ namespace CB::feature::controller {
         };
         std::array<Capsule, 6> capsules{};
         int                    count = 0;
-        bool                   other = false;   ///< part of it is no capsule, or more capsules than fit
+        bool                   other = false;   ///< part of it is neither a capsule nor a convex hull, or more than fits
         float                  min[3]{}, max[3]{};   ///< its world AABB
+        static constexpr int   kPoints = 32, kEdges = 64;
+        std::array<std::array<float, 3>, kPoints> points{};   ///< convex-hull children's vertices, world space
+        int                    pointCount = 0;
+        std::array<std::array<std::uint8_t, 2>, kEdges> edges{};   ///< pairs of `points` that share two face planes
+        int                    edgeCount = 0;
     };
-    /// @brief Reads `hull`'s shape: a capsule, or a list shape's capsule children (nested lists walked).
+    /// @brief Reads `hull`'s shape: a capsule, a convex hull (vanilla's step-shaped hkCharControllerShape), or a list shape's enabled children
+    ///        (nested lists walked).
     HullShape ReadHullShape(const Hull& hull);
 
     /// @brief The squared horizontal distance from (x, y) to the hull's supporting axis: its centre, or for a long body
@@ -179,6 +186,10 @@ namespace CB::feature::controller {
     ///        steps the other end down); Airborne when neither is. Its hits are the fore end's.
     /// @pre Called where vanilla OnGround::Simulate calls PickObject: inside UpdatePhysics, outside the physics step.
     /// @param tag the caller, whose counters the rays land in.
+    /// @brief What parkour's queries see: what `self` collides with but for people, living or dead, what they carry, and the sensor
+    ///        volumes she walks through. A man leaning on a fence is neither its end nor somewhere to climb.
+    hky::physics::QueryFilter SceneryFilter(const ::hkpCollidable& self);
+
     FloorVerdict QueryFloor(platform::physics::QueryTag& tag, ::bhkCharacterController& ctrl, const Hull& hull, const FloorTunables& t = {});
     /// @brief Where the floor query casts ray `i` (0 = the axis, 1-8 = the ring at the perch radius), Havok units; for a
     ///        long body, under its fore end, or its hind end with `hind`.
@@ -197,11 +208,11 @@ namespace CB::feature::controller {
     /// @brief The verdict last published for `ctrl`; false when none is.
     bool PublishedVerdict(const ::bhkCharacterController& ctrl, FloorVerdict& out);
 
-    /// @brief How much a ground of normal z `groundNz` holds the character up, 0-1: 1 up to [Character] fSlidePullStart
-    ///        degrees (default 5) below the controller's max slope (acos WalkableZ), easing to 0 at fSlidePullFull
-    ///        degrees (default 10) past it.
+    /// @brief How much a ground of normal z `groundNz` holds the character up, 0-1: 1 up to CBMotionModifier's
+    ///        slidePullStart degrees (default 5) below the controller's max slope (acos WalkableZ), easing to 0 at its
+    ///        slidePullFull degrees (default 10) past it.
     /// @note Why a number and not a threshold: a hard walkable/too-steep line gave two movement models a degree apart
-    ///       (and needed a hysteresis delay on rough ground); the slide below scales with it instead.
+    ///       (and needed a hysteresis delay on rough ground); the legs' push scales with it instead.
     float Support(const ::bhkCharacterController& ctrl, float groundNz);
 
     /// @brief The ground of `v` as the engine's slope helpers read it.
@@ -210,23 +221,16 @@ namespace CB::feature::controller {
         return { v.ground == Ground::Grounded, v.support, v.groundNx, v.groundNy, v.groundNz };
     }
 
-    /// @brief locomotion::SlideStep on the ground of `v`.
-    inline void SlideStep(const FloorVerdict& v, float gx, float gy, float gz, float& sx, float& sy, float dt)
-    {
-        hky::locomotion::SlideStep(SurfaceOf(v), gx, gy, gz, sx, sy, dt);
-    }
-
     /// @brief locomotion::SlopeRise on the ground of `v`.
     inline float SlopeRise(const FloorVerdict& v, float dx, float dy) { return hky::locomotion::SlopeRise(SurfaceOf(v), dx, dy); }
 
     using hky::locomotion::kSlopeSpeedHalflife;
 
-    /// @brief locomotion::SlopeSpeedScale on the ground of `g`, with settings.ini [Character] fSlopeSpeedDown and
-    ///        fSlopeSpeedUp (defaults 1.0 and 0.5), read once.
+    /// @brief locomotion::SlopeSpeedScale on the ground of `g`, with SlopeTuning.
     float SlopeSpeedScale(const FloorVerdict& g, float dirX, float dirY);
 
-    /// @brief settings.ini [Character] fSlopeSpeedDown and fSlopeSpeedUp, read once.
-    const hky::locomotion::Tuning& SlopeTuning();
+    /// @brief The player's CBMotionModifier slopeSpeedDown and slopeSpeedUp (defaults 1.0 and 0.5).
+    hky::locomotion::Tuning SlopeTuning();
 
     /// @brief locomotion::SlopeSpeedScale on the ground of `g` with `tuning` (SlopeTuning, reshaped by the movement rules).
     inline float SlopeSpeedScale(const FloorVerdict& g, float dirX, float dirY, const hky::locomotion::Tuning& tuning)
@@ -244,17 +248,16 @@ namespace CB::feature::controller {
         hky::locomotion::JumpLaunch(SurfaceOf(g), hx, hy, speed, ox, oy, oz);
     }
 
-    /// @brief locomotion::ClipUphill on the ground of `v`.
-    inline void ClipUphill(const FloorVerdict& v, float& dx, float& dy) { hky::locomotion::ClipUphill(SurfaceOf(v), dx, dy); }
-
     /// @brief What the ground states hand the predictor each step.
     struct GroundNote {
-        float slideX = 0, slideY = 0;   ///< the slide velocity (Havok units/s, horizontal)
         float jumpIn    = -1;           ///< seconds until a pending ground jump launches (its wind-up), -1 for none
         float jumpSpeed = 0;            ///< that launch's vertical speed (Havok units/s) from the ground now under the feet
         bool  pogo     = false;         ///< the pogo held the feet this step (Grounded under char_pogo)
         float pogoRate = 0;             ///< its correction rate (Havok units/s): in the body's velocity, never its own
         float pogoDz   = 0;             ///< the floor it holds the feet to, above the feet as this step leaves them (Havok units)
+        bool  carries  = false;         ///< `goes` is told
+        bool  inAir    = false;
+        std::array<float, 3> goes{};    ///< her momentum (hky Momentum), Havok units/s
     };
     void PublishGroundNote(const ::bhkCharacterController& ctrl, const GroundNote& note);
     /// @brief The note last published for `ctrl`; false when none is.

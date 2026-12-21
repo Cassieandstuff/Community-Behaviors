@@ -4,6 +4,7 @@
 
 #include "Bindings.h"
 
+#include <platform/profile/Hitch.h>
 #include <platform/classes/ClassRegistry.h>
 #include <platform/game/Character.h>
 
@@ -60,6 +61,7 @@ namespace CB::feature::dynamic {
 
     void DynamicReferenceGenerator::activate(const ::hkbContext& context)
     {
+        CB_HITCH("DynamicReferenceGenerator::activate");
         Release(std::exchange(m_ticket, 0));
         RE::Actor*          actor = platform::game::ActorOf(context.m_character);
         const std::uint32_t id    = actor ? actor->GetFormID() : 0;
@@ -123,6 +125,7 @@ namespace CB::feature::dynamic {
     void DynamicReferenceGenerator::generate(const ::hkbContext& context, const ::hkbGeneratorOutput** activeChildrenOutput,
                                              ::hkbGeneratorOutput& output, ::hkReal timeOffset)
     {
+        CB_HITCH("DynamicReferenceGenerator::generate");
         (void)context;
         (void)timeOffset;
         if (m_running && activeChildrenOutput && activeChildrenOutput[0] && &output != activeChildrenOutput[0])

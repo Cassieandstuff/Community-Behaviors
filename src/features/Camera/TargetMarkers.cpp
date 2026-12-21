@@ -2,14 +2,7 @@
 
 #include "TargetMarkers.h"
 
-/// @note TrueHUD's header is vendored as published; its inline RequestPluginAPI calls GetModuleHandle with a narrow
-///       string, which CB's UNICODE build maps to the wide function. The macro is pointed at the narrow one for it alone.
-#pragma push_macro("GetModuleHandle")
-#undef GetModuleHandle
-#define GetModuleHandle GetModuleHandleA
-#include <external/TrueHUD/TrueHUDAPI.h>
-#pragma pop_macro("GetModuleHandle")
-
+#include <platform/hud/TrueHud.h>
 #include <platform/startup/Startup.h>
 
 #include <atomic>
@@ -25,11 +18,10 @@ namespace CB::feature::camera::markers {
 
     namespace {
 
-        /// @brief CB's widget type with TrueHUD ('CBTM'); unique within this plugin's widgets.
-        constexpr std::uint32_t kWidgetType = 0x4342544D;
-        /// @brief Relative to Data/Interface, where BUILDER stages swf/CB_TargetMarkers.
-        constexpr std::string_view kSwf    = "CommunityBehaviors/CB_TargetMarkers.swf";
-        constexpr std::string_view kSymbol = "CB_TargetMarker";
+        namespace hud = CB::platform::hud;
+
+        constexpr std::uint32_t    kWidgetType = hud::kTargetMarker;
+        constexpr std::string_view kSymbol     = "CB_TargetMarker";
         /// @brief Seconds without a Show before every marker counts as gone.
         constexpr double kStale = 0.25;
         /// @brief Game units between the top of the actor's bounds and the chevron's tip.
@@ -42,7 +34,7 @@ namespace CB::feature::camera::markers {
         TRUEHUD_API::IVTrueHUD1* g_api = nullptr;
         SKSE::PluginHandle       g_handle = static_cast<SKSE::PluginHandle>(-1);   ///< SKSE's invalid handle until Connect
         bool                     g_ownsTarget = false;   ///< TrueHUD's target control was ours to take
-        std::atomic<bool>        g_ready{ false };       ///< the swf loaded and the widget type registered
+        bool                     g_broken     = false;   ///< markers never attached: off (main thread)
         std::atomic<bool>        g_attached{ false };    ///< a marker reached Initialize: the symbol exists
         RE::ActorHandle          g_target;               ///< what TrueHUD's target was last set to (main thread)
         std::uint32_t            g_nextId = 0;           ///< widget IDs never repeat: a fading marker keeps its own
@@ -165,32 +157,17 @@ namespace CB::feature::camera::markers {
             int             _shownLeaving = -1;
         };
 
-        /// @brief kDataLoaded: TrueHUD's API, its target control, and CB's widget library. Absent TrueHUD, nothing.
+        /// @brief kDataLoaded: TrueHUD's API (CB's widget library comes with it) and its target control. Absent
+        ///        TrueHUD, nothing.
         void Connect()
         {
-            if (!::GetModuleHandleW(L"TrueHUD.dll")) {
-                LOG_INFO("target markers: TrueHUD is not installed; off");
-                return;
-            }
-            g_api = static_cast<TRUEHUD_API::IVTrueHUD1*>(TRUEHUD_API::RequestPluginAPI(TRUEHUD_API::InterfaceVersion::V1));
-            if (!g_api) {
-                LOG_WARN("target markers: TrueHUD.dll is loaded but gave no API; off");
-                return;
-            }
-            g_handle = SKSE::GetPluginHandle();
+            g_api = hud::Api();
+            if (!g_api) return;
+            g_handle = hud::Handle();
             const TRUEHUD_API::APIResult control = g_api->RequestTargetControl(g_handle);
             g_ownsTarget = control == TRUEHUD_API::APIResult::OK || control == TRUEHUD_API::APIResult::AlreadyGiven;
             if (!g_ownsTarget)
                 LOG_INFO("target markers: another plugin controls TrueHUD's target; CB marks targets but leaves it alone");
-            g_api->LoadCustomWidgets(g_handle, kSwf, [](TRUEHUD_API::APIResult result) {
-                if (result != TRUEHUD_API::APIResult::OK) {
-                    LOG_WARN("target markers: TrueHUD could not load Interface/{}; off", kSwf);
-                    return;
-                }
-                g_api->RegisterNewWidgetType(g_handle, kWidgetType);
-                g_ready.store(true, std::memory_order_release);
-                LOG_INFO("target markers: TrueHUD loaded Interface/{}", kSwf);
-            });
         }
 
         [[maybe_unused]] const bool s_connect = platform::startup::OnDataLoaded(&Connect, "target markers");
@@ -209,7 +186,7 @@ namespace CB::feature::camera::markers {
                 g_target = want;
             }
         }
-        if (!g_ready.load(std::memory_order_acquire)) return;
+        if (g_broken || !hud::WidgetsReady()) return;
 
         std::vector<std::shared_ptr<Marker>> added;
         {
@@ -232,8 +209,8 @@ namespace CB::feature::camera::markers {
         }
         for (const std::shared_ptr<Marker>& m : added) {
             if (!g_attached.load(std::memory_order_relaxed) && ++g_unattached > kAttachTries) {
-                g_ready.store(false, std::memory_order_relaxed);
-                LOG_ERROR("target markers: TrueHUD never attached '{}' from Interface/{}; off", kSymbol, kSwf);
+                g_broken = true;
+                LOG_ERROR("target markers: TrueHUD never attached '{}' from Interface/{}; off", kSymbol, hud::kWidgetsSwf);
                 return;
             }
             g_api->AddWidget(g_handle, kWidgetType, m->_widgetID, kSymbol, m);

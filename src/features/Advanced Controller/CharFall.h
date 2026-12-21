@@ -10,7 +10,8 @@
 ///        CB's EnterGrounded does. So the fall start is the whole policy.
 /// @note  The rules, while CB runs the controller:
 ///        - leaving the ground (walking off, a requested InAir) re-bases at the current height with no forgiveness;
-///        - a jump launch re-bases at the launch height with the launch's forgiveness (0 for every launch today);
+///        - a jump launch re-bases at the launch height with the launch's forgiveness (0 for every launch but the
+///          charge jump's, which forgives its own rise);
 ///        - Rebase below re-bases in the air at the current height: the fall so far is forgiven;
 ///        - in the air the apex follows the height while it rises, as vanilla InAir does (0x140f01f40); the drop is
 ///          counted from `apex - forgiveness`, and the forgiveness holds until the next re-base;

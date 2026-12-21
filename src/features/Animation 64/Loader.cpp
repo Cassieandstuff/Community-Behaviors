@@ -16,10 +16,15 @@
 
 #include <intrin.h>
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <mutex>
+#include <vector>
 
 /// @file
 /// @brief The clip loader's index path at 64 bits: AnimationFileManagerSingleton's slots (AE 1.6.1170: onFileReady
@@ -82,6 +87,8 @@ namespace CB::feature::widen {
         }
 
         void* EntryDB() { return *reinterpret_cast<void**>(hooks::engine::Resolve(hooks::engine::AnimEntryDB_Singleton)); }
+
+        ::IAnimationClipLoader* ClipLoader() { return ::g_animationClipLoader; }
 
         /// @brief Sets the thread's task tag to the animation loader's (0x3a) for the scope, as every vanilla slot does.
         class LoaderTaskScope {
@@ -368,7 +375,6 @@ namespace CB::feature::widen {
 
         using OffsetAccess = ::hkExtensionAccess<::BSOffsetAnimationGenerator>;
 
-        ::IAnimationClipLoader* ClipLoader() { return ::g_animationClipLoader; }
 
         /// @return the offset clip's binding index, -1 without one (vanilla passes hkUint16(-1)).
         std::int64_t OffsetIndex(::BSOffsetAnimationGenerator* gen)
@@ -437,6 +443,124 @@ namespace CB::feature::widen {
             Bind(characterData, index, nullptr, &entry);
             game::AnimEntry_Release(entry);
         }
+    }
+
+    namespace {
+
+        /// @brief The session's held animations (HoldResident).
+        struct Residency {
+            struct Pending {
+                CrcTriple                             triple{};
+                std::chrono::steady_clock::time_point asked{};
+                int                                   asks = 0;   ///< times queued with the clip loader
+            };
+            std::mutex                            lock;
+            std::vector<CrcTriple>                known;     ///< every triple ever handed in, held or pending
+            std::vector<Pending>                  pending;   ///< asked for, not loaded yet
+            std::vector<void*>                    held;      ///< one reference each, never released
+            std::chrono::steady_clock::time_point since{};   ///< when the current batch began (the log's load time)
+            std::atomic<bool>                     busy{ false };   ///< pending is not empty
+        };
+        Residency& Resident()
+        {
+            static Residency r;
+            return r;
+        }
+
+        /// @brief Seconds a queued animation waits before it is queued again (and named in the log).
+        constexpr double kResidentRetry = 10.0;
+        /// @brief The hold's requests in the clip loader's queue at once.
+        /// @note  Why a window: the queue streams one file at a time for every character; 734 queued at once would make
+        ///        a clip some character needs now wait behind all of them.
+        constexpr int kResidentInFlight = 4;
+
+        bool ResidencyAvailable()
+        {
+            static const bool ok = hooks::engine::Available(hooks::engine::AnimEntryDB_Singleton) &&
+                                   hooks::engine::Available(hooks::engine::AnimEntryDB_FindLoaded) &&
+                                   hooks::engine::Available(hooks::engine::AnimEntry_Release) &&
+                                   hooks::engine::Available(hooks::engine::AnimationFileManager_QueueRequest) &&
+                                   hooks::engine::Available(hooks::engine::AnimationFileManager_PumpQueue) &&
+                                   hooks::engine::Available(hooks::engine::AnimationFileManager_ReleaseCached);
+            return ok;
+        }
+
+        /// @pre `r.lock` held.
+        /// @note An EntryDB request alone streams nothing (measured: 734 asked, none loaded in 18 minutes but the clips that
+        ///       played); the files stream through the clip loader's queue, which the loader's own slots pump. The hold
+        ///       queues a few at a time and pumps it too. Once it holds its own reference to a loaded file it drops the
+        ///       queue's cache use, as the loader's load slot does after binding.
+        void PumpLocked(Residency& r)
+        {
+            if (r.pending.empty()) return;
+            ::IAnimationClipLoader* const manager = ClipLoader();
+            if (!manager) return;
+            LoaderTaskScope task;
+            void* const     db  = EntryDB();
+            const auto      now = std::chrono::steady_clock::now();
+            RE::BSSpinLock& lock = ManagerLock(manager);
+            lock.Lock();
+            game::AnimationFileManager_PumpQueue(manager);
+            int inFlight = 0;
+            for (const Residency::Pending& p : r.pending) inFlight += p.asks > 0;
+            std::erase_if(r.pending, [&](Residency::Pending& p) {
+                void* entry = nullptr;
+                if (game::AnimEntryDB_FindLoaded(db, &p.triple, &entry) && entry) {
+                    r.held.push_back(entry);
+                    if (p.asks > 0) game::AnimationFileManager_ReleaseCached(manager, &p.triple);
+                    return true;
+                }
+                const bool stale = p.asks > 0 && std::chrono::duration<double>(now - p.asked).count() >= kResidentRetry;
+                if ((p.asks == 0 && inFlight < kResidentInFlight) || stale) {
+                    if (stale && p.asks == 1)
+                        LOG_WARN("{}: animation {:08X}/{:08X}/{:08X} still not loaded {:.0f} s after it was queued; queueing again", kWho,
+                                 p.triple.path, p.triple.file, p.triple.ext, kResidentRetry);
+                    inFlight += p.asks == 0;
+                    game::AnimationFileManager_QueueRequest(manager, &p.triple);
+                    p.asked = now;
+                    ++p.asks;
+                }
+                return false;
+            });
+            game::AnimationFileManager_PumpQueue(manager);
+            lock.Unlock();
+            if (r.pending.empty()) {
+                LOG_INFO("{}: {} animation(s) held resident for the session (this batch in {:.2f} s)", kWho, r.held.size(),
+                         std::chrono::duration<double>(now - r.since).count());
+                r.busy.store(false, std::memory_order_release);
+            }
+        }
+
+    }  // namespace
+
+    std::size_t HoldResident(const ::hkbContext& context, const std::int64_t* indices, std::size_t count)
+    {
+        if (!ResidencyAvailable()) return 0;
+        void* characterData = CharacterDataOf(context);
+        if (!characterData) return 0;
+        Residency&       r = Resident();
+        std::scoped_lock lock(r.lock);
+        std::size_t      added = 0;
+        for (std::size_t i = 0; i < count; ++i) {
+            const CrcTriple t = *TripleAt(characterData, indices[i]);
+            if (t.Empty() || std::any_of(r.known.begin(), r.known.end(), [&](const CrcTriple& k) { return t.Same(&k); })) continue;
+            r.known.push_back(t);
+            if (r.pending.empty()) r.since = std::chrono::steady_clock::now();
+            r.pending.push_back({ t });
+            ++added;
+        }
+        if (added > 0) {
+            r.busy.store(true, std::memory_order_release);
+            PumpLocked(r);
+        }
+        return added;
+    }
+
+    void PumpResident()
+    {
+        Residency& r = Resident();
+        if (!r.busy.load(std::memory_order_acquire)) return;
+        if (std::unique_lock lock(r.lock, std::try_to_lock); lock) PumpLocked(r);
     }
 
 }  // namespace CB::feature::widen

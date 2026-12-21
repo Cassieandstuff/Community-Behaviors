@@ -33,7 +33,7 @@
 /// @note Ported from the matched bhkCharProxyController::processConstraintsCallback (CB-SDK's Bethesda tree), with
 ///       the spec's rules in place of its per-contact walkability, TryStep and wall planes: blocking follows the
 ///       contact normal only (M1/M2) and walkability comes from one floor query per callback. No wall planes: a steep
-///       face blocks along its own normal, and the ground states' grip (their slide and uphill clip) is what keeps the
+///       face blocks along its own normal, and the ground states' grip (their slide) is what keeps the
 ///       character off it; a vertical plane once met a ledge lip's sloped one in a horizontal line and hung a jump
 ///       there. Its gameplay side effects (hurtful
 ///       bodies, character pushes and collision handler, footstep material, support body, orientation controller, the
@@ -265,7 +265,7 @@ namespace CB::feature {
             ///       position) are the ones it is "on": they carry the anti-creep friction, the footstep material, the
             ///       support body and the orientation controller's notice, as Bethesda's walkable contacts did.
             /// @note The anti-creep friction scales with the verdict's support, so near the max slope it no longer holds
-            ///       the body against the slide velocity it is meant to give way to.
+            ///       the body against the slide it is meant to give way to.
             int support = 0;
             if (supported) {
                 for (int i = 0; i < numPoints; i++) {

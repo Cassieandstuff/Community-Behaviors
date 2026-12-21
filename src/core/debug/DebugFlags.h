@@ -120,13 +120,77 @@ namespace CB::core::debug {
           "Airborne from the floor query (landing, stick-to-floor, gravity, jump launch, air control, velocity "
           "springs). Grounded means any ground under the feet: the player lands on it, and jumps from it while it is walkable. How "
           "much it holds them up is its support, easing from 1 at fSlidePullStart degrees (default 5) below the max "
-          "slope to 0 at fSlidePullFull degrees (default 10) past it; as it drops, a slide velocity drags the player "
-          "downhill and the uphill part of their steering is cut. Rising off the ground, landing and sticking to it are "
+          "slope to 0 at fSlidePullFull degrees (default 10) past it; as it drops, her legs push less against "
+          "gravity, which carries her downhill once they cannot hold her, stick or no stick. Rising off the ground, landing and sticking to it are "
           "judged against the slope, not the world. A jump from the ground winds up for fJumpWindup seconds (default "
           "0.033) while the player keeps moving, then launches with the whole ground velocity (the run's slope "
           "momentum kept) plus a full-height push off the ground: straight up running uphill, along the ground's "
           "normal running downhill (as Sonic jumps); walking off meanwhile launches at once. Requires bStateWrapper. "
           "Unproven in game." },
+        { "char_turn_solve", FlagKind::IniBool, "Character", "bTurnSolve", false, false,
+          "Turn solve",
+          "Moving, the velocity turns toward the stick by one unwrapped error (stick and camera together) instead of the "
+          "carve's way-round latch and cone: a spin still circles, a camera turned against a held thumb turns the "
+          "character the camera's way. It pivots when braking through beats arcing round by 0.05 s, once the "
+          "stick has settled. Unproven in game." },
+        { "char_solved_launch", FlagKind::IniBool, "Character", "bSolvedLaunch", false, false,
+          "Solved launches",
+          "For the player under bGroundStates: running at a fence or a low wall the jump can clear, the jump leaves at the "
+          "spot and speed whose arc clears the top by fLaunchClearance (default 6 units): a press up to fJumpWindup early "
+          "is held for that spot. With the stick held straight at one for a moment, at any gait, she vaults it with no press, up to "
+          "100 units high (fLaunchAutoSpeed=0 = never); what her step height walks up is never vaulted. Nothing taller is touched. "
+          "Unproven in game." },
+        { "char_parkour", FlagKind::IniBool, "Character", "bParkour", true, true,
+          "Parkour (beams)",
+          "For the player under bGroundStates: on a top too thin to walk about on (a fence, a beam, a post) she moves along "
+          "its middle and stops at its ends. Jump goes up onto a fence close in front, with no stick the one she faces, and off "
+          "a beam to the next place that way; with the stick held at the next foothold a moment she steps to it by herself, at "
+          "any gait, but never onto what her step height walks up. Holding Left Attack (bCarefulTrigger) and pushing off a side or "
+          "an end takes her down it; on a ledge, with the stick away from the wall, it lets go. Runs the affordance ring. "
+          "Unproven in game." },
+        { "char_careful", FlagKind::IniBool, "Character", "bCarefulTrigger", true, false,
+          "Left trigger: careful",
+          "For the player with her weapons away: holding Left Attack she walks, and a press of Jump off a top or a ledge takes the next "
+          "thing there is, not the leap that carries her on fastest. Pushing into an edge with it held takes her down it (to a hang "
+          "where the fall is long); on a ledge, with the stick away from the wall, she lets go. Left Attack no longer draws the "
+          "weapons then; Ready Weapon does." },
+        { "char_free_foot", FlagKind::IniBool, "Character", "bFreeFoot", true, false,
+          "Parkour: lands on the free foot",
+          "A jump comes down on the other foot than it pushed off with, as a stride does: the pose search is told when a foot is to come down, and "
+          "which. Needs an Advanced Locomotion with contact channels. Unproven in game." },
+        { "char_run_over", FlagKind::IniBool, "Character", "bRunOver", true, false,
+          "Parkour: runs over low things",
+          "For the player under bParkour: with the stick held at a low top in her way for a moment, at any gait, she goes on to it by herself "
+          "(a rock, a low fence, up to about knee high), on from one to the next, and off again with the speed she had. What her step height "
+          "walks up (a kerb) is walked, never strided on to. Unproven in game." },
+        { "char_through", FlagKind::IniBool, "Character", "bThrough", true, false,
+          "Parkour: through openings",
+          "For the player under bParkour: running straight at an opening she is too tall for, over an edge at her waist (a market stall, a "
+          "window), with the stick held at it for a moment, she rolls through it and drops off the far side. Any gait from a run. "
+          "Unproven in game." },
+        { "char_npc_pursuit", FlagKind::IniBool, "Character", "bNpcPursuit", true, false,
+          "NPCs follow their paths",
+          "A managed NPC walking its path heads for a point ahead along it, further the faster it goes, and slows before a bend for what "
+          "the bend lets its body take, rather than straight at the path's next point (which its acceleration carried it past: the drunken "
+          "walk). Off: the engine's own aim. Unproven in game." },
+        { "char_hang_graph", FlagKind::IniBool, "Character", "bHangByGraph", true, false,
+          "Parkour: her hang through the graph",
+          "For the player under bParkour: her catch, her hang and going along a hold play through Advanced Locomotion's step states "
+          "(TR_StepLeap, TR_OnCatch), as an NPC's do, her body still carried by the coded hang. Off: the coded hang's own clips (TR_Hang). "
+          "Unproven in game." },
+        { "char_leap_on", FlagKind::IniBool, "Character", "bLeapOn", true, false,
+          "Parkour: leaps on by herself",
+          "For the player under bParkour: hanging from a hold with the stick held on where no hand gets any further, she leaps to the "
+          "next hold that way as if Jump were pressed. Off, each leap takes a press. Unproven in game." },
+        { "char_affordances", FlagKind::IniBool, "Character", "bAffordances", false, false,
+          "Affordance ring",
+          "For the player: what the world offers near the predicted path (fences and tops, each a ledge's whole front "
+          "edge), found by one traversal check a physics step along the path's legs in turn, kept while it is confirmed "
+          "and near. On with bSolvedLaunch too, whose probe adds to it. Nothing reads it yet but the HUD." },
+        { "char_debug_affordances", FlagKind::IniBool, "Character", "bDebugAffordances", false, false,
+          "Paint affordances",
+          "With bDebugHud: every record in the affordance ring painted orange (its front edge, rails back across its "
+          "top, a fence's back edge), fading as it goes unconfirmed." },
         { "char_planes", FlagKind::IniBool, "Character", "bPlanes", false, false,
           "Constraint planes",
           "Step 4 of the character controller spec: for the player, the proxy's constraint planes follow the spec's "
@@ -144,12 +208,6 @@ namespace CB::core::debug {
           "walkable ray nearest the feet (ledges, rails). A capsule hull keeps its top: its bottom moves up, and its "
           "height and radius come from the character file (characterControllerInfo) when it states them; any other hull "
           "(the horse's) floats whole, its top rising too. Unproven in game." },
-        { "char_variable_jump", FlagKind::IniBool, "Character", "bVariableJump", false, false,
-          "Variable jump height",
-          "For the player under bGroundStates: releasing Jump early cuts the jump short. iJumpMode=1 (default) "
-          "rises under fJumpReleaseGravity x gravity once released; iJumpMode=2 picks a short hop "
-          "(fShortHopFraction of the full height) when released within fShortHopWindow seconds of the press, else a "
-          "full hop. Holding Jump always reaches vanilla's height. Unproven in game." },
         { "adv_input", FlagKind::IniBool, "Input", "bAdvancedInput", false, false,
           "Advanced Input",
           "CB reads every input event before the game does (the dispatch in PollInputDevices) into its own buffer: "
@@ -164,6 +222,34 @@ namespace CB::core::debug {
           "AD_Dodge with AD_Direction (int, 0 = N, 1-8 = F, FR, R, BR, B, BL, L, FL) and AD_Angle (degrees clockwise "
           "from the facing); it waits while the graph's AD_IsDodging is true. Nothing plays until a graph answers "
           "AD_Dodge. Needs bAdvancedInput; the sprint tap needs bMovementModel. AE only. Unproven in game." },
+        { "shout_movement", FlagKind::IniBool, "Shouts", "bShoutMovement", false, false,
+          "Shouts in movement",
+          "The switch for every shout use in CB's movement (the charge jump today); each use has its own switch too. "
+          "Unproven in game." },
+        { "shout_charge_jump", FlagKind::IniBool, "Shouts", "bChargeJump", false, false,
+          "Whirlwind Sprint charge jump",
+          "For the player under bGroundStates and bShoutMovement: landing with Jump held, and holding it "
+          "fChargeJumpDelay seconds more (default 3), charges a launch straight up, "
+          "if two or more of Whirlwind Sprint's words are unlocked (it need not be equipped, and no shout timer runs). "
+          "Wuld comes as the charge starts, Nah at lock 1 (fChargeJumpLock1 of fChargeJumpTime), Kest at lock 2 "
+          "(fChargeJumpTime seconds, with Kest unlocked); the launch fires the reached word's spell, sound and "
+          "imagespace. Releasing before lock 2 gives the Nah launch, half of "
+          "fChargeJumpHeight game units (fChargeJumpHoldMin of it released at once, all of it at the top of the hold); "
+          "lock 2 gives all of it, times the graph's fJumpChargeScale. Falling back to the launch height does no fall "
+          "damage. The graph sees fJumpChargeMeter, iJumpChargeWord, iJumpChargeWordMax, bJumpChargeApex, "
+          "fJumpTimeToApex, fJumpVelocityZ and the events JumpChargeStart / Lock / Launch / Cancel / Apex; the charge "
+          "plays on the shout layer (iCBShout 1, fShoutUpper and fShoutLegs eased over fShoutBlendTime). The player "
+          "says vanilla's own lines: Wuld as the charge starts, Nah or Nah Kest at the launch. Unproven in game." },
+        { "thuum_pool", FlagKind::IniBool, "Shouts", "bThuumPool", false, false,
+          "Thu'um pool",
+          "Under bShoutMovement: vanilla's shout cooldown becomes a pool. Each shout adds its cooldown to a debt "
+          "instead of replacing the timer, and you may shout while the debt is under the pool's capacity: "
+          "fThuumCapacityBase seconds plus fThuumCapacityPerSoul per dragon soul collected (the misc stat, so spending "
+          "souls on words loses nothing), up to fThuumCapacityMax. The debt drains faster the longer no shout is used "
+          "(fThuumRegenRamp per second); once the pool has emptied, that ramp grows fThuumDepletedPenalty times as fast "
+          "until it is full; an emptied pool stays empty fThuumDepletedHold seconds first. The compass's shout meter "
+          "shows what is left. A charge jump's launch adds the cooldown of the words it reached. The pool is full "
+          "after a load. Unproven in game." },
         { "camera_rules", FlagKind::IniBool, "Camera", "bCameraRules", true, true,
           "Camera rules",
           "The rule files in SKSE/Plugins/Community Behaviors/Camera/*.json reshape CB's camera while their Animation Relay "
@@ -237,7 +323,8 @@ namespace CB::core::debug {
           "Human NPCs on the Advanced Controller",
           "Every race with the NPC keyword is built on the proxy controller, and each NPC in high process runs the player's "
           "movement model, ground layer and predictor, with its AI package's movement frame in place of the stick. With "
-          "bMotionMatching on, those whose graph has the add-on also motion match. Creatures stay vanilla. Read once as the "
+          "bMotionMatching on, those whose graph has the add-on also motion match, and the AI's canned turns at the start "
+          "and end of a path stay out of their way. Creatures stay vanilla. Read once as the "
           "game starts: changing it needs a restart. An experiment: costly, and unproven in game." },
         { "char_sprint_free_out_of_combat", FlagKind::IniBool, "Character", "bSprintNoDrainOutOfCombat", true, true,
           "Free sprinting out of combat",
@@ -283,8 +370,9 @@ namespace CB::core::debug {
           "switch is dead-blended over the switches still blending (up to 4 at once): the old clip's pose coasts at its "
           "velocity, slowing with an MM_BlendDecay halflife (default 0.1 s), while the new one blends in over "
           "MM_BlendTimeGround seconds (default 0.2), MM_BlendTimeLand just landed (0.2), MM_BlendTimeJump rising in the "
-          "air (0.15) or MM_BlendTimeAir (0.2); 0 = hard cuts. The root takes the new pose at once, the legs and feet in "
-          "0.3 of the time. A pick's stretch of motion stays banned for MM_ReselectTime seconds (default 0.3). Without "
+          "air (0.15) or MM_BlendTimeAir (0.2); 0 = hard cuts. The root takes the new pose at once; the bones the search "
+          "matches on (the feature channels' bone sets: the feet and the pelvis) and every bone up their parent chains in "
+          "0.3 of the time, the rest in all of it. A pick's stretch of motion stays banned for MM_ReselectTime seconds (default 0.3). Without "
           "the add-on it does nothing. Prototype." },
         { "foot_ik", FlagKind::IniBool, "FootIk", "bEnable", false, false,
           "FABRIK foot IK",
@@ -306,10 +394,25 @@ namespace CB::core::debug {
           "Foot IK: ground tilt",
           "With bEnable: a creature with a hind and a fore anchor tilts toward the slope between its hind and fore hooves "
           "at the graph's align gain (through vanilla's channel into the controller's pitch). Off = vanilla's tilt." },
+        { "hand_ik", FlagKind::IniBool, "HandIk", "bEnable", false, false,
+          "Hand IK and root docking",
+          "CBHandIkModifier: each enabled hand reaches for its bound target, its arm (the character data's "
+          "handIkDriverInfo: shoulder, elbow, wrist) solved with FABRIK after foot IK, fading in and out; with a "
+          "dockWeight the root also travels over dockDuration so the hands land, while the graph drives the actor "
+          "(bAnimationDriven / bIsSynced). Characters without foot IK data get no arm solve yet. Logs each character's "
+          "arms once. Off = the modifier does nothing. Unproven in game." },
         { "runtime_trace", FlagKind::IniBool, "Debug", "bRuntimeTrace", false, false,
           "Runtime graph-variable trace",
           "Log live behavior-graph variable values (the classes/vars a debug/*.yaml probe names via its "
           "watch: list) per-frame ON CHANGE to a greppable file." },
+        { "float_slots", FlagKind::IniBool, "Debug", "bFloatSlots", false, false,
+          "Animation float slots",
+          "Log every float slot of the player's skeleton (its name and value, - when no clip writes it) when one changes, "
+          "at most four times a second. Third person only." },
+        { "hitch_watch", FlagKind::IniBool, "Debug", "bHitchWatch", true, true,
+          "Hitch watch",
+          "Times every hook subscriber and the background workers. Once a second in which a frame took over 50 ms, the log names "
+          "what the plugin spent and by whom; once a minute, what it spent in all. Off = nothing timed." },
         { "tracy", FlagKind::IniBool, "Debug", "bTracy", false, false,
           "Tracy profiler",
           "Start the Tracy profiler client built into the plugin: zones on every hook subscriber, the warm-up and motion "

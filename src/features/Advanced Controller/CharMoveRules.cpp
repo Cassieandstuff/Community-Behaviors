@@ -3,6 +3,7 @@
 #include "CharMoveRules.h"
 
 #include "CharComponents.h"
+#include "CharMovementTuning.h"
 #include "CharSpeedProfile.h"
 
 #include <config/Config.h>
@@ -49,6 +50,10 @@ namespace CB::feature::controller::rules {
 
         /// @brief One driven actor's rules: its smoother, the latest result, and the graph variables they hold.
         struct Entry {
+            /// @brief The files' rules with its graph's rows laid over (by id), built when either changes.
+            std::shared_ptr<const loco::RuleSet>     combined;
+            std::shared_ptr<const std::string>       graphRules;
+            const loco::RuleSet*                     builtOver = nullptr;   ///< the files' set `combined` was built over
             loco::ModifierSmoother           smoother;
             ModifierState                    state;
             std::vector<std::string>         active;
@@ -60,6 +65,7 @@ namespace CB::feature::controller::rules {
         struct Table {
             std::mutex                                 lock;
             std::shared_ptr<const loco::RuleSet>       rules;
+            std::vector<loco::RuleDocument>            docs;   ///< the files' documents, for merging a graph's rows over them
             std::unordered_map<RE::FormID, Entry>      byActor;
             std::atomic<int>                           gaitCap{ static_cast<int>(Gait::Sprint) };   ///< the player's
         };
@@ -69,13 +75,31 @@ namespace CB::feature::controller::rules {
             return t;
         }
 
-        std::shared_ptr<const loco::RuleSet> Load()
+        /// @brief How a modded material named in a rule's group resolves (RuleLoadOptions::resolveMaterial).
+        loco::RuleLoadOptions Options();
+
+        std::shared_ptr<const loco::RuleSet> Load(std::vector<loco::RuleDocument>& docs)
         {
-            std::vector<loco::RuleDocument> docs;
+            docs.clear();
             for (const CB::config::Source& src : CB::config::Discover({ { kRulesDir }, { ".json" } })) {
                 if (auto text = CB::config::ReadText(src.path)) docs.push_back({ src.key, std::move(*text) });
                 else LOG_WARN("movement rules: {} could not be read", src.key);
             }
+            auto set = std::make_shared<loco::RuleSet>(loco::LoadRules(docs, Options()));
+            for (const std::string& e : set->errors) LOG_WARN("movement rules: {}", e);
+            int live = 0;
+            for (const loco::Rule& r : set->rules) {
+                if (!r.error.empty()) LOG_WARN("movement rules: '{}' ({}) never applies: {}", r.id, r.sources.back(), r.error);
+                else if (r.Live()) ++live;
+            }
+            LOG_INFO("movement rules: {} rules from {} files ({} live), {} material groups", set->rules.size(), docs.size(), live,
+                     set->groups->size());
+            hky::relay::SetMaterialGroups(set->groups);
+            return set;
+        }
+
+        loco::RuleLoadOptions Options()
+        {
             loco::RuleLoadOptions options;
             /// @note A modded material named by its MATT record's FormKey (or EditorID): the record's material id.
             options.resolveMaterial = [](std::string_view text) -> std::optional<std::uint32_t> {
@@ -89,25 +113,35 @@ namespace CB::feature::controller::rules {
                 if (!material) return std::nullopt;
                 return static_cast<std::uint32_t>(material->materialID);
             };
-            auto set = std::make_shared<loco::RuleSet>(loco::LoadRules(docs, options));
-            for (const std::string& e : set->errors) LOG_WARN("movement rules: {}", e);
-            int live = 0;
-            for (const loco::Rule& r : set->rules) {
-                if (!r.error.empty()) LOG_WARN("movement rules: '{}' ({}) never applies: {}", r.id, r.sources.back(), r.error);
-                else if (r.Live()) ++live;
-            }
-            LOG_INFO("movement rules: {} rules from {} files ({} live), {} material groups", set->rules.size(), docs.size(), live,
-                     set->groups->size());
-            hky::relay::SetMaterialGroups(set->groups);
-            return set;
+            return options;
         }
 
+        /// @note The files load only under bMovementRules; a graph's rows (CBMotionModifier) apply whatever it says.
         void LoadAtStartup()
         {
-            if (!On()) return;
-            auto set = Load();
+            std::vector<loco::RuleDocument> docs;
+            auto set = On() ? Load(docs) : std::make_shared<const loco::RuleSet>();
             std::scoped_lock guard(T().lock);
             T().rules = std::move(set);
+            T().docs  = std::move(docs);
+        }
+
+        /// @brief `actor`'s rules: the files' with its graph's rows laid over, rebuilt when either changed.
+        /// @pre   `t.lock` held.
+        std::shared_ptr<const loco::RuleSet> RulesFor(Table& t, Entry& e, const std::shared_ptr<const std::string>& graph)
+        {
+            if (!graph) return t.rules;
+            if (e.combined && e.graphRules == graph && e.builtOver == t.rules.get()) return e.combined;
+            std::vector<loco::RuleDocument> docs = t.docs;
+            docs.push_back({ "graph (CBMotionModifier)", *graph });
+            auto set = std::make_shared<loco::RuleSet>(loco::LoadRules(docs, Options()));
+            for (const loco::Rule& r : set->rules)
+                if (!r.error.empty() && r.sources.back() == "graph (CBMotionModifier)")
+                    LOG_WARN("movement rules: graph rule '{}' never applies: {}", r.id, r.error);
+            e.combined   = std::move(set);
+            e.graphRules = graph;
+            e.builtOver  = t.rules.get();
+            return e.combined;
         }
 
         [[maybe_unused]] const bool s_loaded = platform::startup::OnDataLoaded(&LoadAtStartup, "movement rules");
@@ -179,7 +213,6 @@ namespace CB::feature::controller::rules {
 
         bool Active(RE::Actor& actor)
         {
-            if (!On()) return false;
             Table&           t = T();
             std::scoped_lock guard(t.lock);
             const auto       it = t.byActor.find(actor.GetFormID());
@@ -207,14 +240,14 @@ namespace CB::feature::controller::rules {
 
     ModifierState Step(RE::Actor& actor, float dt)
     {
-        if (!On()) return ModifierState{};
-        Table&                               t = T();
-        std::shared_ptr<const loco::RuleSet> rules;
+        Table&                                   t     = T();
+        const std::shared_ptr<const std::string> graph = tuning::RulesOf(actor.GetFormID());
+        std::shared_ptr<const loco::RuleSet>     rules;
         {
             std::scoped_lock guard(t.lock);
-            rules = t.rules;
+            rules = RulesFor(t, t.byActor[actor.GetFormID()], graph);
         }
-        if (!rules) return ModifierState{};
+        if (!rules || rules->rules.empty()) return ModifierState{};
 
         hky::relay::EvalContext ctx;
         ctx.Reset(&actor);
@@ -253,7 +286,7 @@ namespace CB::feature::controller::rules {
 
     Gait GaitCap(RE::FormID actor)
     {
-        if (actor != move::kPlayerId || !On()) return Gait::Sprint;
+        if (actor != move::kPlayerId) return Gait::Sprint;
         return static_cast<Gait>(T().gaitCap.load(std::memory_order_relaxed));
     }
 
@@ -266,18 +299,19 @@ namespace CB::feature::controller::rules {
 
     bool Current(Hud& out)
     {
-        if (!On()) return false;
         Table&           t = T();
         std::scoped_lock guard(t.lock);
         const auto       it = t.byActor.find(move::kPlayerId);
-        if (!t.rules || it == t.byActor.end() || Now() - it->second.at > kStale) return false;
-        out.loaded = static_cast<int>(t.rules->rules.size());
+        if (it == t.byActor.end() || Now() - it->second.at > kStale) return false;
+        const loco::RuleSet* set = it->second.combined ? it->second.combined.get() : t.rules.get();
+        if (!set) return false;
+        out.loaded = static_cast<int>(set->rules.size());
         out.active = it->second.active;
         out.state  = it->second.state;
         out.errors.clear();
-        for (const std::string& e : t.rules->errors)
+        for (const std::string& e : set->errors)
             if (out.errors.size() < 4) out.errors.push_back(e);
-        for (const loco::Rule& r : t.rules->rules)
+        for (const loco::Rule& r : set->rules)
             if (!r.error.empty() && out.errors.size() < 4) out.errors.push_back(r.id + ": " + r.error);
         return true;
     }
@@ -285,9 +319,11 @@ namespace CB::feature::controller::rules {
     void Reload()
     {
         if (!On()) return;
-        auto             set = Load();
-        std::scoped_lock guard(T().lock);
+        std::vector<loco::RuleDocument> docs;
+        auto                            set = Load(docs);
+        std::scoped_lock                guard(T().lock);
         T().rules = std::move(set);
+        T().docs  = std::move(docs);
     }
 
 }  // namespace CB::feature::controller::rules
