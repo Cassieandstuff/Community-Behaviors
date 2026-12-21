@@ -179,6 +179,7 @@ namespace CB::feature::controller::config {
                                   "at once; Save writes settings.ini [Dodge]. Needs bAdvancedDodge and bAdvancedInput.");
             ImGuiMCP::Text("Last: %s", dodge::Status().c_str());
             ImGuiMCP::Text("Timeline: %s", input::TimelineStatus().c_str());
+            ImGuiMCP::TextWrapped("History: %s", input::HistoryStatus().c_str());
             ImGuiMCP::Separator();
 
             dodge::Settings s       = dodge::Current();

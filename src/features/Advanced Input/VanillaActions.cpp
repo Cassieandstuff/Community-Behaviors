@@ -157,7 +157,7 @@ namespace CB::feature::input {
             auto* player = RE::PlayerCharacter::GetSingleton();
             if (taken) {
                 for (const ActionId id : g_ids) CancelAction(id);
-                MarkMoment(ActionMoment(g_ids[i]));
+                RecordAction(ActionMoment(g_ids[i]), hky::locomotion::HistoryPhase::Taken);
                 return taken;
             }
             const Settings& s = Current();

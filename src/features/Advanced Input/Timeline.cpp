@@ -5,6 +5,7 @@
 #include <core/ui/UiInput.h>
 #include <hky/locomotion/ActionTimeline.h>
 
+#include <cstdint>
 #include <format>
 #include <mutex>
 #include <vector>
@@ -38,6 +39,10 @@ namespace CB::feature::input {
         /// @brief Game seconds: the frame time summed while the game runs, so slow time and menus stretch it as they
         ///        stretch the clips.
         double               g_clock = 0.0;
+        /// @brief The frames g_clock has counted: the history's frame stamp, for "within N frames".
+        std::uint64_t        g_frame = 0;
+        /// @brief The chain gap HistoryStatus shows: a combo step at most this long after the one before.
+        constexpr float      kStatusChainGap = 1.0f;
 
         const MomentId kLand       = RegisterMoment("Land");
         const MomentId kJump       = RegisterMoment("Jump");
@@ -142,6 +147,7 @@ namespace CB::feature::input {
             {
                 std::scoped_lock lock(g_lock);
                 g_clock += dt;
+                ++g_frame;
             }
             if (!player->Is3DLoaded()) return;
             WatchEdges(player, dt);
@@ -167,8 +173,27 @@ namespace CB::feature::input {
 
     void MarkMoment(MomentId id, int detail)
     {
+        RecordAction(id, loco::HistoryPhase::Event, detail);
+    }
+
+    void RecordAction(MomentId id, loco::HistoryPhase phase, int detail, float heading)
+    {
+        if (id < 0 || id >= loco::ActionTimeline::kMoments) return;
+        std::scoped_lock   lock(g_lock);
+        loco::HistoryEntry e;
+        e.kind    = id;
+        e.phase   = phase;
+        e.time    = g_clock;
+        e.frame   = g_frame;
+        e.detail  = detail;
+        e.heading = heading;
+        g_timeline.History().Record(e);
+    }
+
+    void ReleaseMoment(MomentId id)
+    {
         std::scoped_lock lock(g_lock);
-        g_timeline.Mark(id, g_clock, detail);
+        g_timeline.History().Release(id, g_clock);
     }
 
     float SinceMoment(MomentId id)
@@ -188,6 +213,24 @@ namespace CB::feature::input {
             out += std::format("{} {:.1f} s", Registry()[e.moment].name, g_clock - e.time);
         }
         return out.empty() ? "nothing yet" : out;
+    }
+
+    std::string HistoryStatus()
+    {
+        static constexpr const char* kPhases[] = { "asked", "taken", "refused", "expired", "" };
+        std::scoped_lock   lock(g_lock);
+        const auto&        history = g_timeline.History();
+        std::string        out;
+        loco::HistoryEntry e;
+        for (int i = 0; i < 8 && history.Newest(i, e); ++i) {
+            if (e.kind < 0 || e.kind >= static_cast<int>(Registry().size())) continue;
+            if (!out.empty()) out += ", ";
+            const char* phase = kPhases[static_cast<int>(e.phase)];
+            out += std::format("{}{}{} {:.1f} s", Registry()[e.kind].name, *phase ? " " : "", phase, g_clock - e.time);
+            if (e.phase == loco::HistoryPhase::Asked && e.releasedAt >= 0.0) out += std::format(" (held {:.2f} s)", e.releasedAt - e.time);
+        }
+        if (out.empty()) return "nothing yet";
+        return out + std::format("; chain {}", history.ChainOf(g_clock, kStatusChainGap).length);
     }
 
 }  // namespace CB::feature::input
