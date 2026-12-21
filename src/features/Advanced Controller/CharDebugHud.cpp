@@ -32,6 +32,7 @@ namespace CB::feature::controller::hud {
 
         constexpr float  kGameUnitsPerHavok = 69.99125f;
         constexpr double kStale             = 0.5;
+        constexpr double kItemStale         = 0.15;  ///< the selected item changes at once, unlike a controller's part
         constexpr float  kArrowSeconds      = 0.5f;   ///< an arrow is where its velocity reaches in this time
 
         struct Store {
@@ -44,6 +45,8 @@ namespace CB::feature::controller::hud {
             Affordances affordances;
             HandTargets handTargets;
             Places      places;
+            ItemReach   itemReach;
+            double     itemReachAt = -1.0e9;
             double     handTargetsAt = -1.0e9, placesAt = -1.0e9;
             double     ctrlAt = -1.0e9, predAt = -1.0e9, moveAt = -1.0e9, matchAt = -1.0e9, parkourAt = -1.0e9, affordancesAt = -1.0e9;
         };
@@ -72,6 +75,10 @@ namespace CB::feature::controller::hud {
         const ImU32 kReachable   = IM_COL32(0, 255, 128, 255);
         /// @brief What the graph solves toward, read back after it ran (HandTargets).
         const ImU32 kTarget      = IM_COL32(255, 230, 0, 255);
+        /// @brief The selected item (ItemReach): its box and its line of text.
+        const ImU32 kItem        = IM_COL32(255, 90, 200, 255);
+        /// @brief How far past the arm (game units) a place on an item shows fully red.
+        constexpr float kItemFar = 60.0f;
 
         /// @brief kUnreachable through kReachable by `w` (0..1): a hold the hands only partly reach.
         ImU32 ReachColor(float w)
@@ -248,6 +255,27 @@ namespace CB::feature::controller::hud {
             for (int i = 0; i < 8; i++)
                 for (int bit = 1; bit < 8; bit <<= 1)
                     if (!(i & bit)) Line(dl, proj, corner(i), corner(i | bit), color, 1.5f);
+        }
+
+        /// @brief The selected item: its box, the line from the shoulder that would reach, and the place the palm would go,
+        ///        green where the arm alone reaches, redder the more the body would have to make up; a cross with no hand.
+        void DrawItemReach(ImDrawList* dl, const Projector& proj, const ItemReach& r)
+        {
+            if (r.hasBox)
+                for (std::size_t i = 0; i < r.box.size(); i++)
+                    for (std::size_t bit = 1; bit < r.box.size(); bit <<= 1)
+                        if (!(i & bit)) Line(dl, proj, r.box[i], r.box[i | bit], kItem, 1.5f);
+            const ImU32 color = r.hasHand ? ReachColor(1.0f - r.armShort / kItemFar) : kMiss;
+            Line(dl, proj, r.shoulder, r.at, color, 2.0f);
+            ImVec2 at;
+            if (!proj(r.at, at)) return;
+            if (r.hasHand) {
+                dl->AddCircleFilled(at, 7.0f, color);
+                dl->AddCircle(at, 8.5f, IM_COL32(0, 0, 0, 200), 16, 1.5f);
+            } else {
+                dl->AddLine(ImVec2(at.x - 7, at.y - 7), ImVec2(at.x + 7, at.y + 7), kUnreachable, 3.0f);
+                dl->AddLine(ImVec2(at.x - 7, at.y + 7), ImVec2(at.x + 7, at.y - 7), kUnreachable, 3.0f);
+            }
         }
 
         /// @brief The pogo as Box3D draws its joint: a zigzag spring from the floating shape's bottom down to the floor it
@@ -439,7 +467,8 @@ namespace CB::feature::controller::hud {
             Affordances af;
             HandTargets ht;
             Places      pl;
-            bool       havePlaces = false;
+            ItemReach   ir;
+            bool       havePlaces = false, haveItem = false;
             bool       haveCtrl, havePred, haveMove, haveMatch, haveParkour, haveAffordances, haveTargets;
             {
                 const double now = Now();
@@ -450,6 +479,8 @@ namespace CB::feature::controller::hud {
                 haveTargets     = now - s.handTargetsAt < kStale;
                 pl              = s.places;
                 havePlaces      = now - s.placesAt < kStale;
+                ir              = s.itemReach;
+                haveItem        = now - s.itemReachAt < kItemStale;
                 haveCtrl = now - s.ctrlAt < kStale;
                 havePred = now - s.predAt < kStale;
                 haveMove = now - s.moveAt < kStale;
@@ -522,6 +553,7 @@ namespace CB::feature::controller::hud {
                     dl->AddCircleFilled(sa, r, kTarget);
                     dl->AddCircle(sa, r + 1.5f, IM_COL32(0, 0, 0, 200), 16, 1.5f);
                 }
+            if (haveItem) DrawItemReach(dl, proj, ir);
             if (haveParkour) DrawParkour(dl, proj, pk);
 
             ImGui::SetNextWindowPos(ImVec2(24.0f, 180.0f), ImGuiCond_Always);
@@ -580,6 +612,12 @@ namespace CB::feature::controller::hud {
             if (haveTargets)
                 ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kTarget), "hand IK (read from the graph): hold %s   weight %.2f   gesture %.2f   palms off L %.1f R %.1f",
                                    ht.have ? "yes" : "no", ht.weight, ht.gesture, ht.missL, ht.missR);
+            if (haveItem) {
+                const std::string hand  = ir.hasHand ? std::string(ir.hand) + " hand" : std::string("no hand: ") + ir.why;
+                const std::string reach = ir.armShort <= 0.0f ? std::string("the arm reaches") : std::format("{:.0f} past the arm", ir.armShort);
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kItem), "item: %s   %.0f high, %.0f away   %s   %s   (from its %s)", ir.name, ir.height,
+                                   ir.ahead, hand.c_str(), reach.c_str(), ir.source);
+            }
             if (haveAffordances)
                 ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kParkour), "affordances: %d edges, %d posts in the ring", af.count, af.postCount);
             if (havePlaces) {
@@ -686,6 +724,14 @@ namespace CB::feature::controller::hud {
         std::scoped_lock lock(s.lock);
         s.places   = p;
         s.placesAt = Now();
+    }
+
+    void Publish(const ItemReach& i)
+    {
+        Store& s = S();
+        std::scoped_lock lock(s.lock);
+        s.itemReach   = i;
+        s.itemReachAt = Now();
     }
 
     void Publish(const Affordances& a)

@@ -4,6 +4,7 @@
 #include "CharDebugHud.h"
 #include "CharLaunch.h"
 #include "CharFacing.h"
+#include "CharItemReach.h"
 #include "CharMoveRules.h"
 #include "CharMovementTuning.h"
 #include "CharSpeedProfile.h"
@@ -236,6 +237,10 @@ namespace CB::feature::controller::config {
             bool paint = affordance::PaintOn();
             if (ImGuiMCP::Checkbox("Paint affordances", &paint)) affordance::SetPaint(paint);
             ImGuiMCP::TextDisabled("Draws the ring's edges in orange on the debug HUD. Saved to [Character] bDebugAffordances.");
+
+            bool item = itemreach::On();
+            if (ImGuiMCP::Checkbox("Item reach", &item)) itemreach::SetOn(item);
+            ImGuiMCP::TextDisabled("Shows on the debug HUD where a hand would take the selected item; nothing moves yet. Saved to [Character] bItemReach.");
 
             /// @note Hand IK's knobs (affordance::HandTuning): live, for this session; Log writes them for baking into AL.
             ImGuiMCP::Separator();

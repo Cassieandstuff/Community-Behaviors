@@ -211,6 +211,21 @@ namespace CB::feature::controller::hud {
         float missL = -1, missR = -1;   ///< each palm to its target, game units, as last drawn; -1 = no hand bone
     };
 
+    /// @brief The selected item and where a hand would take it (CharItemReach.h). Shown only; nothing follows it yet.
+    struct ItemReach {
+        char        name[48] = {};
+        const char* source   = "";          ///< what the place on it was read from (a literal)
+        const char* hand     = "none";      ///< a literal, as `why`
+        const char* why      = "";          ///< with no hand: what stands against it
+        bool        hasHand  = false;
+        Point       at;                     ///< where the palm would go
+        Point       shoulder;               ///< of the hand that would go there (with none, the nearer)
+        float       height = 0, ahead = 0;  ///< game units, over and from her feet
+        float       armShort = 0;           ///< game units the place is past the straight arm; 0 or less: it reaches
+        bool        hasBox = false;
+        std::array<Point, 8> box{};         ///< the item's box: bit 0 x, bit 1 y, bit 2 z of its own axes
+    };
+
     /// @brief Whether the HUD runs (char_debug_hud at launch, then SetOn); publishers skip their work when it does not.
     bool On();
 
@@ -226,5 +241,6 @@ namespace CB::feature::controller::hud {
     void Publish(const Affordances& a);
     void Publish(const HandTargets& h);
     void Publish(const Places& p);
+    void Publish(const ItemReach& i);
 
 }  // namespace CB::feature::controller::hud
