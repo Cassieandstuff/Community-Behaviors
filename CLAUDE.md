@@ -189,7 +189,7 @@ perm(deploy, /BUILDER_DEPLOY=ON/i): You may deploy over the live MO2 mod and too
 ### Environment variables
 
 - `VCPKG_ROOT` — vcpkg clone (toolchain, via the preset). Required.
-- CommonLibSSE-NG is a **git submodule** at `lib/commonlibsse-ng` (alandtse fork, `ng` branch, full SE+AE+VR). No env var — `git submodule update --init --recursive` after clone.
+- CommonLibSSE-NG comes from the vcpkg overlay port `cmake/ports/commonlibsse-ng`: the private MIT tree (Cassieandstuff/CommonLibSSE-NG) at the port's pinned `REF`, compiled under `CommonLibConfig.cmake` beside it. A newer CommonLib is a new `REF`; `-DCB_COMMONLIB_SOURCE_DIR=<checkout>` compiles a local one instead.
 - `SKYRIM_MODS_FOLDER` / `SKYRIM_TOOLS_FOLDER` — deploy roots, read only by **BUILDER** (libs-BUILDER, pinned in the
   root CMakeLists; its README is the contract). A build stages each product in `build/<preset>/stage/<config>/<Name>`,
   then deploys it: the plugin as the `Community Behaviors` mod (`SKSE/Plugins`, `community_behaviors/probes`,
