@@ -26,7 +26,9 @@ namespace CB::feature::controller::talk {
             RE::FormID item      = 0;       ///< Actor::dialogueItemTarget
             float      voice     = 0.0f;    ///< Actor::voiceTimer
 
-            bool Any() const { return menu || lastSpoke || toPC || headTrack || item || voice > 0.0f; }
+            /// @note `item` alone is not talk: the game keeps the last line's target long after its voice ends (seen in game,
+            ///       2026-12-21), so it counts only while voiced, which `voice` already covers.
+            bool Any() const { return menu || lastSpoke || toPC || headTrack || voice > 0.0f; }
             bool operator==(const Signals& o) const
             {
                 return menu == o.menu && lastSpoke == o.lastSpoke && toPC == o.toPC && headTrack == o.headTrack && item == o.item &&
