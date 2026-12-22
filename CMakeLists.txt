@@ -22,12 +22,21 @@
 # (find_package CONFIG, for HKY-SDK and VFS). Link `cb::CB-API`.
 # ============================================================================
 cmake_minimum_required(VERSION 3.25)
+
+# CB_COMMONLIB_SOURCE_DIR compiles a CommonLibSSE-NG checkout in place of the commonlibsse-ng port (Home sets it to a
+# topic's CommonLib worktree). Read before project(): vcpkg installs the manifest there, and the port is its default
+# feature, so a source build doesn't also compile the port.
+set(CB_COMMONLIB_SOURCE_DIR "" CACHE PATH "A CommonLibSSE-NG source tree to compile instead of the commonlibsse-ng port")
+if(CB_COMMONLIB_SOURCE_DIR)
+    set(VCPKG_MANIFEST_NO_DEFAULT_FEATURES ON)
+endif()
+
 project(CommunityBehaviors VERSION 0.5.2 LANGUAGES CXX C
         DESCRIPTION "Community Behaviors — runtime Havok behavior-graph compiler")
 
 # The language level, the directory-wide definitions and CommonLibSSE-NG's options: everything CommonLib compiles
-# under, in one file a prebuilt CommonLib is built with too (see the CommonLibSSE-NG section below).
-include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/CommonLibConfig.cmake")
+# under, in the one file the commonlibsse-ng port compiles it with too (see the CommonLibSSE-NG section below).
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ports/commonlibsse-ng/CommonLibConfig.cmake")
 
 # CMAKE_CURRENT_SOURCE_DIR (not CMAKE_SOURCE_DIR) so the CB cmake/ modules resolve even when CB is
 # add_subdirectory'd into another project (consumed mode — CMAKE_SOURCE_DIR would be the consumer's root).
@@ -79,31 +88,17 @@ endif()
 # ════════════════════════════════════════════════════════════════════════════════
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
-# ── CommonLibSSE-NG: vendored as a git submodule (lib/commonlibsse-ng, alandtse `ng` branch) ──
-# Single source of truth — no env var, no network fetch. `git submodule update --init --recursive`. Its options are in
-# cmake/CommonLibConfig.cmake.
-# CB_COMMONLIB_PREFIX names a prebuilt CommonLib instead: the install tree of this same submodule commit, compiled under
-# cmake/CommonLibConfig.cmake with this toolchain, triplet and configuration (Home's shared prebuilt store makes one per
-# such key and sets this). Empty, the default: compile the submodule here.
-set(CB_COMMONLIB_PREFIX "" CACHE PATH "A prebuilt CommonLibSSE-NG install tree (empty: compile lib/commonlibsse-ng)")
-if(CB_COMMONLIB_PREFIX)
-    message(STATUS "CommonLibSSE-NG: prebuilt at ${CB_COMMONLIB_PREFIX}")
-    # The exported target links Microsoft::DirectXTK, which CommonLib's package config doesn't find itself.
-    find_package(directxtk CONFIG REQUIRED)
-    # find_package caches the folder it found and never searches again, so a new prefix would keep loading the old one.
-    unset(CommonLibSSE_DIR CACHE)
-    find_package(CommonLibSSE CONFIG REQUIRED PATHS "${CB_COMMONLIB_PREFIX}" NO_DEFAULT_PATH)
+# ── CommonLibSSE-NG: the private MIT tree, from the overlay port cmake/ports/commonlibsse-ng ──
+# vcpkg builds it once per port version, triplet and toolchain and keeps it in its binary cache; the port pins the commit
+# and compiles it under cmake/ports/commonlibsse-ng/CommonLibConfig.cmake. Reading the private repository needs git
+# credentials for github.com/Cassieandstuff.
+# CB_COMMONLIB_SOURCE_DIR (set at the top) compiles a checkout here instead, under the same settings.
+if(CB_COMMONLIB_SOURCE_DIR)
+    message(STATUS "CommonLibSSE-NG: source at ${CB_COMMONLIB_SOURCE_DIR}")
+    add_subdirectory("${CB_COMMONLIB_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/CommonLibSSE")
 else()
-    # CB_COMMONLIB_SOURCE_DIR compiles another CommonLib checkout in its place (Home sets it to a topic's CommonLib worktree
-    # when that has uncommitted changes, which the prebuilt store can't key). Empty, the default: the submodule.
-    set(CB_COMMONLIB_SOURCE_DIR "" CACHE PATH "A CommonLibSSE-NG source tree to compile instead of lib/commonlibsse-ng")
-    if(CB_COMMONLIB_SOURCE_DIR)
-        message(STATUS "CommonLibSSE-NG: source at ${CB_COMMONLIB_SOURCE_DIR}")
-        add_subdirectory("${CB_COMMONLIB_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/CommonLibSSE")
-    else()
-        message(STATUS "CommonLibSSE-NG: submodule at lib/commonlibsse-ng")
-        add_subdirectory(lib/commonlibsse-ng "${CMAKE_BINARY_DIR}/CommonLibSSE")
-    endif()
+    find_package(CommonLibSSE CONFIG REQUIRED)
+    message(STATUS "CommonLibSSE-NG: port at ${CommonLibSSE_DIR}")
 endif()
 
 include(CommonLibSSE)   # add_commonlibsse_plugin() — SHARED lib + generated version-data TU
