@@ -196,6 +196,11 @@ namespace CB::core::debug {
           "With bDebugHud: the selected item's box, where on it a hand would take it, which hand, and how far past her arm "
           "that is. The selection is the game's, so Better Third Person Selection's when it is installed. Shown only: "
           "nothing reaches yet." },
+        { "char_item_take", FlagKind::IniBool, "Character", "bItemReachTake", false, false,
+          "Reach to take items",
+          "A short press of Activate on an item she can reach holds the pickup until her hand would be there, then takes "
+          "it: about a foot over her head at most, and no further than she reaches without a step. Anything else is taken "
+          "at once, as before. Her hand does not move yet. Unproven in game." },
         { "char_planes", FlagKind::IniBool, "Character", "bPlanes", false, false,
           "Constraint planes",
           "Step 4 of the character controller spec: for the player, the proxy's constraint planes follow the spec's "

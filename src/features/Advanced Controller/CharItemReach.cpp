@@ -6,6 +6,8 @@
 
 #include <core/debug/Settings.h>
 #include <core/ui/UiInput.h>
+#include <platform/game/Player.h>
+#include <platform/hooks/hookslib.h>
 
 #include <hky/locomotion/Reach.h>
 
@@ -24,8 +26,16 @@ namespace CB::feature::controller::itemreach {
 
     namespace {
 
-        namespace lc = hky::locomotion;
-        namespace ph = hky::physics;
+        namespace lc   = hky::locomotion;
+        namespace ph   = hky::physics;
+        namespace game = platform::game;
+
+        using Press = platform::hooks::Override<&game::PlayerCharacter_ActivatePickRef>;
+
+        /// @brief Seconds a reach holds the pickup: the plan's hand at standing height. A fixed wait until the hand moves.
+        constexpr double kReachTime = 0.25;
+        /// @brief She has moved this far from where she pressed: the reach ends at once, and the item is still taken.
+        constexpr float kWalkedOff = 30.0f;
 
         /// @brief Seconds an empty selection is ridden out: pickers that run every frame leave gaps.
         constexpr double kKeepSelection = 0.1;
@@ -47,6 +57,12 @@ namespace CB::feature::controller::itemreach {
         std::atomic<bool>& Flag()
         {
             static std::atomic<bool> on{ core::debug::FlagOn("char_item_reach") };
+            return on;
+        }
+
+        std::atomic<bool>& TakeFlag()
+        {
+            static std::atomic<bool> on{ core::debug::FlagOn("char_item_take") };
             return on;
         }
 
@@ -195,6 +211,7 @@ namespace CB::feature::controller::itemreach {
             out.feet   = V(player.GetPosition());
             out.facing = player.GetAngleZ();
             out.free   = FreeHands(player);
+            out.top    = out.feet.z + player.GetHeight();
             return true;
         }
 
@@ -206,18 +223,145 @@ namespace CB::feature::controller::itemreach {
             lc::Hand            hand   = lc::Hand::None;
         };
 
+        /// @brief A pickup held while her hand goes out. Main thread only: the press and Tick both run there.
+        struct Reach {
+            RE::ObjectRefHandle ref;
+            double              startedAt = 0.0;
+            ph::Vec3            feet;
+            bool                active = false;
+        };
+
+        /// @brief What the last press did, for the HUD.
+        struct LastPress {
+            const char* what = "";
+            double      at   = -1.0e9;
+        };
+
+        Selection& Sel()
+        {
+            static Selection s;
+            return s;
+        }
+        Reach& Pending()
+        {
+            static Reach r;
+            return r;
+        }
+        LastPress& Last()
+        {
+            static LastPress l;
+            return l;
+        }
+        void Note(const char* what) { Last() = { what, Now() }; }
+
+        /// @brief True while Finish calls the press itself, so OnPress lets it through.
+        bool g_passing = false;
+
+        /// @brief How a hand would take `ref`: the body, the place on it, the hand.
+        struct Look {
+            lc::ReachBody body;
+            Handle        handle;
+            lc::HandPick  pick;
+            lc::Hand      from = lc::Hand::None;   ///< the hand, or with none the nearer side's
+            ph::Vec3      at;
+        };
+
+        bool LookAt(RE::PlayerCharacter& player, RE::TESObjectREFR& ref, lc::Hand last, Look& out)
+        {
+            if (ref.IsDeleted() || ref.IsDisabled() || !IsItem(ref)) return false;
+            const RE::NiPointer<RE::NiAVObject> root(ref.Get3D());
+            if (!root || !BodyOf(player, out.body) || !HandleOf(ref, *root, out.handle)) return false;
+            /// @note The hand is chosen by the object as a whole, then the place on it by the hand that comes.
+            out.pick = lc::PickHand(out.body, out.handle.fixed ? out.handle.at : out.handle.box.centre, last);
+            /// @note With no hand, the place as the nearer shoulder would take it, so there is still something to look at.
+            out.from = out.pick.hand != lc::Hand::None ? out.pick.hand : out.pick.angle > 0.0f ? lc::Hand::Right : lc::Hand::Left;
+            out.at   = out.handle.fixed ? out.handle.at : lc::NearestOn(out.handle.box, out.body.shoulder[static_cast<std::size_t>(out.from)]);
+            return true;
+        }
+
+        /// @return nullptr when a press on `ref` should be held for her hand; else why it is taken at once (a literal).
+        const char* WhyAtOnce(RE::PlayerCharacter& player, RE::TESObjectREFR& ref)
+        {
+            if (const auto* camera = RE::PlayerCamera::GetSingleton(); camera && camera->IsInFirstPerson()) return "first person";
+            if (player.IsOnMount()) return "on a horse";
+            if (player.AsActorState()->IsSwimming()) return "swimming";
+            if (player.IsInCombat()) return "in combat";
+            Selection& sel = Sel();
+            Look       look;
+            if (!LookAt(player, ref, sel.ref == ref.GetHandle() ? sel.hand : lc::Hand::None, look)) return "not an item, or not loaded";
+            return lc::CannotReach(look.body, look.pick, look.at);
+        }
+
+        /// @brief Takes the held item now. When it is still selected the game's own press runs (its perk choice menus and
+        ///        sounds); when the selection has moved on, its activation is called directly.
+        void Finish(RE::PlayerCharacter& player, const char* how)
+        {
+            Reach& r = Pending();
+            if (!r.active) return;
+            r.active = false;
+            const RE::NiPointer<RE::TESObjectREFR> ref = r.ref.get();
+            if (!ref || ref->IsDeleted() || ref->IsDisabled() || !ref->GetParentCell()) return Note("gone before her hand came");
+            const auto* pick = RE::CrosshairPickData::GetSingleton();
+            if (pick && pick->GetActiveTarget() == r.ref) {
+                g_passing = true;
+                game::PlayerCharacter_ActivatePickRef(&player);
+                g_passing = false;
+            } else {
+                ref->ActivateRef(&player, 0, nullptr, ref->extraList.GetCount(), false);
+            }
+            Note(how);
+        }
+
+        /// @brief The Activate press. A short press on an item she can reach is held; anything else runs as before.
+        /// @note  A press while one is held takes that item at once, so quick looting stays quick and no press is lost; on
+        ///        the same item it is that press's pickup.
+        void OnPress(Press::Next next, RE::PlayerCharacter* player)
+        {
+            if (g_passing || !player || !TakeFlag().load(std::memory_order_relaxed)) return next(player);
+            const auto*               pick   = RE::CrosshairPickData::GetSingleton();
+            const RE::ObjectRefHandle target = pick ? pick->GetActiveTarget() : RE::ObjectRefHandle{};
+            if (Pending().active) {
+                const bool same = target == Pending().ref;
+                Finish(*player, "pressed again");
+                if (same) return;
+            }
+            const RE::NiPointer<RE::TESObjectREFR> ref = target.get();
+            if (!ref) return next(player);
+            if (const char* why = WhyAtOnce(*player, *ref)) {
+                Note(why);
+                return next(player);
+            }
+            Pending() = { target, Now(), V(player->GetPosition()), true };
+            Note("reaching");
+        }
+
+        [[maybe_unused]] const bool s_press = Press::Subscribe(&OnPress, platform::hooks::Priority::Normal, "Item reach");
+
+        /// @brief Ends a held reach: when the hand would be there, or at once when she moves off, fights, or it is switched off.
+        void Settle(RE::PlayerCharacter& player, double now)
+        {
+            const Reach& r = Pending();
+            if (!r.active) return;
+            const ph::Vec3 feet = V(player.GetPosition());
+            if (!TakeFlag().load(std::memory_order_relaxed)) Finish(player, "switched off");
+            else if (now - r.startedAt >= kReachTime) Finish(player, "her hand is there");
+            else if (std::hypot(feet.x - r.feet.x, feet.y - r.feet.y) > kWalkedOff) Finish(player, "she moved off");
+            else if (player.IsInCombat()) Finish(player, "combat");
+        }
+
         /// @note Main thread, once a game frame, after the input dispatch: the player's update, where the game (and BTPS) pick,
         ///       runs there too, so this never reads the half-made pick that empties the target first.
         void Tick()
         {
-            static Selection sel;
-            if (!On() || !hud::On()) return;
             auto* player = RE::PlayerCharacter::GetSingleton();
             auto* ui     = RE::UI::GetSingleton();
             auto* pick   = RE::CrosshairPickData::GetSingleton();
             if (!player || !ui || !pick || ui->GameIsPaused()) return;
+            const double now = Now();
+            Settle(*player, now);
+            if (!On() || !hud::On()) return;
 
-            const double              now    = Now();
+            Selection&                sel    = Sel();
             const RE::ObjectRefHandle target = pick->GetActiveTarget();
             if (target) {
                 if (target != sel.ref) sel.ref = target, sel.hand = lc::Hand::None;
@@ -228,40 +372,38 @@ namespace CB::feature::controller::itemreach {
             }
 
             const RE::NiPointer<RE::TESObjectREFR> ref = sel.ref.get();
-            if (!ref || ref->IsDeleted() || ref->IsDisabled() || !IsItem(*ref)) return;
-            const RE::NiPointer<RE::NiAVObject> root(ref->Get3D());
-            lc::ReachBody                       body;
-            Handle                              handle;
-            if (!root || !BodyOf(*player, body) || !HandleOf(*ref, *root, handle)) return;
+            Look                                   look;
+            if (!ref || !LookAt(*player, *ref, sel.hand, look)) return;
+            sel.hand = look.pick.hand;
 
             hud::ItemReach out;
             const char*    name = ref->GetDisplayFullName();
             std::snprintf(out.name, sizeof(out.name), "%s", name ? name : "");
-            /// @note The hand is chosen by the object as a whole, then the place on it by the hand that comes.
-            const lc::HandPick picked = lc::PickHand(body, handle.fixed ? handle.at : handle.box.centre, sel.hand);
-            sel.hand                  = picked.hand;
-            /// @note With no hand, the place as the nearer shoulder would take it, so there is still something to look at.
-            const lc::Hand from = picked.hand != lc::Hand::None ? picked.hand : picked.angle > 0.0f ? lc::Hand::Right : lc::Hand::Left;
-            const ph::Vec3 shoulder = body.shoulder[static_cast<std::size_t>(from)];
-            const ph::Vec3 at       = handle.fixed ? handle.at : lc::NearestOn(handle.box, shoulder);
-
-            out.source   = handle.source;
-            out.hand     = lc::Name(picked.hand);
-            out.why      = picked.why;
-            out.hasHand  = picked.hand != lc::Hand::None;
-            out.at       = Draw(at);
+            const ph::Vec3 shoulder = look.body.shoulder[static_cast<std::size_t>(look.from)];
+            out.source   = look.handle.source;
+            out.hand     = lc::Name(look.pick.hand);
+            out.why      = look.pick.why;
+            out.hasHand  = look.pick.hand != lc::Hand::None;
+            out.at       = Draw(look.at);
             out.shoulder = Draw(shoulder);
-            out.height   = at.z - body.feet.z;
-            out.ahead    = std::hypot(at.x - body.feet.x, at.y - body.feet.y);
-            out.armShort = lc::ArmShort(body, from, at);
-            out.hasBox   = handle.hasBox;
-            if (handle.hasBox)
+            out.height   = look.at.z - look.body.feet.z;
+            out.ahead    = std::hypot(look.at.x - look.body.feet.x, look.at.y - look.body.feet.y);
+            out.armShort = lc::ArmShort(look.body, look.from, look.at);
+            const char* cannot = lc::CannotReach(look.body, look.pick, look.at);
+            out.reach    = cannot ? cannot : "in reach";
+            out.take     = TakeFlag().load(std::memory_order_relaxed);
+            out.reaching = Pending().active ? static_cast<float>(kReachTime - (now - Pending().startedAt)) : -1.0f;
+            out.lastPress = Last().what;
+            out.lastPressAgo = static_cast<float>(now - Last().at);
+            out.hasBox   = look.handle.hasBox;
+            if (look.handle.hasBox)
                 for (int i = 0; i < 8; ++i) {
-                    const float    s[3] = { i & 1 ? 1.0f : -1.0f, i & 2 ? 1.0f : -1.0f, i & 4 ? 1.0f : -1.0f };
-                    const float    h[3] = { handle.box.half.x, handle.box.half.y, handle.box.half.z };
-                    ph::Vec3       c    = handle.box.centre;
+                    const lc::HandleBox& box  = look.handle.box;
+                    const float          s[3] = { i & 1 ? 1.0f : -1.0f, i & 2 ? 1.0f : -1.0f, i & 4 ? 1.0f : -1.0f };
+                    const float          h[3] = { box.half.x, box.half.y, box.half.z };
+                    ph::Vec3             c    = box.centre;
                     for (std::size_t a = 0; a < 3; ++a) {
-                        const ph::Vec3& axis = handle.box.axes[a];
+                        const ph::Vec3& axis = box.axes[a];
                         c.x += axis.x * s[a] * h[a], c.y += axis.y * s[a] * h[a], c.z += axis.z * s[a] * h[a];
                     }
                     out.box[static_cast<std::size_t>(i)] = Draw(c);
@@ -280,6 +422,15 @@ namespace CB::feature::controller::itemreach {
         if (Flag().exchange(on, std::memory_order_relaxed) == on) return;
         core::debug::SetValue("Character", "bItemReach", on ? "true" : "false");
         LOG_INFO("config: item reach is {}", on ? "on" : "off");
+    }
+
+    bool TakeOn() { return TakeFlag().load(std::memory_order_relaxed); }
+
+    void SetTakeOn(bool on)
+    {
+        if (TakeFlag().exchange(on, std::memory_order_relaxed) == on) return;
+        core::debug::SetValue("Character", "bItemReachTake", on ? "true" : "false");
+        LOG_INFO("config: reaching to take items is {}", on ? "on" : "off");
     }
 
 }  // namespace CB::feature::controller::itemreach

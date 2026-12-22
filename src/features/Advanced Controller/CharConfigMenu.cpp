@@ -314,6 +314,9 @@ namespace CB::feature::controller::config {
             bool item = itemreach::On();
             if (ImGuiMCP::Checkbox("Item reach", &item)) itemreach::SetOn(item);
             ImGuiMCP::TextDisabled("Shows on the debug HUD where a hand would take the selected item; nothing moves yet. Saved to [Character] bItemReach.");
+            bool take = itemreach::TakeOn();
+            if (ImGuiMCP::Checkbox("Reach to take items", &take)) itemreach::SetTakeOn(take);
+            ImGuiMCP::TextDisabled("A short press on an item she can reach waits for her hand before it is taken. Her hand does not move yet. Saved to [Character] bItemReachTake.");
 
             ImGuiMCP::Separator();
             float reach = rail::LeapReach();

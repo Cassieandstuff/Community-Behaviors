@@ -358,6 +358,11 @@ namespace CB::feature::controller::hud {
         float       armShort = 0;           ///< game units the place is past the straight arm; 0 or less: it reaches
         bool        hasBox = false;
         std::array<Point, 8> box{};         ///< the item's box: bit 0 x, bit 1 y, bit 2 z of its own axes
+        const char* reach = "";             ///< "in reach", or what stands against it (a literal)
+        bool        take  = false;          ///< a press on it is held for her hand (char_item_take)
+        float       reaching = -1.0f;       ///< seconds until a held press takes its item; below 0: none held
+        const char* lastPress = "";         ///< what the last press did (a literal)
+        float       lastPressAgo = 0.0f;    ///< seconds since it
     };
 
     /// @brief Whether the HUD runs (char_debug_hud at launch, then SetOn); publishers skip their work when it does not.

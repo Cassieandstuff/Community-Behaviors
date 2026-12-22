@@ -60,4 +60,11 @@ namespace CB::platform::game {
     /// @note Its only caller is Actor_UpdateSprint.
     float Actor_SprintStaminaDrain(float equippedWeight, float deltaTime);
 
+    /// @brief Activates what the player has selected: the short press of Activate, run on its release
+    ///        (ActivateHandler::ProcessButton, its only caller; held 0.2 s or longer, the game carries the object instead).
+    /// @note Reads CrosshairPickData's target when it runs (with none, what is grabbed or ridden), so a delayed call takes
+    ///       whatever is selected by then. Then the perk entry point that may offer a choice menu (harvest, steal), else
+    ///       TESObjectREFR::ActivateRef(player, 0, nullptr, its count, false); a menu sound when nothing was activated.
+    void PlayerCharacter_ActivatePickRef(RE::PlayerCharacter* player);
+
 }  // namespace CB::platform::game
