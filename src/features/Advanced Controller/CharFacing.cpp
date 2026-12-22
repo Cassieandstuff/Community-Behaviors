@@ -18,6 +18,7 @@
 #include "CharMoveRules.h"
 #include "CharSpeedProfile.h"
 
+#include <features/Advanced Input/History.h>
 #include <platform/profile/Hitch.h>
 #include <features/Camera/Camera.h>
 #include <features/Camera/CameraLock.h>
@@ -108,6 +109,9 @@ namespace CB::feature::controller {
             hky::locomotion::InputRing    ring;
             hky::locomotion::IntentMemory intent;
             float                         ringClock = 0.0f;   ///< seconds the ring's readings are stamped in
+            /// @brief The last frame's stick motion and spin, for the gestures' rising edges (RecordGestures).
+            hky::locomotion::StickMotion  lastMotion   = hky::locomotion::StickMotion::Hold;
+            bool                          lastSpinning = false;
             Slope       slope;
             EngineSpeed engineSpeed;
         };
@@ -126,6 +130,22 @@ namespace CB::feature::controller {
             }
         };
         DrivenTable       g_driven;
+
+        const input::MomentId kStickSnap = input::RegisterMoment("StickSnap");
+        const input::MomentId kStickSpin = input::RegisterMoment("StickSpin");
+
+        /// @brief The stick's gestures into the action history (Advanced Input/History.h), as they start: a snap with
+        ///        the heading it snapped to, a spin (IntentRules::spinRate for spinHold) with its way round as the detail,
+        ///        +1 clockwise and -1 the other way. A spin attack or a directional one reads them like any moment.
+        void RecordGestures(const RE::Actor* actor, Driven& d, const hky::locomotion::Intent& intent)
+        {
+            using hky::locomotion::StickMotion;
+            const auto event = hky::locomotion::HistoryPhase::Event;
+            if (intent.motion == StickMotion::Snap && d.lastMotion != StickMotion::Snap) input::RecordFor(actor, kStickSnap, event, 0, intent.heading);
+            if (intent.spinning && !d.lastSpinning) input::RecordFor(actor, kStickSpin, event, intent.thumbRate >= 0.0f ? 1 : -1, intent.heading);
+            d.lastMotion   = intent.motion;
+            d.lastSpinning = intent.spinning;
+        }
         std::atomic<int>  g_restoreLogs{ 0 }, g_keepLogs{ 0 };
         std::atomic<bool> g_loggedTargetSpeed{ false };
 
@@ -578,6 +598,7 @@ namespace CB::feature::controller {
             const Gait                    toggle = GaitOf(player);
             const hky::locomotion::Intent intent = hky::locomotion::StickIntent(d.intent, d.ring, heading, std::hypot(d.state.vx, d.state.vy), toggle,
                                                                                IntentRulesOf(player), deltaTime);
+            RecordGestures(player, d, intent);
             Gait  gait = toggle;
             float full = speed::Forward(player, gait, engineFull);
             if (toggle == Gait::Run && intent.gait == Gait::Walk) {

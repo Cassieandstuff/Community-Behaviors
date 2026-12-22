@@ -2,6 +2,8 @@
 
 #include <hky/locomotion/ActionHistory.h>
 
+#include <cstdint>
+#include <functional>
 #include <limits>
 #include <string>
 
@@ -12,14 +14,16 @@
 ///        conditions and expressions by name.
 /// @note  Built in: Land (after a real fall: airborne at least 0.3 s), Jump, AttackStart, AttackEnd (the engine's
 ///        attack state leaving and reaching none), Block (IsBlocking rising), Stagger (IsStaggering rising), Hit (the
-///        player was hit), HitConfirm (the player hit something). Every action on the actions list (Actions.h) is a
-///        moment of its own name, marked when a graph answers it: `fCBSinceDodge`.
+///        player was hit), HitConfirm (the player hit something), marked for every actor (History.h). So are the graph
+///        events History.h lists, each a moment of its own name (`fCBSinceweaponSwing`), and the stick's StickSnap and
+///        StickSpin (the player's). Every action on the actions list (Actions.h) is a moment of its own name, marked
+///        when a graph answers it: `fCBSinceDodge`.
 /// @note  A graph declares each `fCBSince<Name>` it reads (GraphSymbols.json); an undeclared one is not written.
 /// @note  The timeline is a view over the player's action history (engine locomotion/ActionHistory.h): a moment is an
 ///        Event entry, and the actions list records each action's asks and outcomes into the same history under the
 ///        action's moment id (RecordAction). A Taken action counts as its moment, so `fCBSince<Name>` is unchanged.
-/// @note  Main thread only, but MarkMoment and RecordAction (the hit sink marks from an event sink), TimelineStatus
-///        and HistoryStatus, which take the timeline's lock.
+/// @note  Main thread only, but MarkMoment, RecordAction, ReleaseMoment, ReadPlayerHistory, TimelineStatus and
+///        HistoryStatus, which take the timeline's lock, and the clock.
 
 namespace CB::feature::input {
 
@@ -43,6 +47,14 @@ namespace CB::feature::input {
     /// @brief The action's button came up: its newest held ask keeps the release time, so its hold reads back
     ///        (light against power: ActionHistory::HeldFor).
     void ReleaseMoment(MomentId id);
+    /// @brief Calls `read` with the player's history and the game clock, under the timeline's lock. `read` must not
+    ///        record. Other actors: ReadHistory (History.h).
+    void ReadPlayerHistory(const std::function<void(const hky::locomotion::ActionHistory&, double now)>& read);
+
+    /// @brief Game seconds: the frame time summed while the game runs, the clock of every history. Thread-safe.
+    double        GameClock();
+    /// @brief Frames the game clock has counted. Thread-safe.
+    std::uint64_t GameFrame();
 
     /// @brief Why an ask was refused, as a Refused entry's detail. Recorded once per ask, for the first wait.
     enum RefuseReason : int {

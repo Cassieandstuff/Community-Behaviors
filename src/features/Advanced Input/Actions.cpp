@@ -396,7 +396,7 @@ namespace CB::feature::input {
             e.releasedAt        = -1.0;
             e.waitReason        = "";
             e.refused           = false;
-            RecordAction(e.moment, loco::HistoryPhase::Asked, 0, AskedHeading(e.request));
+            if (!press.recorded) RecordAction(e.moment, loco::HistoryPhase::Asked, 0, AskedHeading(e.request));
             return;
         }
         const auto&    before     = g_buffer.Slot();
@@ -406,7 +406,7 @@ namespace CB::feature::input {
             SetStatus(Registry()[before.action], std::format("replaced by {}", Registry()[id].action.name), true);
         if (!g_buffer.Offer(id, Registry()[id].action.priority, press.window, press.hold, Now())) {
             SetStatus(Registry()[id], std::format("dropped: {} waits with a higher priority", Registry()[before.action].action.name), true);
-            RecordAction(Registry()[id].moment, loco::HistoryPhase::Asked);
+            if (!press.recorded) RecordAction(Registry()[id].moment, loco::HistoryPhase::Asked);
             RecordAction(Registry()[id].moment, loco::HistoryPhase::Refused, kOutranked);
             return;
         }
@@ -419,7 +419,7 @@ namespace CB::feature::input {
         g_request.intentAge = g_request.hasIntent ? static_cast<float>(g_request.press.time - when) : 0.0f;
         g_waitReason        = "";
         g_refused           = false;
-        RecordAction(Registry()[id].moment, loco::HistoryPhase::Asked, 0, AskedHeading(g_request));
+        if (!press.recorded) RecordAction(Registry()[id].moment, loco::HistoryPhase::Asked, 0, AskedHeading(g_request));
         if (press.tryNow) Try();
     }
 

@@ -107,6 +107,8 @@ namespace CB::feature::input {
         ///        `CBTook.<Name>`: that uses the press up, charges its costs and marks the timeline. Never retried by code.
         /// @note  `window` does not apply: the graph's rule is the window; an untaken press is dropped after a second.
         bool  graph       = false;
+        /// @brief The ask is in the history already (the key's own press recorded it): no second Asked entry.
+        bool  recorded    = false;
     };
 
     /// @brief The action was asked for now: the input is captured and the request takes the slot by priority.
