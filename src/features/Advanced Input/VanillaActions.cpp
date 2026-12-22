@@ -189,7 +189,8 @@ namespace CB::feature::input {
         struct AttackButtonSlot {
             static constexpr const char* name = "AttackBlockHandler::ProcessButton (attack history)";
             static REL::VariantID        Table() { return RE::VTABLE_AttackBlockHandler[0]; }
-            static std::size_t           Index() { return REL::Module::IsAtLeast(SKSE::RUNTIME_SSE_1_7_99) ? 6 : 4; }
+            /// @note By the module's version, as CharCareful picks it: the private CommonLib has no Module::IsAtLeast.
+            static std::size_t           Index() { return REL::Module::get().version() >= REL::Version(1, 7, 99) ? 6 : 4; }
         };
         using AttackButton = hooks::VirtualSlot<AttackButtonSlot, void(RE::AttackBlockHandler*, RE::ButtonEvent*, RE::PlayerControlsData*)>;
 
