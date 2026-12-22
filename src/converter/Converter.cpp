@@ -21,6 +21,7 @@
 #include <hky/codec/serialization/MetaText.h>
 #include <hky/compile/AnimDataProjection.h>
 #include <hky/compile/AnimDataFromBehavior.h>
+#include <hky/compile/CharacterRoster.h>       // the Characters\ roster files and the regen's roster report
 
 #include <atomic>
 #include <cstring>
@@ -2120,6 +2121,110 @@ static AnimBakeOutcome BakeAnimationUnit(const std::vector<std::uint8_t>& abytes
 }
 
 namespace {
+/// @brief ROSTERS FROM FOLDERS: a `Characters\<path>.yaml` for every character a project of the staged bundle lists,
+///        naming the fewest folders whose scan holds its vanilla roster (CoverRoster), and a report of each vanilla
+///        roster against its project's scanned one (BuildProjectRoster, CompareRosters).
+/// @note  The units keep `animationNames`: nothing reads the files yet, and the report is the gate for reading them. A
+///        dropped name the source has a file for is an animation the bake skipped: the bundle holds no copy of it, so a
+///        scan cannot see it.
+/// @param failed the characters whose file could not be written.
+/// @return the report (markdown); `summary` gets its totals on one line.
+std::string WriteCharacterRosters(const std::filesystem::path& stageHky, const MeshSource& src,
+                                  const hky::schema::SchemaRegistry& reg, std::string& summary, int& failed) {
+    namespace fs = std::filesystem;
+    namespace hc = hky::compile;
+    std::vector<std::string> files;
+    const std::string        base = stageHky.generic_string() + "/";
+    std::error_code          ec;
+    for (auto it = fs::recursive_directory_iterator(stageHky / "meshes", ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        std::error_code fe;
+        const bool      hkx = HasExt(it->path().filename().string(), ".hkx");
+        if (it->is_directory(fe)) {
+            if (hkx) it.disable_recursion_pending();
+            continue;
+        }
+        if (hkx) files.push_back(it->path().generic_string().substr(base.size()));
+    }
+    const auto animations = hc::BundleAnimationPaths(files);
+    std::unordered_set<std::string> sourceFiles;
+    for (const auto& f : src.Files()) sourceFiles.insert(PathKey(f));
+    const auto inSource = [&](const std::string& root, const std::string& name) {
+        std::string n = name;
+        std::replace(n.begin(), n.end(), '\\', '/');
+        return sourceFiles.count(PathKey((fs::path(root) / n).lexically_normal().generic_string())) != 0;
+    };
+
+    hky::rules::DirUnitStore store(stageHky.string(), {});
+    hky::rules::Context      ctx(store, reg);
+    struct Char {
+        std::string              key, root;
+        std::vector<std::string> names;
+        hc::RosterCover          cover;
+    };
+    std::map<std::string, std::vector<Char>> byProject;
+    std::string                              failures;
+    for (const auto& c : ctx.Characters()) {
+        const auto csrc = store.Source(c.key);
+        const auto cs   = csrc ? hky::decompile::ReadCharacterStrings(*csrc) : std::nullopt;
+        Char       ch{ c.key, hky::skeleton::RigIndex::DirOf(PathKey(c.project)) + "/", cs ? cs->animationNames : std::vector<std::string>{}, {} };
+        ch.cover         = hc::CoverRoster(ch.root, ch.names, animations);
+        const auto  file = hc::RosterFileOfCharacter(c.key);
+        std::string werr = file ? std::string() : std::string("not under meshes/");
+        if (!file || !disk::WriteFile(stageHky / fs::path(*file), hc::EmitCharacterRosterFile({ ch.cover.folders }), {}, &werr)) {
+            ++failed;
+            failures += "- `" + c.key + "`: " + werr + "\n";
+        }
+        byProject[c.project].push_back(std::move(ch));
+    }
+
+    /// @brief A list section; each line is already markdown.
+    const auto section = [](const char* what, const std::vector<std::string>& lines) {
+        if (lines.empty()) return std::string();
+        std::string out = std::string(what) + " (" + std::to_string(lines.size()) + "):\n\n";
+        for (const auto& l : lines) out += "- " + l + "\n";
+        return out + "\n";
+    };
+    const auto code = [](const std::string& s) { return "`" + s + "`"; };
+    std::size_t nChars = 0, nAdded = 0, nDropped = 0, nUnbaked = 0, nRebound = 0;
+    std::string body;
+    for (auto& [proj, chars] : byProject) {
+        std::sort(chars.begin(), chars.end(), [](const Char& a, const Char& b) { return PathKey(a.key) < PathKey(b.key); });
+        std::vector<std::string> folders;
+        for (const auto& c : chars) folders.insert(folders.end(), c.cover.folders.begin(), c.cover.folders.end());
+        const auto roster = hc::BuildProjectRoster(chars.front().root, folders, animations);
+        body += "## " + proj + "\n\nScanned roster: " + std::to_string(roster.entries.size()) + " entries, " +
+                std::to_string(roster.collisions.size()) + " file names found twice.\n\n";
+        for (const auto& c : chars) {
+            ++nChars;
+            const auto               d = hc::CompareRosters(c.root, c.names, roster.entries);
+            std::vector<std::string> folderLines, added, dropped, rebound;
+            for (const auto& f : c.cover.folders) folderLines.push_back(code(f));
+            for (const auto& a : d.added) added.push_back(code(a));
+            for (const auto& n : d.dropped) {
+                const bool unbaked = inSource(c.root, n);
+                if (unbaked) ++nUnbaked;
+                dropped.push_back(code(n) + (unbaked ? " (in the source, not baked)" : " (no such file)"));
+            }
+            for (const auto& r : d.rebound) rebound.push_back(code(r.vanilla) + " -> " + code(r.scanned));
+            nAdded += d.added.size();
+            nDropped += d.dropped.size();
+            nRebound += d.rebound.size();
+            body += "### " + c.key + "\n\nVanilla " + std::to_string(c.names.size()) + ", added " + std::to_string(d.added.size()) +
+                    ", dropped " + std::to_string(d.dropped.size()) + ", rebound " + std::to_string(d.rebound.size()) + ".\n\n";
+            body += section("Folders", folderLines) + section("Added", added) + section("Dropped", dropped) + section("Rebound", rebound);
+        }
+    }
+    summary = "rosters: " + std::to_string(nChars) + " characters in " + std::to_string(byProject.size()) + " projects, " +
+              std::to_string(nAdded) + " added, " + std::to_string(nDropped) + " dropped (" + std::to_string(nUnbaked) +
+              " not baked), " + std::to_string(nRebound) + " rebound" +
+              (failed ? ", " + std::to_string(failed) + " roster files FAILED" : std::string());
+    std::string head = "# Rosters from folders\n\nEach character's vanilla roster against its project's scanned one: the "
+                       "folders its `Characters\\` file names, what the scan adds, what it drops, and the slots it binds "
+                       "to another file.\n\n" + summary + ".\n\n";
+    if (!failures.empty()) head += "Roster files not written:\n\n" + failures + "\n";
+    return head + body;
+}
+
 BaseBuildResult buildBaseBundle(const MeshSource& src, const std::string& outHky,
                                 const LogFn& log, const std::atomic<bool>& cancel,
                                 const std::string& keepStagingDir) {
@@ -2746,6 +2851,22 @@ BaseBuildResult buildBaseBundle(const MeshSource& src, const std::string& outHky
     }
 
     phaseDone("editable caches + motion reunion");
+    {
+        std::string summary;
+        int         failed = 0;
+        const auto  report = WriteCharacterRosters(stageHky, src, *sreg, summary, failed);
+        if (keepStage) {
+            const fs::path at = fs::path(keepStagingDir) / (fs::path(bundle).stem().string() + ".rosters.md");
+            std::string    werr;
+            summary += disk::WriteFile(at, report, {}, &werr) ? "; report " + at.string() : "; report NOT written: " + werr;
+        }
+        say("  " + summary);
+        if (failed) {
+            r.error = summary;
+            return r;
+        }
+        phaseDone("character rosters");
+    }
     say("  packing -> " + outHky + " ...");
     std::string zerr;
     if (!hky::codec::HkyArchive::PackDirectory(stageHky.string(), outHky, zerr)) {
