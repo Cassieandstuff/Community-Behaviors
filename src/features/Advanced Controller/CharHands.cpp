@@ -5,6 +5,7 @@
 #include "CharDebugHud.h"
 #include "CharGraph.h"
 #include "CharHang.h"
+#include "CharItemReach.h"
 #include "CharRail.h"
 
 #include "features/Hand IK/HandIk.h"
@@ -120,6 +121,8 @@ namespace CB::feature::controller::hands {
             std::array<lc::HandAnswer, 2> hand = solver.Step(body, holds, dt, tune.solver);
             /// @note On a ledge they are where the hang has them.
             hang::Hands(hand);
+            /// @note A hand reaching for an item, whatever she is doing: sneaking included.
+            itemreach::Hands(hand);
 
             static const char* const kHas[]    = { "TR_HasHandHoldL", "TR_HasHandHoldR" };
             static const char* const kWeight[] = { "TR_HandHoldWeightL", "TR_HandHoldWeightR" };

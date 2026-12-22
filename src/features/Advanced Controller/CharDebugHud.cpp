@@ -846,7 +846,7 @@ namespace CB::feature::controller::hud {
                 ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kItem), "item: %s   %.0f high, %.0f away   %s   %s   (from its %s)", ir.name, ir.height,
                                    ir.ahead, hand.c_str(), reach.c_str(), ir.source);
                 if (ir.take) {
-                    const std::string held = ir.reaching >= 0.0f ? std::format("   reaching, {:.2f} s to go", ir.reaching) : std::string();
+                    const std::string held = ir.reaching >= 0.0f ? std::format("   reaching {:.2f} s, palm {:.1f} off", ir.reaching, ir.palmMiss) : std::string();
                     const std::string last = *ir.lastPress ? std::format("   last press {:.1f} s ago: {}", ir.lastPressAgo, ir.lastPress) : std::string();
                     ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kItem), "      a press: %s%s%s", ir.reach, held.c_str(), last.c_str());
                 }
