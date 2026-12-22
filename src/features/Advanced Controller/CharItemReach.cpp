@@ -799,6 +799,15 @@ namespace CB::feature::controller::itemreach {
 
         [[maybe_unused]] const bool s_dispatch = core::ui::AfterInputDispatch(&Tick, "Item reach");
 
+        /// @brief The navmesh of where she is: nodes::World::floor, the interior's own indoors; without that field `own`, which is only outside.
+        /// @note  A template so that this builds with and without the nav-ai topic, whose field it is. Once that has landed: `world.floor.get()`.
+        template <class World>
+        const hky::nav::NavWorld* FloorOf(const World& world)
+        {
+            if constexpr (requires { world.floor.get(); }) return world.floor.get();
+            else return world.own.get();
+        }
+
         bool Leading(RE::Actor& actor) { return g_phase.load(std::memory_order_acquire) != Phase::Idle && actor.IsPlayerRef(); }
 
         /// @brief The movement update's half: her own stick is read (it breaks off what leads her), then replaced by the way to the spot, by the
@@ -891,9 +900,9 @@ namespace CB::feature::controller::itemreach {
         ph::QueryFilter filter = SceneryFilter(*hull.collidable);
         filter.ignoreLayers |= 1ull << 4;
 
-        /// @note The game's own floor and ours outside; inside, whatever the node code hands over there. Without one under her she goes straight.
+        /// @note Without a navmesh under her she goes straight.
         const auto  known = nodes::Known();
-        const auto* nav   = known ? known->own.get() : nullptr;
+        const auto* nav   = known ? FloorOf(*known) : nullptr;
         const auto  from  = nav ? nav->Nearest(body.feet) : std::nullopt;
 
         std::vector<ph::Vec3> way;

@@ -4,6 +4,7 @@
 #include "CharCareful.h"
 #include "CharHang.h"
 #include "CharIntent.h"
+#include "CharItemReach.h"
 #include "CharStride.h"
 #include "CharNodes.h"
 
@@ -585,8 +586,10 @@ namespace CB::feature::controller::rail {
     {
         State&           s = S();
         std::scoped_lock lock(s.lock);
-        s.ring.Push(Now(), in.haveStick ? in.stickX : 0.0f, in.haveStick ? in.stickY : 0.0f);
-        s.pushing = in.haveStick && !in.turnInPlace;
+        /// @note Led to an item the stick is not the player's: it means nothing by it here, as in the ground states' intent.
+        const bool hers = in.haveStick && !itemreach::Leads();
+        s.ring.Push(Now(), hers ? in.stickX : 0.0f, hers ? in.stickY : 0.0f);
+        s.pushing = hers && !in.turnInPlace;
         if (s.pushing) s.stick = std::atan2(in.stickX, in.stickY);
         if (!s.rail) return;
         const lc::Rail&    rail = *s.rail;
