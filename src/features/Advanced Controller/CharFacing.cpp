@@ -18,10 +18,10 @@
 #include "CharMoveRules.h"
 #include "CharSpeedProfile.h"
 
-#include <features/Advanced Input/History.h>
 #include <platform/profile/Hitch.h>
 #include <features/Camera/Camera.h>
 #include <features/Camera/CameraLock.h>
+#include <features/Advanced Input/History.h>
 #include <hky/locomotion/Horse.h>
 #include <hky/locomotion/RootTurn.h>
 #include <platform/game/Movement.h>
