@@ -6,6 +6,7 @@
 #include "CharRail.h"
 #include "CharWall.h"
 #include "CharHands.h"
+#include "CharItemReach.h"
 #include "CharGraph.h"
 
 #include "CharAffordance.h"
@@ -974,6 +975,7 @@ namespace CB::feature {
                 ch::affordance::Query(hull, wish, facing);
                 if (ch::rail::On()) ch::wall::Look(hull);
                 ch::hands::Look(hull, facing);
+                ch::itemreach::Solve(hull);
                 ch::affordance::LookAtMesh(hull);
                 ch::nodes::Look(hull, wish, facing);
             }

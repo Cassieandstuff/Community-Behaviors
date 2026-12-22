@@ -364,6 +364,10 @@ namespace CB::feature::controller::hud {
         float       palmMiss = -1.0f;       ///< how far the reaching palm is from the place; below 0: unknown
         const char* lastPress = "";         ///< what the last press did (a literal)
         float       lastPressAgo = 0.0f;    ///< seconds since it
+        const char* phase  = "";            ///< what she is doing about the queue's first; "" with none
+        float       left   = 0.0f;          ///< on her way: game units to where she takes it from
+        int         queued = 0;
+        bool        posed  = false;         ///< the last reach had a pickup clip
     };
 
     /// @brief Whether the HUD runs (char_debug_hud at launch, then SetOn); publishers skip their work when it does not.

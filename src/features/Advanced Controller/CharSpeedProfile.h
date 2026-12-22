@@ -30,6 +30,10 @@ namespace CB::feature::controller::speed {
     ///        type's walk: the profile's walk over its run, else the record's.
     float WalkOfRun(RE::Actor* actor, float run);
 
+    /// @brief The forward speed `actor` would go at in `gait` were it asked to now: its type's, scaled by the graph and by its SpeedMult.
+    /// @note  For who moves it with the stick idle: the engine's own speed is then 0, and there is nothing for Forward to scale.
+    float Standing(RE::Actor* actor, Gait gait);
+
     /// @brief The gait a forward speed (Forward's) reads as: Walk up to halfway between the type's walk and run, else Run.
     /// @note  For an AI moving with neither the walk nor the run flag raised: CB's chooser needs a gait to pick databases.
     Gait GaitOfSpeed(RE::Actor* actor, float speed);

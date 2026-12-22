@@ -849,6 +849,9 @@ namespace CB::feature::controller::hud {
                     const std::string held = ir.reaching >= 0.0f ? std::format("   reaching {:.2f} s, palm {:.1f} off", ir.reaching, ir.palmMiss) : std::string();
                     const std::string last = *ir.lastPress ? std::format("   last press {:.1f} s ago: {}", ir.lastPressAgo, ir.lastPress) : std::string();
                     ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kItem), "      a press: %s%s%s", ir.reach, held.c_str(), last.c_str());
+                    if (*ir.phase)
+                        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kItem), "      %s, %.0f to go   %d in the queue   %s", ir.phase, ir.left, ir.queued,
+                                           ir.posed ? "pickup clip" : "hand alone");
                 }
             }
             if (haveAffordances)
