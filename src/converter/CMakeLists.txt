@@ -29,9 +29,12 @@ set_target_properties(behavior-converter PROPERTIES
 target_include_directories(behavior-converter PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"               # "app/App.h", "ui/ConverterUI.h", "platform/Platform.h", "Converter.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/convert"       # "NemesisSetDataConvert.h", "Fnis*.h"
-    "${CMAKE_SOURCE_DIR}/src")                  # "core/debug/DebugFlags.h" — the shared plugin debug-flag registry
+    "${CMAKE_SOURCE_DIR}/src"                   # "core/debug/DebugFlags.h" — the shared plugin debug-flag registry
                                                 # (last, so the converter's own headers still win on any name clash;
                                                 #  a dir on the include PATH compiles nothing unless #included)
+    "${CMAKE_BINARY_DIR}/generated")            # "core/debug/DebugList.gen.h", which DebugFlags.h includes (cb_debug_list)
+# cb_debug_list is defined by the root CMakeLists; a dependency on a target defined later resolves at generate time.
+add_dependencies(behavior-converter cb_debug_list)
 
 # imgui transitively supplies glfw + glad + opengl32 (PUBLIC). hky::core = HKY-SDK, the engine (decompile, per-mod
 # delta, schema registry); config = the compatibility registry. ole32/shell32 back platform/'s folder picker + known

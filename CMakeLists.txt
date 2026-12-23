@@ -196,6 +196,44 @@ add_dependencies(CommunityBehaviors cb_engine_registry)
 target_sources(CommunityBehaviors PRIVATE "${_cb_engine_reg}" "${_cb_identity}" "${_cb_shim_cpp}" $<TARGET_OBJECTS:cb_schema_shim_asm>)
 target_include_directories(CommunityBehaviors PRIVATE "${_cb_gen_dir}")
 
+# The one debug list and the settings.ini a build ships (cmake/DebugList.cmake): kFlags plus every src/**/debug.json,
+# data/settings/values.json and this round's data/settings/round.json. Every source is a dependency, so the check that
+# each FlagOn / On names a listed id runs on every change.
+# CB_SHIP_SETTINGS puts settings.ini in the deploy stage, where every deploy replaces the installed one. Off until the
+# user has seen which of their own keys it would drop.
+option(CB_SHIP_SETTINGS "Ship the generated settings.ini with the mod (every deploy replaces the installed one)" OFF)
+file(GLOB_RECURSE _cb_debug_inputs CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/*debug.json"
+     "${CMAKE_SOURCE_DIR}/src/*.cpp" "${CMAKE_SOURCE_DIR}/src/*.h")
+set(_cb_debug_list "${_cb_gen_dir}/core/debug/DebugList.gen.h")
+set(_cb_settings_ini "${_cb_gen_dir}/settings.ini")
+set(_cb_debug_stamp "${_cb_gen_dir}/core/debug/DebugList.stamp")
+set(_cb_ship_settings "")
+if(CB_SHIP_SETTINGS)
+    # The bundle stage (CB_HKY_STAGE, set below) mirrors Data, so the deploy puts it at Data/SKSE/Plugins/Community Behaviors.
+    set(_cb_ship_settings COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/packed-hky/SKSE/Plugins/Community Behaviors"
+                          COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_cb_settings_ini}"
+                                  "${CMAKE_BINARY_DIR}/packed-hky/SKSE/Plugins/Community Behaviors/settings.ini")
+endif()
+add_custom_command(
+    OUTPUT  "${_cb_debug_stamp}"
+    BYPRODUCTS "${_cb_debug_list}" "${_cb_settings_ini}"
+    COMMAND "${CMAKE_COMMAND}"
+            "-DFLAGS_H=${CMAKE_SOURCE_DIR}/src/core/debug/DebugFlags.h"
+            "-DVALUES_JSON=${CMAKE_SOURCE_DIR}/data/settings/values.json"
+            "-DROUND_JSON=${CMAKE_SOURCE_DIR}/data/settings/round.json"
+            "-DSRC_ROOT=${CMAKE_SOURCE_DIR}/src"
+            "-DOUT_H=${_cb_debug_list}"
+            "-DOUT_INI=${_cb_settings_ini}"
+            -P "${CMAKE_SOURCE_DIR}/cmake/DebugList.cmake"
+    ${_cb_ship_settings}
+    COMMAND "${CMAKE_COMMAND}" -E touch "${_cb_debug_stamp}"
+    DEPENDS ${_cb_debug_inputs} "${CMAKE_SOURCE_DIR}/cmake/DebugList.cmake"
+            "${CMAKE_SOURCE_DIR}/data/settings/values.json" "${CMAKE_SOURCE_DIR}/data/settings/round.json"
+    COMMENT "Generating the debug list and settings.ini (cmake/DebugList.cmake)"
+    VERBATIM)
+add_custom_target(cb_debug_list DEPENDS "${_cb_debug_stamp}")
+add_dependencies(CommunityBehaviors cb_debug_list)
+
 # hky::core + hky::locomotion = HKY-SDK, the engine; feature-sdk = the graph-feature SDK
 # (<feature-sdk/FeatureRegistry.h>); config = the config scanner; ryml = YAML front-end;
 # minhook = function-ENTRY hooks (the BSResource stream ctor); masher = the input layer.

@@ -34,6 +34,24 @@ namespace CB::core::debug {
         std::string_view help;     // one-line tooltip
     };
 
+    /// @brief What a debug list entry is (a debug.json's `kind`).
+    enum class EntryKind { drawing, text, log, tool, experiment };
+
+    /// @brief One entry of the debug list: a thing to see, read or log, or an experiment, each switchable on its own.
+    /// @note  Declared in a feature folder's debug.json and joined by cmake/DebugList.cmake into kEntries
+    ///        (DebugList.gen.h). A feature asks `On("<id>")` (core/debug/Settings.h) before it does the work.
+    struct Entry {
+        std::string_view id;      ///< "<group>.<thing>", e.g. "collision.capsule"
+        std::string_view group;   ///< the debug page's group
+        EntryKind        kind;
+        std::string_view label;
+        std::string_view help;    ///< one line
+        bool             defOn;
+        std::string_view owner;   ///< an experiment's: who decides it
+        std::string_view a, b;    ///< an experiment's two sides
+        std::string_view look;    ///< an experiment's: what to look for
+    };
+
     // The registry. Array order == display order in the Debug tab.
     /// @note The plugin reads a flag only through FlagOn("<id>") (core/debug/Settings.h), which resolves the row's
     ///       section/key/kind/default — no reader carries its own copy of the strings.
@@ -424,3 +442,5 @@ namespace CB::core::debug {
     });
 
 }  // namespace CB::core::debug
+
+#include "core/debug/DebugList.gen.h"   // kEntries: every src/**/debug.json (cmake/DebugList.cmake)

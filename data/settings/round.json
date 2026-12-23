@@ -1,0 +1,30 @@
+{
+  "round": "2",
+  "set": {
+    "hitch_watch": true,
+
+    "adv_input": true,
+    "char_ground_states": true,
+    "char_state_wrapper": true,
+    "char_solved_launch": true,
+    "char_planes": true,
+    "char_step_query": true,
+    "char_pogo": true,
+    "char_predictor": true,
+    "char_motion_matching": true,
+    "char_movement_model": true,
+    "npc_controller": true,
+    "char_item_take": true,
+    "hand_ik": true,
+    "shout_movement": true,
+
+    "camera": true,
+    "adv_dodge": true,
+    "shout_charge_jump": true,
+    "thuum_pool": true,
+
+    "char_item_reach": true,
+    "float_slots": true,
+    "foot_ik_tilt": false
+  }
+}
