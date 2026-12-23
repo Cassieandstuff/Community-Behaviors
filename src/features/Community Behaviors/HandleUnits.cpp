@@ -1,6 +1,8 @@
 #include "PCH.h"
 
+#include <platform/game/Render.h>
 #include <platform/hooks/Override.h>
+#include <platform/physics/GameGraph.h>
 
 #include <Common/Base/hkBase.h>
 #include <Common/Base/Math/Matrix/hkTransform.h>
@@ -9,6 +11,8 @@
 #include <Behavior/Behavior/Modifier/SenseHandle/hkbSenseHandleModifier.h>
 #include <Behavior/Behavior/Utils/hkbHandle.h>
 #include <Behavior/Behavior/Utils/hkbHandleUtils.h>
+
+#include <chrono>
 
 /// @file
 /// @brief Havok's handle modifiers in the behavior graph's units. The graph's world is game units; the physics world
@@ -70,10 +74,38 @@ namespace CB::feature {
             if (handle.m_rigidBody) worldFromHandle.getTranslation().mul4(::hkSimdReal(ToGame()));
         }
 
+        /// @brief [Debug] bHandleTest: Advanced Locomotion's PS_HandleTest on for the player, and what the sensor finds logged
+        ///        when it changes and at most once a second while it holds. Unproven in game.
+        /// @note  Set every present: the graph's variables reset when it deactivates (VARIABLE_MODE_DISCARD_WHEN_INACTIVE).
+        void OnHandleTestPresent(platform::game::PresentCall::Next next, std::uint32_t arg)
+        {
+            next(arg);
+            auto* const player = RE::PlayerCharacter::GetSingleton();
+            if (!player) return;
+            platform::physics::GameGraph graph(player);
+            if (!graph.SetVariable("PS_HandleTest", hky::runtime::Variable{ true })) return;
+            hky::runtime::Variable found = false, distance = 0.0f, at = hky::runtime::Float4{};
+            if (!graph.GetVariable("PS_HandleFound", found) || !graph.GetVariable("PS_HandleDistance", distance) ||
+                !graph.GetVariable("PS_HandleTestPos", at))
+                return;
+            static bool                                  was = false;
+            static std::chrono::steady_clock::time_point last{};
+            const bool                                   now = std::get<bool>(found);
+            const auto                                   t   = std::chrono::steady_clock::now();
+            if (now == was && (!now || t - last < std::chrono::seconds(1))) return;
+            was = now, last = t;
+            const auto& p = std::get<hky::runtime::Float4>(at);
+            const auto  h = player->GetPosition();
+            LOG_INFO("handle test: {}; distance {:.1f}, at ({:.1f} {:.1f} {:.1f}), her feet ({:.1f} {:.1f} {:.1f})",
+                     now ? "found" : "none", std::get<float>(distance), p.x, p.y, p.z, h.x, h.y, h.z);
+        }
+
         [[maybe_unused]] const bool s_subscribed =
             (SenseInRigidBodies::Subscribe(&OnSenseInRigidBodies, platform::hooks::Priority::Normal, "HandleUnits"),
              WorldFromHandle::Subscribe(&OnWorldFromHandle, platform::hooks::Priority::Normal, "HandleUnits"),
-             Extrapolated::Subscribe(&OnExtrapolated, platform::hooks::Priority::Normal, "HandleUnits"), true);
+             Extrapolated::Subscribe(&OnExtrapolated, platform::hooks::Priority::Normal, "HandleUnits"),
+             platform::game::PresentCall::Subscribe(&OnHandleTestPresent, platform::hooks::Priority::Normal, "Handle test", "handle_test"),
+             true);
 
     }  // namespace
 

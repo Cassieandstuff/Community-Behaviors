@@ -410,6 +410,12 @@ namespace CB::core::debug {
           "Runtime graph-variable trace",
           "Log live behavior-graph variable values (the classes/vars a debug/*.yaml probe names via its "
           "watch: list) per-frame ON CHANGE to a greppable file." },
+        { "handle_test", FlagKind::IniBool, "Debug", "bHandleTest", false, false,
+          "Handle modifier test",
+          "Turns on Advanced Locomotion's PS_HandleTest for the player: Havok's sense handle modifier finds the nearest "
+          "rigid body outside her within 80 units of her right hand, the evaluate handle modifier gives its position, and "
+          "her right hand reaches for it. Logs what is found when it changes. Tests the handle modifiers' unit conversion. "
+          "Unproven in game." },
         { "float_slots", FlagKind::IniBool, "Debug", "bFloatSlots", false, false,
           "Animation float slots",
           "Log every float slot of the player's skeleton (its name and value, - when no clip writes it) when one changes, "
