@@ -21,6 +21,8 @@ namespace CB::feature::controller::helditem {
 
         /// @brief Seconds over which what the palm still missed the item by is closed.
         constexpr double kClose = 0.12;
+        /// @brief Missed by more than this (game units) it is not closed but skipped: the item is in the palm at once, not seen to fly there.
+        constexpr float kFlies = 25.0f;
 
         struct Held {
             RE::ObjectRefHandle           item;
@@ -136,6 +138,11 @@ namespace CB::feature::controller::helditem {
         h.from   = h.copy->local.translate;
         h.to     = h.from + palm - toBone * RE::NiPoint3{ at.x, at.y, at.z };
         h.takenAt = now, h.until = now + for_;
+        if (const float missed = (h.to - h.from).Length(); missed > kFlies) {
+            static int told = 0;
+            if (told++ < 20) LOG_INFO("item reach: it was {:.0f} off her palm, and is put there", missed);
+            h.from = h.to;
+        }
     }
 
     void Leave(double in, double now)

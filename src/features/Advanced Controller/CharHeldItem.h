@@ -11,7 +11,7 @@
 namespace CB::feature::controller::helditem {
 
     /// @brief Makes the copy, as the item lies now. Call right before it is taken: afterwards its mesh is gone.
-    /// @param at   The place on it that goes to the palm.
+    /// @param at   The place on it that goes to the palm, however far off it lies.
     /// @param for_ Seconds after which it goes whatever the clip says.
     /// @note  It shows only once the item itself has left the world (a book opened may be left lying); an item that never does shows no copy.
     void Take(RE::PlayerCharacter& player, RE::TESObjectREFR& item, hky::locomotion::Hand hand, const hky::physics::Vec3& at, double for_, double now);

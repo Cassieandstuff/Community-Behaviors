@@ -61,7 +61,7 @@ namespace CB::feature::controller::itemreach {
         /// @brief Seconds past the hand's way out after which it is taken however near the palm got: as far as her arm goes, until
         ///        her body helps (stages 3 and 5).
         constexpr double kGiveUp = 0.25;
-        /// @brief She has moved this far from where the reach began: it ends at once, and the item is still taken.
+        /// @brief She has moved this far from where the reach began: her hand no longer goes to the item, the item comes to it (Reach::fake).
         constexpr float kWalkedOff = 30.0f;
 
         /// @brief Seconds within which the pickup clip must be playing (its hand track read), else the graph has none and the hand goes alone.
@@ -72,8 +72,8 @@ namespace CB::feature::controller::itemreach {
         constexpr double kRises = 1.4, kNext = 0.2;
         /// @brief Seconds what she took stays in her hand at the most: the clips say when it is stowed, 0.9 to 1 after the touch.
         constexpr double kHolds = 1.3;
-        /// @brief The palm further than this (game units) from an item never had it: it is taken from where it lies, as without a hand.
-        constexpr float kHeldFrom = 25.0f;
+        /// @brief Seconds an item out of her reach waits for her to come down, or through what she is climbing, before it is taken from there.
+        constexpr double kLands = 2.0;
         /// @brief Seconds the graph needs between one pickup's end and the next one's start: a state does not go over into itself.
         constexpr double kBetween = 0.15;
         /// @brief Sneaking she plays only the clips that keep her down; higher up the hand goes alone, out of the crouch.
@@ -286,10 +286,13 @@ namespace CB::feature::controller::itemreach {
             ph::Vec3            feet;
             lc::Hand            hand = lc::Hand::None;
             ph::Vec3            at;                  ///< where the palm goes, updated each frame
+            ph::Vec3            on;                  ///< the place on the item: `at`, unless it is faked
             float               miss = -1.0f;        ///< how far the palm is from it now; -1 unknown
             bool                active = false;
             bool                posed  = false;      ///< a pickup clip was asked for: its tracks say where the hand is on its way, and when it touches
             bool                plays  = false;      ///< ... and has been seen to play
+            bool                fake   = false;      ///< the item is out of her reach: the hand goes where the clip's own does, and the item is put in it
+            float               high   = 0.0f;       ///< the height the clip is for
         };
 
         enum class Phase : std::uint8_t {
@@ -333,6 +336,7 @@ namespace CB::feature::controller::itemreach {
             int                             asks  = 0;
             ph::Vec3                        lay;           ///< where the item was when its spot was asked for
             bool                            ended = false; ///< Rises: the clip has been told to end
+            std::optional<double>           waits;         ///< since when the first one has waited for her to land
         };
         Queue& Q()
         {
@@ -399,7 +403,7 @@ namespace CB::feature::controller::itemreach {
         void Say(const char* what)
         {
             static int lines = 0;
-            if (lines++ < 120) LOG_INFO("item reach: {}", what);
+            if (lines++ < 400) LOG_INFO("item reach: {}", what);
             Note(what);
         }
 
@@ -496,9 +500,9 @@ namespace CB::feature::controller::itemreach {
             return r.posed ? 0.0f : Ease((now - r.startedAt) / kHandOut);
         }
 
-        /// @brief Ends the reach, the item taken.
-        /// @param held Her hand has it: it stays in the hand, until that is behind her hip or, with no clip, back at her side.
-        void Finish(RE::PlayerCharacter& player, const char* how, bool held = false)
+        /// @brief Ends the reach, the item taken. It stays in her hand, until that is behind her hip or, with no clip, back at her side; one her hand
+        ///        did not get to is put there.
+        void Finish(RE::PlayerCharacter& player, const char* how)
         {
             Reach& r = Pending();
             if (!r.active) return;
@@ -506,8 +510,7 @@ namespace CB::feature::controller::itemreach {
             const double now = Now();
             Back()           = { r.hand, r.at, Outward(r, now), now };
             r.active         = false;
-            if (held && r.miss >= 0.0f && r.miss <= kHeldFrom)
-                if (const RE::NiPointer<RE::TESObjectREFR> ref = r.ref.get()) helditem::Take(player, *ref, r.hand, r.at, r.plays ? kHolds : kHandBack, now);
+            if (const RE::NiPointer<RE::TESObjectREFR> ref = r.ref.get()) helditem::Take(player, *ref, r.hand, r.on, r.plays ? kHolds : kHandBack, now);
             Take(player, r.ref, how);
         }
 
@@ -547,23 +550,67 @@ namespace CB::feature::controller::itemreach {
             g_asked.store(true, std::memory_order_release);
         }
 
-        /// @brief The hand goes out, with the pickup for the item's height when the graph has one.
-        void StartReach(RE::PlayerCharacter& player, RE::ObjectRefHandle item, lc::Hand hand, const ph::Vec3& at, double now)
+        /// @brief Where the clip for `high` has its palm at the touch, from where she stands now.
+        ph::Vec3 ClipPalm(RE::PlayerCharacter& player, float high, lc::Hand hand)
         {
-            const ph::Vec3 feet = V(player.GetPosition());
-            Reach&         r    = Pending();
-            r                   = { item, now, feet, hand, at, -1.0f, true, false, false };
-            const float up      = at.z - feet.z;
-            if (!(player.AsActorState()->IsSneaking() && up > kSneakMost)) {
+            const ph::Vec3        feet  = V(player.GetPosition());
+            const lc::PickupTouch touch = lc::TouchAt(high);
+            const float           s = std::sin(player.GetAngleZ()), c = std::cos(player.GetAngleZ()), out = hand == lc::Hand::Left ? -touch.out : touch.out;
+            return { feet.x + touch.ahead * s + out * c, feet.y + touch.ahead * c - out * s, feet.z + touch.high };
+        }
+
+        /// @brief The hand goes out, with the pickup for the item's height when the graph has one.
+        /// @param on   The place on the item.
+        /// @param fake It is out of her reach: the clip plays all the same, and the item is in her hand at the touch.
+        void StartReach(RE::PlayerCharacter& player, RE::ObjectRefHandle item, lc::Hand hand, const ph::Vec3& on, double now, bool fake = false)
+        {
+            const ph::Vec3 feet     = V(player.GetPosition());
+            const bool     sneaking = player.AsActorState()->IsSneaking();
+            Reach&         r        = Pending();
+            r                       = {};
+            r.ref = item, r.startedAt = now, r.feet = feet, r.hand = hand, r.on = on, r.active = true, r.fake = fake;
+            r.high = on.z - feet.z;
+            /// @note Of a faked one only the way up or down counts, so it is one there is a clip for, sneaking too.
+            if (fake) r.high = lc::TouchAt(sneaking ? (std::min)(r.high, kSneakMost) : r.high).high;
+            r.at = fake ? ClipPalm(player, r.high, hand) : on;
+            if (!(sneaking && r.high > kSneakMost)) {
                 /// @note Before the event: the state's first search reads them.
-                if (SetGraphInt(&player, "PU_Hand", static_cast<std::int32_t>(hand)) && SetGraphFloat(&player, "PU_Height", up))
+                if (SetGraphInt(&player, "PU_Hand", static_cast<std::int32_t>(hand)) && SetGraphFloat(&player, "PU_Height", r.high))
                     r.posed = platform::physics::GameGraph(&player).SendEvent("TR_PickUp");
             }
             SetPhase(Phase::Reaches, now);
             Note("reaching");
         }
 
-        /// @brief Sets about the first item in the queue; one that can't be gone to is taken at once and the next one tried.
+        /// @brief Takes the first item from where she is, there being no way to it: her hand goes to it when it is in reach; when it is not, she plays
+        ///        the pickup towards it and it comes to her hand.
+        /// @note  Whatever could be pressed is picked up, and is seen to be: nothing goes straight into the inventory because the way to it failed.
+        /// @return False when no hand is free for it.
+        bool FromHere(RE::PlayerCharacter& player, RE::ObjectRefHandle item, const Look& look, const char* why, double now)
+        {
+            lc::Hand hand = look.pick.hand != lc::Hand::None ? look.pick.hand : look.from;
+            if (!look.body.free[static_cast<std::size_t>(hand)]) hand = hand == lc::Hand::Left ? lc::Hand::Right : lc::Hand::Left;
+            if (!look.body.free[static_cast<std::size_t>(hand)]) return false;
+            const bool  fake = lc::CannotReach(look.body, look.pick, look.at) != nullptr;
+            const float dx = look.at.x - look.body.feet.x, dy = look.at.y - look.body.feet.y;
+            lc::Stand   here;
+            here.feet = look.body.feet, here.hand = hand, here.here = true;
+            here.facing = std::hypot(dx, dy) > 10.0f ? std::atan2(dx, dy) : look.body.facing;
+            {
+                Shared&          b = Both();
+                std::scoped_lock lock(b.lock);
+                b.walk = lc::Approach(here, {});
+            }
+            Say(why);
+            static int lines = 0;
+            if (lines++ < 200) LOG_INFO("item reach: so from where she is, {:.0f} off and {:.0f} up{}", std::hypot(dx, dy), look.at.z - look.body.feet.z,
+                                        fake ? ": out of reach, it comes to her hand" : "");
+            StartReach(player, item, hand, look.at, now, fake);
+            return true;
+        }
+
+        /// @brief Sets about the first item in the queue: goes to it, or takes it from where she is. Only one with no hand for it (combat, a horse, both
+        ///        hands full ...) is taken at once, and the next one tried.
         void Begin(RE::PlayerCharacter& player, double now)
         {
             Queue& q = Q();
@@ -575,19 +622,17 @@ namespace CB::feature::controller::itemreach {
                 if (!why) {
                     const char* stays = WhyStays(player);
                     q.asks            = 0;
-                    if (!stays) return Ask(look, look.pick.hand, now);
-                    if (!lc::CannotReach(look.body, look.pick, look.at)) {
-                        lc::Stand here;
-                        here.feet = look.body.feet, here.facing = look.body.facing, here.hand = look.pick.hand, here.here = true;
-                        {
-                            Shared&          b = Both();
-                            std::scoped_lock lock(b.lock);
-                            b.walk = lc::Approach(here, {});
-                        }
-                        return StartReach(player, item, look.pick.hand, look.at, now);
+                    if (!stays) return q.waits.reset(), Ask(look, look.pick.hand, now);
+                    /// @note A jump or a climb is over in a moment, and she can go to it then: Rises comes back here each frame.
+                    if ((through::Busy() || player.IsInMidair()) && lc::CannotReach(look.body, look.pick, look.at)) {
+                        if (!q.waits) q.waits = now;
+                        if (now - *q.waits < kLands) return SetPhase(Phase::Rises, now);
                     }
-                    why = stays;
+                    q.waits.reset();
+                    if (FromHere(player, item, look, stays, now)) return;
+                    why = "her hands are full";
                 }
+                q.waits.reset();
                 q.items.pop_front();
                 Take(player, item, why);
             }
@@ -605,7 +650,8 @@ namespace CB::feature::controller::itemreach {
 
         /// @brief The Activate press. On an item it joins the queue, and she goes to it; on anything else the queue is dropped and the press runs as
         ///        before.
-        /// @note  A press on the item she is already at or on her way to takes it at once: quick looting stays quick, and no press is lost.
+        /// @note  A press on an item already in the queue changes nothing: it is coming. (It took it at once before, so pressing fast emptied the queue
+        ///        into the inventory.)
         void OnPress(Press::Next next, RE::PlayerCharacter* player)
         {
             if (g_passing || !player || !TakeFlag().load(std::memory_order_relaxed)) return next(player);
@@ -616,27 +662,16 @@ namespace CB::feature::controller::itemreach {
             const bool                busy   = g_phase.load(std::memory_order_acquire) != Phase::Idle;
             const RE::NiPointer<RE::TESObjectREFR> ref = target.get();
             if (!ref) return next(player);
-            if (busy && !q.items.empty() && q.items.front() == target) {
-                if (Pending().active) Finish(*player, "pressed again");
-                else Take(*player, target, "pressed again");
-                return Done(now);
-            }
+            if (busy && std::find(q.items.begin(), q.items.end(), target) != q.items.end()) return Note("it is queued already");
             Look look;
             if (const char* why = WhyAtOnce(*player, *ref, look)) {
                 if (busy && !IsItem(*ref)) Drop(*player, "pressed on something else");
                 Note(why);
                 return next(player);
             }
-            if (std::find(q.items.begin(), q.items.end(), target) != q.items.end()) return;
             if (q.items.size() >= kQueue) return Note("the queue is full");
             q.items.push_back(target);
             if (busy) return Note("queued");
-            /// @note As now, at once, when there is nowhere to go: the press's own call, with its perk menus, not the queue's.
-            if (WhyStays(*player) && lc::CannotReach(look.body, look.pick, look.at)) {
-                q.items.pop_back();
-                Note(WhyStays(*player));
-                return next(player);
-            }
             Begin(*player, now);
         }
 
@@ -651,12 +686,14 @@ namespace CB::feature::controller::itemreach {
             const RE::NiPointer<RE::TESObjectREFR> ref = r.ref.get();
             if (Look look; ref && LookAt(player, *ref, r.hand, look)) {
                 const ph::Vec3 shoulder = look.body.shoulder[static_cast<std::size_t>(r.hand)];
-                r.at = look.handle.fixed ? look.handle.at : lc::NearestOn(look.handle.box, shoulder);
+                r.on = look.handle.fixed ? look.handle.at : lc::NearestOn(look.handle.box, shoulder);
             }
-            r.miss = hands::PalmOff(&player, static_cast<std::size_t>(r.hand), { r.at.x, r.at.y, r.at.z });
-            const double   t    = now - r.startedAt;
             const ph::Vec3 feet = V(player.GetPosition());
-            const float    take = platform::anim::PlayerFloat(s_takeSlot).value_or(-1.0f);
+            if (!r.fake && std::hypot(feet.x - r.feet.x, feet.y - r.feet.y) > kWalkedOff) r.fake = true, r.high = lc::TouchAt(r.on.z - feet.z).high;
+            r.at   = r.fake ? ClipPalm(player, r.high, r.hand) : r.on;
+            r.miss = hands::PalmOff(&player, static_cast<std::size_t>(r.hand), { r.at.x, r.at.y, r.at.z });
+            const double t    = now - r.startedAt;
+            const float  take = platform::anim::PlayerFloat(s_takeSlot).value_or(-1.0f);
             if (r.posed && !r.plays) {
                 /// @note Its own hand's track on the way up, not Interact:Take: that one a pickup just ended may still be easing out.
                 if (platform::anim::PlayerFloat(s_handSlot[static_cast<std::size_t>(r.hand)]).value_or(0.0f) > 0.02f) r.plays = true;
@@ -664,12 +701,12 @@ namespace CB::feature::controller::itemreach {
                 ///       or a graph that did enter would be left in the pose.
                 else if (t > kPoseIn) EndPose(player), r.startedAt = now;
             }
-            if (std::hypot(feet.x - r.feet.x, feet.y - r.feet.y) > kWalkedOff) Finish(player, "she moved off");
-            else if (r.plays) {
-                if (take >= 0.5f) Finish(player, "her hand touched it", true);
-                else if (t >= kPoseMost) Finish(player, "the clip never touched", true);
-            } else if (!r.posed && t >= kHandOut && r.miss >= 0.0f && r.miss <= kTouch) Finish(player, "her hand touched it", true);
-            else if (!r.posed && t >= kHandOut + kGiveUp) Finish(player, "as near as her arm gets", true);
+            const char* touched = r.fake ? "it came to her hand" : "her hand touched it";
+            if (r.plays) {
+                if (take >= 0.5f) Finish(player, touched);
+                else if (t >= kPoseMost) Finish(player, "the clip never touched");
+            } else if (!r.posed && t >= kHandOut && r.miss >= 0.0f && r.miss <= kTouch) Finish(player, touched);
+            else if (!r.posed && t >= kHandOut + kGiveUp) Finish(player, "as near as her arm gets");
         }
 
         /// @brief Carries the queue on, a frame at a time.
@@ -700,11 +737,18 @@ namespace CB::feature::controller::itemreach {
             const RE::ObjectRefHandle item = q.items.empty() ? RE::ObjectRefHandle{} : q.items.front();
             const double              t    = now - q.since;
             const auto                at   = [&](const char* how) { Take(player, item, how), Done(now); };
+            /// @brief The way to it failed: from where she is, then.
+            const auto here = [&](const char* how) {
+                const RE::NiPointer<RE::TESObjectREFR> ref = item.get();
+                Look                                   look;
+                if (!ref || !LookAt(player, *ref, to.hand, look)) return at("gone before her hand came");
+                if (!FromHere(player, item, look, how, now)) at("her hands are full");
+            };
             switch (phase) {
             case Phase::Asks:
                 if (answered && !*why) SetPhase(Phase::Goes, now);
-                else if (answered) at(why);
-                else if (t > kAnswerBy) at("the world did not answer");
+                else if (answered) here(why);
+                else if (t > kAnswerBy) here("the world did not answer");
                 break;
             case Phase::Goes: {
                 const RE::NiPointer<RE::TESObjectREFR> ref = item.get();
@@ -716,8 +760,8 @@ namespace CB::feature::controller::itemreach {
                     lc::ReachBody body = look.body;
                     const ph::Vec3 place = look.handle.fixed ? look.handle.at : lc::NearestOn(look.handle.box, body.shoulder[static_cast<std::size_t>(to.hand)]);
                     StartReach(player, item, to.hand, place, now);
-                } else if (stuck) at("something held her");
-                else if (t > kWalkMost) at("too long on the way");
+                } else if (stuck) here("something held her");
+                else if (t > kWalkMost) here("too long on the way");
                 break;
             }
             case Phase::Reaches:
@@ -995,7 +1039,7 @@ namespace CB::feature::controller::itemreach {
         const auto  stand = lc::FindStand(body, at, last, probe, why);
         if (stand && stand->here) way = { body.feet, stand->feet };
         static int lines = 0;
-        if (lines++ < 60) {
+        if (lines++ < 200) {
             if (stand)
                 LOG_INFO("item reach: takes it {:.0f} up with the {} hand from ({:.0f}, {:.0f}, {:.0f}){}, {} corners{}", stand->high, lc::Name(stand->hand), stand->feet.x,
                          stand->feet.y, stand->feet.z, stand->here ? ", where she is" : "", way.size(), from ? "" : " (no navmesh here)");

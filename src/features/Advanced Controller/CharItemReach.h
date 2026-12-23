@@ -5,6 +5,8 @@
 ///        HUD; and the Activate press on it, which sends her to it: presses queue, and for each she walks to where a hand comes to it, turns,
 ///        plays the pickup for its height (Advanced Locomotion's TR_PickUp, by pose search) and takes it as her palm touches. What she took
 ///        stays in that hand until it is behind her hip (CharHeldItem.h).
+/// @note  Whatever she could be sent to is picked up in full view: with no way to it, or out of her reach, she plays the pickup from where she is and
+///        the item is put in her hand at the touch. It never goes straight into the inventory for that.
 /// @note  Her own stick held one way breaks it off: what her hand is already at is taken, the rest stay where they are. Sprint runs her there.
 /// @note  The selection is the game's own crosshair target, so it is Better Third Person Selection's pick when that mod
 ///        runs and the game's when it does not. SKSE's CrosshairRefEvent is not used: with no target it names what
