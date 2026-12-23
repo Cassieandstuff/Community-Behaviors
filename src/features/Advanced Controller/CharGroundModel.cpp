@@ -98,7 +98,7 @@ namespace CB::feature {
         /// @note Diagnostics ride on the contact probe's flag; the player is one thread, so the last-line state is plain.
         void LogGate(const ::bhkCharacterController& ctrl, bool wasSupported, float vz, bool redirect)
         {
-            static const bool on = core::debug::FlagOn("char_contact_probe");
+            static const bool on = core::debug::On("logs.contacts");
             if (!on) return;
             static std::uint64_t last = ~0ull;
             const std::uint64_t  sig  = (static_cast<std::uint64_t>(ctrl.m_wantState) << 8) | (ctrl.m_fakeSupport ? 0x10 : 0)

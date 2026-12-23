@@ -227,6 +227,22 @@
       "a": "movement eased for water",
       "b": "the land movement in water, as today",
       "look": "swimming and turning in water: which feels like water"
+    },
+    {
+      "id": "logs.controller-load",
+      "group": "Logs",
+      "kind": "log",
+      "default": false,
+      "label": "controller load",
+      "help": "Every 30 s, log the frame time beside what the Advanced Controller did per frame: trajectory predictions and their time, floor rays and shape sweeps, and how many NPCs it manages. With Tracy, the same numbers plot every frame. Read at launch."
+    },
+    {
+      "id": "logs.contacts",
+      "group": "Logs",
+      "kind": "log",
+      "default": false,
+      "label": "contacts",
+      "help": "Log the player's character-controller contacts (contact normal, hit triangle face normal, welding, and Bethesda's constraint decision) each time the contact set changes. Read at launch."
     }
   ]
 }

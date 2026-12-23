@@ -6,7 +6,7 @@
 #include <string>
 
 /// @file
-/// @brief The Advanced Controller's load report (char_load_report): what the controller predicts per frame, the frame
+/// @brief The Advanced Controller's load report (the debug list's logs.controller-load): what the controller predicts per frame, the frame
 ///        time beside it, the size of its per-controller tables, and every physics query tag's use (platform/physics
 ///        QueryStats: calls, time, lock wait, budget), logged every 30 s and plotted to Tracy every frame.
 /// @note  The report also closes each frame for the query tags: their budgets are checked only while it runs.

@@ -2,6 +2,7 @@
   "round": "2",
   "set": {
     "logs.hitches": true,
+    "logs.controller-load": true,
 
     "adv_input": true,
     "char_ground_states": true,

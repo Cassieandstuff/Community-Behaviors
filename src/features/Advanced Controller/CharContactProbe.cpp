@@ -172,7 +172,7 @@ namespace CB::feature {
         }
 
         [[maybe_unused]] const bool s_subscribed =
-            Process::Subscribe(&OnProcess, platform::hooks::Priority::Normal, "CharContactProbe", "char_contact_probe");
+            Process::Subscribe(&OnProcess, platform::hooks::Priority::Normal, "CharContactProbe", "logs.contacts");
 
     }  // namespace
 

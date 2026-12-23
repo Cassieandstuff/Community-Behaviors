@@ -99,7 +99,7 @@ namespace CB::feature::controller {
         }
 
         [[maybe_unused]] const bool s_clipTimed =
-            ClipGenerate::Subscribe(&OnClipGenerate, platform::hooks::Priority::Normal, "CharLoad", "char_load_report");
+            ClipGenerate::Subscribe(&OnClipGenerate, platform::hooks::Priority::Normal, "CharLoad", "logs.controller-load");
 
         /// @brief Each tag's frame: plotted to Tracy (milliseconds, under the tag's name), and logged the first time it goes
         ///        over its budget.
@@ -158,7 +158,7 @@ namespace CB::feature::controller {
         }
 
         [[maybe_unused]] const bool s_subscribed =
-            platform::game::PresentCall::Subscribe(&OnPresent, platform::hooks::Priority::Normal, "CharLoad", "char_load_report");
+            platform::game::PresentCall::Subscribe(&OnPresent, platform::hooks::Priority::Normal, "CharLoad", "logs.controller-load");
 
     }  // namespace
 
