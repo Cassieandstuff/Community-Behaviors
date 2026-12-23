@@ -115,6 +115,11 @@ namespace CB::core::debug {
         ///        today's defaults, and a later round's better default would never reach the player.
         void SeedPlayer(State& s)
         {
+            /// @note The build's settings.ini holds none of the player's picks: they were in the hand-kept file it replaced.
+            ///       So the deploy that brings player.ini must not also ship the ini (flags-round2.md, the order).
+            if (s.settingsByBuild)
+                LOG_ERROR("Community Behaviors: player.ini is missing and settings.ini is the build's - your camera, dodge and shout "
+                          "settings from before could not be carried over (player.ini starts empty; set them again in the menu).");
             std::size_t copied = 0;
             for (const PlayerKey& p : kPlayerKeys) {
                 const char* v = Get(s.settings, p.section, p.key);
