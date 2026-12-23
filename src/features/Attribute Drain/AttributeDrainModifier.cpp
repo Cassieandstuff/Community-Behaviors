@@ -149,8 +149,9 @@ namespace CB::feature::drain {
 
         /// @brief Spends what `actor`'s nodes owe at their own rates, and returns what the Stamina nodes ask of the game's
         ///        sprint drain.
-        /// @note  Per attribute the largest owed over the actor's graphs, not the sum: the player runs a first- and a
-        ///        third-person graph, and both may hold the node.
+        /// @note  The player runs a first- and a third-person graph, and both may hold a node: only the graph of the view
+        ///        she is in counts, or a steady node in the other would outbid a clip that drains less. Per attribute the
+        ///        largest owed over the graphs that count (an actor has one), never the sum.
         /// @note  A sprint's Stamina goes through the game's own drain (Actor_UpdateSprint, 0x1406a2970 on 1.6.1170), which
         ///        also starts the regeneration delay, flashes the HUD meter and tells the AI when it runs out. Every other
         ///        cost is damage to the value, without those.
@@ -164,8 +165,17 @@ namespace CB::feature::drain {
             std::size_t                                      n = 0;
             RE::BSTSmartPointer<RE::BSAnimationGraphManager> manager;
             if (!actor->GetAnimationGraphManager(manager) || !manager) return out;
-            for (const auto& graph : manager->graphs)
-                if (graph && n < characters.size()) characters[n++] = &graph->characterInstance;
+            const RE::NiAVObject* view = nullptr;
+            if (actor->IsPlayerRef()) {
+                const auto* camera = RE::PlayerCamera::GetSingleton();
+                view               = actor->Get3D(camera && camera->IsInFirstPerson());
+                if (!view) return out;
+            }
+            for (const auto& graph : manager->graphs) {
+                if (!graph || n >= characters.size()) continue;
+                if (view && static_cast<const RE::NiAVObject*>(graph->rootNode) != view) continue;
+                characters[n++] = &graph->characterInstance;
+            }
 
             std::array<std::array<float, 4>, kAttributes> owed{};
             std::array<float, 4>                          sprint{};
@@ -276,16 +286,23 @@ namespace CB::feature::drain {
         CB_HITCH("AttributeDrainModifier::modify");
         const float dt = m_step;
         m_step         = 0.0f;
-        if (!(dt > 0.0f) || !inOut.m_tracks || !inOut.isValid(::hkbGeneratorOutput::TRACK_FLOAT_SLOTS)) return;
+        if (!(dt > 0.0f)) return;
         if (m_condition && !m_condition->isTrue(context)) return;
-        const int index = SlotIndex(context.m_character, m_slot.cString() ? m_slot.cString() : "");
-        if (index < 0) return;
-        const auto& header = inOut.getTrackHeader(::hkbGeneratorOutput::TRACK_FLOAT_SLOTS);
-        const auto  value  = platform::anim::SlotValue(static_cast<const float*>(inOut.getTrackData(::hkbGeneratorOutput::TRACK_FLOAT_SLOTS)),
-                                                       header.m_numData, header.m_onFraction, index);
-        if (!value || !(*value > 0.0f)) return;
-        if (m_fromSprint) Owe(*this, context, 0.0f, *value * dt);
-        else if (std::isfinite(m_rate) && m_rate > 0.0f) Owe(*this, context, *value * m_rate * dt, 0.0f);
+        /// @note No slot is a steady 1: for clips that carry no track (vanilla's), the node is placed over just their branch.
+        float       value = 1.0f;
+        const char* slot  = m_slot.cString();
+        if (slot && *slot) {
+            if (!inOut.m_tracks || !inOut.isValid(::hkbGeneratorOutput::TRACK_FLOAT_SLOTS)) return;
+            const int index = SlotIndex(context.m_character, slot);
+            if (index < 0) return;
+            const auto& header  = inOut.getTrackHeader(::hkbGeneratorOutput::TRACK_FLOAT_SLOTS);
+            const auto  written = platform::anim::SlotValue(static_cast<const float*>(inOut.getTrackData(::hkbGeneratorOutput::TRACK_FLOAT_SLOTS)),
+                                                            header.m_numData, header.m_onFraction, index);
+            if (!written || !(*written > 0.0f)) return;
+            value = *written;
+        }
+        if (m_fromSprint) Owe(*this, context, 0.0f, value * dt);
+        else if (std::isfinite(m_rate) && m_rate > 0.0f) Owe(*this, context, value * m_rate * dt, 0.0f);
     }
 
     void AttributeDrainModifier::deactivate(const ::hkbContext& context) { SetActive(*this, context, false); }
