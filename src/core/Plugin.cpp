@@ -23,7 +23,9 @@
 
 #include <platform/classes/ClassRegistry.h>
 #include <platform/classes/TypeRegistries.h>
+#include <platform/game/Archives.h>
 #include <platform/hooks/Chain.h>
+#include <platform/hooks/Override.h>
 #include <platform/hooks/registry/Registry.h>
 #include <platform/hooks/takeover/SchemaShim.h>
 #include <platform/hooks/takeover/Takeover.h>
@@ -540,6 +542,23 @@ namespace CB {
         return 0;
     }
 
+    /// @brief CB-17: before the game's one loose-file scan, every animation this launch compiles that has no file yet
+    ///        gets an empty one, so the scan registers it and the clip loads this launch, not the next.
+    /// @note Holds the main thread for Init (bundles and load order, a few seconds), before the window exists. Past the
+    ///       limit the scan goes ahead without them, as before the fix.
+    static void OnInitArchives(CB::platform::hooks::Override<&CB::platform::game::BSResource_InitArchives>::Next next)
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        if (g_resolver.WaitReadyFor(std::chrono::seconds(30))) {
+            const std::size_t placed = g_resolver.PlaceNewAnimations(std::filesystem::current_path() / "Data");
+            LOG_INFO("Community Behaviors: {} new animation file(s) created for the game's file scan (waited {:.1f} s for the "
+                     "start-up).", placed, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+        } else {
+            LOG_WARN("Community Behaviors: the start-up took over 30 s - animations new this launch A-pose until the next.");
+        }
+        next();
+    }
+
     static void OnMessage(SKSE::MessagingInterface::Message* a_msg)
     {
         if (!a_msg) return;
@@ -624,6 +643,8 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
                                           // (subsumes the retired ProjectLoadProbe descriptor redirect)
 
     CB::core::bootstrap::InstallLoadGate();
+    CB::platform::hooks::Override<&CB::platform::game::BSResource_InitArchives>::Subscribe(&CB::OnInitArchives,
+                                                                                         CB::platform::hooks::Priority::First, "NewAnimations");
 
     /// @note The condition roster is registered always: it installs nothing, and motion matching's chooser rows and
     ///       biases are condition expressions. Only the conditional-setdata producer/matcher hooks wait on

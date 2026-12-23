@@ -92,6 +92,34 @@ namespace CB::platform::profile::hitch {
             s.calls.fetch_add(1, std::memory_order_relaxed);
         }
 
+        /// @brief Notes that a menu opened or closed since the player's last frame.
+        /// @note The player's movement frame doesn't run while a menu pauses the game, so a short menu (a book opened at
+        ///       a pickup) reads as one long frame. A frame that spans a menu event is a pause, not a hitch. A menu that
+        ///       doesn't pause (dialogue) costs one frame of the window, which is harmless.
+        class MenuWatch final : public RE::BSTEventSink<RE::MenuOpenCloseEvent> {
+        public:
+            RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent*, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
+            {
+                touched.store(true, std::memory_order_relaxed);
+                return RE::BSEventNotifyControl::kContinue;
+            }
+            std::atomic<bool> touched{ false };
+        };
+        MenuWatch g_menus;
+
+        /// @return Whether a menu opened or closed since the last call. Registers the watch the first time the UI exists.
+        bool MenuSinceLastFrame()
+        {
+            static bool watching = false;
+            if (!watching) {
+                if (auto* ui = RE::UI::GetSingleton()) {
+                    ui->AddEventSink<RE::MenuOpenCloseEvent>(&g_menus);
+                    watching = true;
+                }
+            }
+            return g_menus.touched.exchange(false, std::memory_order_relaxed);
+        }
+
         std::string TopOf(std::vector<std::pair<std::uint64_t, std::uint32_t>>& by, const std::vector<std::uint64_t>& calls, double& total)
         {
             std::sort(by.begin(), by.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
@@ -178,8 +206,9 @@ namespace CB::platform::profile::hitch {
         const Clock::time_point  now = Clock::now();
         const float              seconds = last == Clock::time_point{} ? 0.0f : std::chrono::duration<float>(now - last).count();
         last = now;
-        /// @note A pause (a menu, a load) is no frame.
-        if (!(seconds > 0.0f) || seconds > 5.0f) return;
+        /// @note A pause is no frame: a gap over 5 s (a load), or any gap a menu opened or closed in.
+        const bool menu = MenuSinceLastFrame();
+        if (!(seconds > 0.0f) || seconds > 5.0f || menu) return;
         Window& w = g_window;
         w.frames += 1.0f, w.spent += seconds, w.minute += seconds;
         w.longest = (std::max)(w.longest, seconds);

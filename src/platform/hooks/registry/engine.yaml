@@ -116,6 +116,7 @@ symbols:
   - { name: BSSync_FillSceneBindingSlot_Entry, kind: func, se: 0, ae: 63332, vr: 0, cpp: "CB::platform::game::BSSync_FillSceneBindingSlot", mangled: "?BSSync_FillSceneBindingSlot@game@platform@CB@@YAXPEAX00@Z", header: "platform/game/AnimationLoad.h" }
   - { name: BSHashMapEventFindFunctor_Vtable, kind: data, se: 0, ae: 232874, vr: 0 }  # the functor the binder builds on its stack for BSSync_FillSceneBindingSlot
   - { name: LoadClips_Entry, kind: func, se: 0, ae: 63950, vr: 0, cpp: "CB::platform::game::LoadClips", mangled: "?LoadClips@game@platform@CB@@YAXPEAX000PEBD00@Z", header: "platform/game/AnimationLoad.h" }  # = LoadClips, declared for Animation 64's writer
+  - { name: BSResource_InitArchives, kind: func, se: 35627, ae: 36639, vr: 0, cpp: "CB::platform::game::BSResource_InitArchives", mangled: "?BSResource_InitArchives@game@platform@CB@@YAXXZ", header: "platform/game/Archives.h" }  # registers the BSAs, then the loose files (the data prefix, or the prefix list) once; 0x1405b7640 (SE), 0x14064b450 (1.6.1170), 0x14065de40 (1.7.104)
   - { name: BSResourceAssetLoader_ResolveTypedHkx, kind: func, se: 62522, ae: 63463, vr: 0, cpp: "CB::platform::game::BSResourceAssetLoader_ResolveTypedHkx", mangled: "?BSResourceAssetLoader_ResolveTypedHkx@game@platform@CB@@YA_JPEBDPEAX_K1@Z", header: "platform/game/Resource.h" }  # typed-hkx resolver (CB byte-serve seam)
   - { name: BShkbHkxDB_LoadPackfileInPlace, kind: func, se: 62505, ae: 63445, vr: 0 }  # every project/character/behavior .hkx loads here (no signature check)
 
