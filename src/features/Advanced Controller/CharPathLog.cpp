@@ -288,7 +288,7 @@ namespace CB::feature::controller::pathlog {
         struct Passes {
             std::mutex   lock;
             std::int64_t since = 0;
-            int          asked = 0, answered = 0, notOurs = 0, notWhole = 0, offTiles = 0, noMap = 0, oursNotWhole = 0, offFloor = 0, noInfo = 0, failedLink = 0;
+            int          asked = 0, answered = 0, notOurs = 0, going = 0, notWhole = 0, offTiles = 0, noMap = 0, oursNotWhole = 0, offFloor = 0, noInfo = 0, failedLink = 0;
             void         Count(int Passes::*why)
             {
                 std::scoped_lock l(lock);
@@ -297,11 +297,11 @@ namespace CB::feature::controller::pathlog {
                 const std::int64_t now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
                 if (!since) since = now;
                 if (now - since < 60) return;
-                LOG_INFO("paths: detailed stretches, the last {} s: {} asked, {} answered by ours; to the engine's: {} not a human NPC of hers, {} not the one whole "
-                         "stretch (start to goal, empty, no door), {} off our tiles, {} no navmesh info map, {} ours not whole walking, {} ours on our layer with no navmesh near, "
-                         "{} a navmesh with no info, {} through a link it failed lately",
-                         now - since, asked, answered, notOurs, notWhole, offTiles, noMap, oursNotWhole, offFloor, noInfo, failedLink);
-                asked = answered = notOurs = notWhole = offTiles = noMap = oursNotWhole = offFloor = noInfo = failedLink = 0;
+                LOG_INFO("paths: detailed stretches, the last {} s: {} asked, {} answered by ours; to the engine's: {} not a human NPC of hers, {} on a way of ours already, "
+                         "{} not the one whole stretch (start to goal, empty, no door), {} off our tiles, {} no navmesh info map, {} ours not whole walking, {} ours on our layer "
+                         "with no navmesh near, {} a navmesh with no info, {} through a link it failed lately",
+                         now - since, asked, answered, notOurs, going, notWhole, offTiles, noMap, oursNotWhole, offFloor, noInfo, failedLink);
+                asked = answered = notOurs = going = notWhole = offTiles = noMap = oursNotWhole = offFloor = noInfo = failedLink = 0;
                 since = now;
             }
         };
@@ -314,6 +314,9 @@ namespace CB::feature::controller::pathlog {
             if (!g_answer || !path || !asked) return next(builder, from, to);
             const std::optional<Asker> who = AskerOf(asked);
             if (!who || !who->shadow) return g_passes.Count(&Passes::notOurs), next(builder, from, to);
+            /// @note On a way of ours (on a link, or the walk to its next one), its package's own asks go to the engine and its way stays (nav-ai
+            ///       plan N4b): answering them cost some 3 ms each outside, and threw the way's links away.
+            if (travel::Going(RE::TESForm::LookupByID<RE::Actor>(who->form))) return g_passes.Count(&Passes::going), next(builder, from, to);
             /// @note A new way: the last one's links go, whoever builds this one.
             travel::LinkWay(who->form, {});
             auto& virt = path->virtualPathingNodes;
@@ -404,9 +407,10 @@ namespace CB::feature::controller::pathlog {
             g_passes.Count(&Passes::answered);
             const int n = ++g_answered;
             if (n <= 200 || n % 100 == 0)
-                LOG_INFO("paths: answered #{} for {} ({:08X}): our way, {} corner(s), {} of them on our own layer, {} link(s), {:.0f} long (off road {:.1f}, a leap {:.1f}{})", n,
-                         who->name, who->form, ours.corners.size(), onLayer, links, Length(ours.corners), who->query.offRoad,
-                         who->query.linkCost[0], who->query.crouches ? "" : ", upright");
+                LOG_INFO("paths: answered #{} for {} ({:08X}): our way, {} corner(s), {} of them on our own layer, {} link(s), {:.0f} long, {:.0f}% on the road (off road {:.1f}, "
+                         "a leap {:.1f}{})",
+                         n, who->name, who->form, ours.corners.size(), onLayer, links, Length(ours.corners), ours.length > 0.0f ? 100.0f * ours.onRoad / ours.length : 0.0f,
+                         who->query.offRoad, who->query.linkCost[0], who->query.crouches ? "" : ", upright");
             return true;
         }
         [[maybe_unused]] const bool s_detailed = Detailed::Subscribe(&OnDetailed, platform::hooks::Priority::Normal, "CharPathLog");
