@@ -1164,7 +1164,7 @@ namespace CB::feature::controller::hang {
             state.vx = -s.lip.nx * keeps, state.vy = -s.lip.ny * keeps;
         }
         state.desiredYaw = std::numeric_limits<float>::quiet_NaN();
-        in.mode = move::Mode::Orient, in.haveStick = in.haveTarget = in.turnInPlace = in.carve = in.snap = false, in.carveDir = 0, in.stickRate = 0.0f;
+        in.mode = move::Mode::Orient, in.haveStick = in.haveTarget = in.turnInPlace = in.carve = in.snap = false, in.stickRate = 0.0f;
         return true;
     }
 
