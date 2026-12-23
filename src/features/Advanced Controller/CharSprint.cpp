@@ -203,7 +203,7 @@ namespace CB::feature::controller::sprint {
         }
 
         [[maybe_unused]] const bool s_evaluate =
-            Evaluate::Subscribe(&OnEvaluate, hooks::Priority::Normal, "CharSprint");
+            Evaluate::Subscribe(&OnEvaluate, hooks::Priority::Normal, "CharSprint", "char_movement_model");
 
         std::atomic<int> g_jumpLogs{ 0 };
 
@@ -224,7 +224,7 @@ namespace CB::feature::controller::sprint {
             game::Actor_Jump(player);
         }
 
-        [[maybe_unused]] const bool s_jump = Jump::Subscribe(&OnJump, hooks::Priority::Normal, "CharSprint");
+        [[maybe_unused]] const bool s_jump = Jump::Subscribe(&OnJump, hooks::Priority::Normal, "CharSprint", "char_movement_model");
 
     }  // namespace
 

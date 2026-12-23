@@ -42,7 +42,7 @@
 #undef GetObject
 
 /// @file
-/// @brief The frame drivers. The player's: each frame the engine computes its frame from
+/// @brief The frame drivers. The player's (char_movement_model, which the compatibility list switches off under TDM): each frame the engine computes its frame from
 ///        forward-only input, so its speed is the gait's forward speed with every multiplier; CB then steps the movement
 ///        model (CharMovementModel) with the stick, that speed as the cap, the slope and MOVT's direction ratios, and
 ///        hands the engine the model's velocity and facing. The ridden horse's (horse_movement_model, OnHorseFrame).
@@ -825,7 +825,7 @@ namespace CB::feature::controller {
             }
         }
 
-        [[maybe_unused]] const bool s_subscribed = Frame::Subscribe(&OnFrame, hooks::Priority::Late, "CharFacing");
+        [[maybe_unused]] const bool s_subscribed = Frame::Subscribe(&OnFrame, hooks::Priority::Late, "CharFacing", "char_movement_model");
 
         using hky::locomotion::kHorse;
         using hky::locomotion::Rung;
