@@ -110,8 +110,9 @@ namespace CB::feature::drain {
 
         int SlotIndex(const ::hkbCharacter* character, std::string_view name)
         {
-            const ::hkbCharacterSetup* setup    = character ? character->m_setup : nullptr;
-            const ::hkaSkeleton*       skeleton = setup ? setup->m_animationSkeleton.val() : nullptr;
+            const ::hkbCharacterSetup* setup = nullptr;
+            if (character) setup = character->m_setup;
+            const ::hkaSkeleton* skeleton = setup ? setup->m_animationSkeleton.val() : nullptr;
             if (!skeleton || name.empty()) return -1;
             for (int i = 0; i < skeleton->m_floatSlots.getSize(); ++i) {
                 const char* slot = skeleton->m_floatSlots[i].cString();
