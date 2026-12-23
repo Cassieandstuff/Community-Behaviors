@@ -149,10 +149,11 @@ namespace CB::feature::controller {
         std::atomic<int>  g_restoreLogs{ 0 }, g_keepLogs{ 0 };
         std::atomic<bool> g_loggedTargetSpeed{ false };
 
-        /// @brief What CurrentSpeed hands out, stamped with the frame that wrote it, by FormID.
+        /// @brief What CurrentSpeed and CurrentIntent hand out, stamped with the frame that wrote it, by FormID.
         struct Published {
-            FrameSpeed speed;
-            double     at = -1.0e9;
+            FrameSpeed              speed;
+            hky::locomotion::Intent intent;
+            double                  at = -1.0e9;
         };
         struct PublishedTable {
             std::mutex                                lock;
@@ -412,10 +413,10 @@ namespace CB::feature::controller {
                      tuning::Current().sprintAccelFrom, tuning::Current().sprintAccelTo, tuning::Current().sprintFrictionTo);
         }
 
-        void PublishSpeed(RE::FormID actor, const FrameSpeed& speed)
+        void PublishFrame(RE::FormID actor, const FrameSpeed& speed, const hky::locomotion::Intent& intent)
         {
             std::scoped_lock lock(g_published.lock);
-            g_published.byActor[actor] = Published{ speed, Now() };
+            g_published.byActor[actor] = Published{ speed, intent, Now() };
         }
 
         float CapNow(const move::Caps& caps, const move::Input& in, const move::State& s)
@@ -807,7 +808,7 @@ namespace CB::feature::controller {
                              ::GetCurrentThreadId(), raw.x, raw.y, cameraYaw * kRad, haveStick ? stickHeading * kRad : -1.0f, heading * kRad,
                              s.yaw * kRad, out->turn[2] * kRad, std::atan2(s.vx, s.vy) * kRad);
             }
-            PublishSpeed(player->GetFormID(), FrameSpeed{ full, speed, sl.scale, in.gait });
+            PublishFrame(player->GetFormID(), FrameSpeed{ full, speed, sl.scale, in.gait }, intent);
             if (hud::On() && !Riding()) {
                 hud::Movement h;
                 h.strafe    = in.mode == move::Mode::Strafe;
@@ -1035,14 +1036,17 @@ namespace CB::feature::controller {
             s.yaw = heading;
 
             const RE::NiPoint3 pos = npc->GetPosition();
-            move::Input        in;
-            in.mode      = move::Mode::Orient;
-            in.gait      = travels ? Gait::None : GaitOf(npc);
-            in.airborne  = Airborne(npc);
-            in.haveStick = full > kNpcStillSpeed;
+            /// @note The AI's ask is the NPC's intent (hky::locomotion::AiIntent): a direction it moves in is always a
+            ///       committed move, with no ring, because the AI doesn't jitter.
+            const bool moves = full > kNpcStillSpeed;
+            Gait       gait  = travels ? Gait::None : GaitOf(npc);
             /// @note An AI's walking need not raise the walk or run flag the way a stick does: its speed says which.
-            if (in.gait == Gait::None && in.haveStick) in.gait = speed::GaitOfSpeed(npc, full);
-            if (in.haveStick) in.stickX = std::sin(heading + engineDir), in.stickY = std::cos(heading + engineDir);
+            if (gait == Gait::None && moves) gait = speed::GaitOfSpeed(npc, full);
+            const hky::locomotion::Intent intent = hky::locomotion::AiIntent(moves, heading + engineDir, gait);
+            move::Input                   in;
+            in.mode     = move::Mode::Orient;
+            in.airborne = Airborne(npc);
+            hky::locomotion::ApplyIntent(in, intent);
 
             float slopeGoal = 1.0f;
             FloorVerdict ground;
@@ -1075,7 +1079,7 @@ namespace CB::feature::controller {
             Face(out, heading, turned, speed > 0.5f ? std::atan2(s.vx, s.vy) : kNoDirection, deltaTime);
             es = EngineSpeed{ true, engineFull, speed, engineDir, out->angles[2] };
             move::Publish(npc->GetFormID(), move::Snapshot{ s, in, caps, profile, pos.x, pos.y });
-            PublishSpeed(npc->GetFormID(), FrameSpeed{ full, speed, sl.scale, in.gait });
+            PublishFrame(npc->GetFormID(), FrameSpeed{ full, speed, sl.scale, in.gait }, intent);
         }
 
         [[maybe_unused]] const bool s_npcSubscribed = Frame::Subscribe(&OnNpcFrame, hooks::Priority::Late, "CharFacing NPC", "npc_controller");
@@ -1098,6 +1102,15 @@ namespace CB::feature::controller {
     }
 
     bool CurrentSpeed(FrameSpeed& out) { return CurrentSpeed(move::kPlayerId, out); }
+
+    bool CurrentIntent(RE::FormID actor, hky::locomotion::Intent& out)
+    {
+        std::scoped_lock lock(g_published.lock);
+        const auto       it = g_published.byActor.find(actor);
+        if (it == g_published.byActor.end() || Now() - it->second.at > kStale) return false;
+        out = it->second.intent;
+        return true;
+    }
 
     bool StickHeading(float& heading)
     {
