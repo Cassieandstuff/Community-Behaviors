@@ -152,8 +152,8 @@ namespace CB::feature::camera {
                 p.orientation.speed = IniFloat("fFreeRotationSpeed:Camera", 3.0f);
                 p.boom.minDistance  = IniFloat("fVanityModeMinDist:Camera", 155.0f);
                 p.boom.maxDistance  = IniFloat("fVanityModeMaxDist:Camera", 600.0f);
-                p.collision.passThin = !core::debug::FlagOn("camera_collide_thin");
-                p.probes.enabled     = !core::debug::FlagOn("camera_no_probes");
+                p.collision.passThin = !core::debug::On("camera.collide-thin");
+                p.probes.enabled     = !core::debug::On("camera.no-probes");
                 LOG_INFO("camera: profile '{}' - look rate {:.2f}, boom {:.0f}..{:.0f}, anchor lag xy {:.2f} s / z {:.2f} s, collision radius {:.0f}",
                          p.name, p.orientation.speed, p.boom.minDistance, p.boom.maxDistance, p.anchor.halflifeXY, p.anchor.halflifeZ,
                          p.collision.radius);

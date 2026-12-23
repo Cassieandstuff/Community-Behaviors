@@ -273,20 +273,6 @@ namespace CB::core::debug {
           "until it is full; an emptied pool stays empty fThuumDepletedHold seconds first. The compass's shout meter "
           "shows what is left. A charge jump's launch adds the cooldown of the words it reached. The pool is full "
           "after a load. Unproven in game." },
-        { "camera_rules", FlagKind::IniBool, "Camera", "bCameraRules", true, true,
-          "Camera rules",
-          "The rule files in SKSE/Plugins/Community Behaviors/Camera/*.json reshape CB's camera while their Animation Relay "
-          "condition holds: CB's zoom (its range scaled, capped or remapped, a preferred distance to head for), the field of view, the "
-          "shoulder offset and the anchor's lag, eased in and out. Inert with no rule "
-          "files. Needs bCamera. Unproven in game." },
-        { "camera_collide_thin", FlagKind::IniBool, "Camera", "bCollideThinObjects", false, false,
-          "Camera: thin objects block",
-          "Trees, poles and other thin objects pull the camera in like walls. Off, the camera passes them and only "
-          "reacts when it would end up inside one. Needs bCamera. Unproven in game." },
-        { "camera_no_probes", FlagKind::IniBool, "Camera", "bNoProbes", false, false,
-          "Camera: no soft probes",
-          "Turns off the four probes that push the camera away from nearby surfaces and slow the boom before contact, "
-          "leaving only the hard sweep. Needs bCamera. Unproven in game." },
         { "camera", FlagKind::IniBool, "Camera", "bEnable", true, true,
           "CB camera",
           "CB drives the third-person camera: it keeps its own world yaw and pitch, so the body never snaps to the "
