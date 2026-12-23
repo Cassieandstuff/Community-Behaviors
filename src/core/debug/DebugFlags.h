@@ -276,10 +276,6 @@ namespace CB::core::debug {
           "Test: the farmhouse door (Sleeping Giant Inn, most Jarls' longhouses) is a simulated body on a hinge instead "
           "of an animation. Opening it swings it by a motor, walking into it pushes it, closing it latches it shut. It "
           "makes no sound: vanilla's door sounds play from the animation. Needs a full restart. AE only. Unproven in game." },
-        { "door_handles", FlagKind::IniBool, "Doors", "bDrawHandles", false, false,
-          "Door handles",
-          "Drawing: on each physics test door (bPhysicsTest), its handles as green rings, its hinge axis as an amber "
-          "line, and its angle against the hinge's limit. Needs a full restart." },
         { "char_movement_model", FlagKind::IniBool, "Character", "bMovementModel", false, false,
           "Movement model (GASP)",
           "The player moves like Unreal's Game Animation Sample character: the velocity accelerates toward the stick "
@@ -295,6 +291,10 @@ namespace CB::core::debug {
           "bAnimationDriven, bSpeedSynced and bIsSynced. Every frame it writes the stick into the player's graph: "
           "iCB_StickDirection (degrees clockwise from the facing, 0-359) and iCB_StickIntensity (0-100). Needs bCamera (in third person); off without it. AE only. "
           "Unproven in game." },
+        { "door_handles", FlagKind::IniBool, "Doors", "bDrawHandles", false, false,
+          "Door handles",
+          "Drawing: on each physics test door (bPhysicsTest), its handles as green rings, its hinge axis as an amber "
+          "line, and its angle against the hinge's limit. Needs a full restart." },
         { "horse_movement_model", FlagKind::IniBool, "Character", "bHorseMovementModel", false, false,
           "Horse movement model",
           "The horse the player rides moves with the player's movement model and the horse's own numbers (900 units/s2 "
