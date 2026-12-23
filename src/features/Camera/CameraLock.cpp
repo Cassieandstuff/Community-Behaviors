@@ -249,7 +249,7 @@ namespace CB::feature::camera::lock {
         ok = set("iLockKey", std::to_string(key)) && ok;
         ok = set("iLockGamepadKey", std::format("0x{:X}", now.gamepadKey.code)) && ok;
         ok = set("bTargetMarkers", now.markers ? "true" : "false") && ok;
-        LOG_INFO("camera lock: saved to settings.ini [Camera]{}", ok ? "" : " (with errors)");
+        LOG_INFO("camera lock: saved to player.ini [Camera]{}", ok ? "" : " (with errors)");
         return ok;
     }
 

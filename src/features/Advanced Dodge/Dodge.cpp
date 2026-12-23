@@ -31,7 +31,7 @@ namespace CB::feature::dodge {
         namespace dbg   = CB::core::debug;
 
         constexpr std::string_view kSection = "Dodge";
-        /// @brief SKSE's key code convention for settings.ini: scan codes below it, mouse buttons from it.
+        /// @brief SKSE's key code convention for the ini files: scan codes below it, mouse buttons from it.
         constexpr std::uint32_t    kMouseBase = 256;
         constexpr float            kRadToDeg  = 57.2957795f;
 
@@ -247,14 +247,8 @@ namespace CB::feature::dodge {
 
         void Tick()
         {
-            /// @note Without Advanced Input's buffer no key ever reads down.
-            static const bool haveInput = [] {
-                const bool on = dbg::FlagOn("adv_input");
-                if (!on) LOG_WARN("dodge: bAdvancedDodge needs bAdvancedInput (its key buffer) - no dodge input");
-                return on;
-            }();
             auto* player = RE::PlayerCharacter::GetSingleton();
-            if (!haveInput || !player) return;
+            if (!player) return;
             const Settings     s        = Snapshot();
             const double       now      = Now();
             auto*              controls = RE::PlayerControls::GetSingleton();

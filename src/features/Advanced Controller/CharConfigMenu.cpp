@@ -171,12 +171,12 @@ namespace CB::feature::controller::config {
             return changed;
         }
 
-        /// @brief Advanced Dodge's settings, live; Save writes settings.ini [Dodge].
+        /// @brief Advanced Dodge's settings, live; Save writes player.ini [Dodge].
         void __stdcall RenderDodge()
         {
             ImGuiMCP::TextWrapped("How the player asks to dodge and what it costs. The dodge goes where the move input points, "
                                   "relative to the camera, as one of 8 ways around the body (no input: a backstep). Changes apply "
-                                  "at once; Save writes settings.ini [Dodge]. Needs bAdvancedDodge and bAdvancedInput.");
+                                  "at once; Save keeps them in player.ini, which no update replaces. Advanced Dodge is on the Settings page.");
             ImGuiMCP::Text("Last: %s", dodge::Status().c_str());
             ImGuiMCP::Text("Timeline: %s", input::TimelineStatus().c_str());
             ImGuiMCP::Separator();
@@ -238,7 +238,7 @@ namespace CB::feature::controller::config {
             bool on = hud::On();
             if (ImGuiMCP::Checkbox("Character controller debug HUD", &on)) hud::SetOn(on);
             ImGuiMCP::TextDisabled("Draws the player's capsule, floor rays, velocities, predicted path and motion matching state.");
-            ImGuiMCP::TextDisabled("Saved to settings.ini [Character] bDebugHud.");
+            ImGuiMCP::TextDisabled("Every drawing and line of it; each one alone is on the Debug page.");
 
             /// @note Parkour's heading in the HUD's parkour orange (CharDebugHud's kParkour).
             ImGuiMCP::Separator();
@@ -415,12 +415,12 @@ namespace CB::feature::controller::config {
             ImGuiMCP::TextDisabled("Tops come from the affordance ring, walls from a few rays out of each shoulder. Needs Advanced Locomotion.");
         }
 
-        /// @brief CB's camera zoom and the rule files, live; Save writes settings.ini [Camera].
+        /// @brief CB's camera zoom and the rule files, live; Save writes player.ini [Camera].
         void __stdcall RenderCamera()
         {
-            ImGuiMCP::TextWrapped("CB's camera zoom (needs bCamera). The preferred distance is where the camera sits when no camera "
+            ImGuiMCP::TextWrapped("CB's camera zoom (the Camera setting). The preferred distance is where the camera sits when no camera "
                                   "rule changes the zoom, and where it returns when one lets go. Changes apply at once; Save writes "
-                                  "settings.ini [Camera].");
+                                  "player.ini [Camera], which no update replaces.");
             ImGuiMCP::Separator();
             camera::zoom::Settings s       = camera::zoom::Current();
             bool                   changed = false;
@@ -465,7 +465,6 @@ namespace CB::feature::controller::config {
             if (ls.mode == camera::lock::Mode::CustomKey) {
                 lockEdit |= EditKey("Lock key", ls.keyboardKey, Capture::KeyboardOrMouse);
                 lockEdit |= EditKey("Lock gamepad button", ls.gamepadKey, Capture::Gamepad);
-                ImGuiMCP::TextDisabled("Needs Advanced Input (settings.ini [Input] bAdvancedInput).");
             }
             lockEdit |= ImGuiMCP::SliderInt("Max targets to blend", &ls.maxTargets, 0, 8);
             lockEdit |= ImGuiMCP::SliderFloat("Break time (s)", &ls.breakTime, 0.1f, 3.0f, "%.2f");
