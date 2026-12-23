@@ -250,9 +250,6 @@ namespace CB::feature::controller::config {
             bool parkour = rail::On();
             if (ImGuiMCP::Checkbox("Parkour (beams and ledges)", &parkour)) rail::SetOn(parkour);
             ImGuiMCP::TextDisabled("On a ledge: the stick goes along it, or by hand to another in reach; at the wall it climbs, away from it goes down. Jump goes up to what is over her, or leaps on; Sneak, or the left trigger with the stick away from the wall, lets go.");
-            bool over = stride::On();
-            if (ImGuiMCP::Checkbox("Runs over low things", &over)) stride::SetOn(over);
-            ImGuiMCP::TextDisabled("The stick held at what is about knee high in her way a moment, at any gait: on to it, from one to the next and off again, without losing her speed. What a step walks up is walked. Saved to [Character] bRunOver.");
             bool foot = controller::motion::FreeFoot();
             if (ImGuiMCP::Checkbox("Lands on the free foot", &foot)) controller::motion::SetFreeFoot(foot);
             ImGuiMCP::TextDisabled("A jump comes down on the other foot than it pushed off with, as a stride does. Off: whichever clip is nearest. Saved to [Character] bFreeFoot.");

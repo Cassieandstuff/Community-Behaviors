@@ -26,11 +26,6 @@ namespace CB::feature::controller::stride {
 
         constexpr float k = ph::kHavokToGame;
 
-        std::atomic<bool>& OnFlag()
-        {
-            static std::atomic<bool> on{ core::debug::FlagOn("char_run_over") };
-            return on;
-        }
         double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
         /// @note The ground states' step's alone.
@@ -76,14 +71,6 @@ namespace CB::feature::controller::stride {
         }
     }
 
-    bool On() { return OnFlag().load(std::memory_order_relaxed); }
-    void SetOn(bool on)
-    {
-        if (OnFlag().exchange(on, std::memory_order_relaxed) == on) return;
-        core::debug::SetValue("Character", "bRunOver", on ? "true" : "false");
-        LOG_INFO("config: running over things is {}", on ? "on" : "off");
-    }
-
     void Going(const Hull& hull, float vx, float vy, bool pushing, float stick, float stepUp)
     {
         State& s = S();
@@ -100,7 +87,7 @@ namespace CB::feature::controller::stride {
     {
         const lc::StrideTunables t;
         State&                   s = S();
-        if (!On() || !s.pushing || s.speed < t.slowest || std::fabs(lc::HeadingDelta(s.heading, s.stick)) > t.cone) return false;
+        if (!s.pushing || s.speed < t.slowest || std::fabs(lc::HeadingDelta(s.heading, s.stick)) > t.cone) return false;
         const auto known = nodes::Known();
         if (!known) return false;
         /// @note Where it goes on the way she goes it is a way along, and a rail. Where it ends she goes off, as long as that is nothing to her.
@@ -112,7 +99,7 @@ namespace CB::feature::controller::stride {
     Does Next(rail::Leap& leap, float& seconds)
     {
         State& s = S();
-        if (!On() || !s.pushing) return Does::Nothing;
+        if (!s.pushing) return Does::Nothing;
         const bool  on   = OnTop(s);
         const auto& next = Ask(s, on);
         if (!next) return Does::Nothing;

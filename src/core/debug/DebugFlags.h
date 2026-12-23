@@ -143,11 +143,6 @@ namespace CB::core::debug {
           "Parkour: lands on the free foot",
           "A jump comes down on the other foot than it pushed off with, as a stride does: the pose search is told when a foot is to come down, and "
           "which. Needs an Advanced Locomotion with contact channels. Unproven in game." },
-        { "char_run_over", FlagKind::IniBool, "Character", "bRunOver", true, false,
-          "Parkour: runs over low things",
-          "For the player under bParkour: with the stick held at a low top in her way for a moment, at any gait, she goes on to it by herself "
-          "(a rock, a low fence, up to about knee high), on from one to the next, and off again with the speed she had. What her step height "
-          "walks up (a kerb) is walked, never strided on to. Unproven in game." },
         { "char_through", FlagKind::IniBool, "Character", "bThrough", true, false,
           "Parkour: through openings",
           "For the player under bParkour: running straight at an opening she is too tall for, over an edge at her waist (a market stall, a "
