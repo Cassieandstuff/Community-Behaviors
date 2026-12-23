@@ -173,20 +173,6 @@ namespace CB::core::debug {
           "A managed NPC walking its path heads for a point ahead along it, further the faster it goes, and slows before a bend for what "
           "the bend lets its body take, rather than straight at the path's next point (which its acceleration carried it past: the drunken "
           "walk). Off: the engine's own aim. Unproven in game." },
-        { "char_npc_roads", FlagKind::IniBool, "Character", "bNpcRoads", true, false,
-          "NPCs keep to the roads",
-          "Where Community Behaviors' router answers a human NPC's path, the game's roads (the navmesh it marks preferred) cost less than "
-          "the ground off them, so a field is crossed only when it saves a third of the way. Off: the shortest way, roads or not. "
-          "Unproven in game." },
-        { "char_npc_walk_talk", FlagKind::IniBool, "Character", "bNpcWalkTalk", false, false,
-          "NPCs face whom they talk to while walking",
-          "A managed NPC talking while it walks turns to its listener, strafing or walking backwards, while the gap between them and its "
-          "way is one those clips cover and it goes no faster than a walk; otherwise it faces its way. Off until NPC strafe and backpedal "
-          "clips are in the databases NPCs search, and which of the game's dialogue fields name the listener is seen in game." },
-        { "char_npc_talk_log", FlagKind::IniBool, "Debug", "bNpcTalkLog", true, false,
-          "Log NPCs' talk while they walk",
-          "Logs, when it changes, what the game says about a managed NPC's talk while it moves (the dialogue menu's speaker, the dialogue "
-          "head-track target, the line's target, the voice timer) and whom that makes its listener. At most 400 lines a session." },
         { "char_hang_graph", FlagKind::IniBool, "Character", "bHangByGraph", true, false,
           "Parkour: her hang through the graph",
           "For the player under bParkour: her catch, her hang and going along a hold play through Advanced Locomotion's step states "

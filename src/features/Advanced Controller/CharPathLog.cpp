@@ -429,8 +429,8 @@ namespace CB::feature::controller::pathlog {
             return kinds;
         }
 
-        /// @brief What off-road ground costs an NPC against the game's roads (the triangles its navmesh marks preferred), with [Character]
-        ///        bNpcRoads: a field is crossed when it saves a third of the way, not for less.
+        /// @brief What off-road ground costs an NPC against the game's roads (the triangles its navmesh marks preferred), with the debug
+        ///        list's experiment `npcs.roads`: a field is crossed when it saves a third of the way, not for less.
         constexpr float kOffRoad = 1.5f;
         /// @brief What a link costs one who is not the player's follower, against a follower's (the user's, 2026-12-21): a follower keeping
         ///        up with her takes leaps and climbs as she does; a townsperson on an errand keeps to the ground unless a link saves a lot.
@@ -442,7 +442,7 @@ namespace CB::feature::controller::pathlog {
         ///        Only our own layer's tight room is left out: the game's floor, meshed for walkers, stays whole (NavQuery).
         hky::nav::NavQuery QueryOf(RE::Actor* actor)
         {
-            static const bool  roads = core::debug::FlagOn("char_npc_roads");
+            static const bool  roads = core::debug::On("npcs.roads");
             hky::nav::NavQuery q;
             q.links    = KindsOf(actor);
             q.crouches = false;

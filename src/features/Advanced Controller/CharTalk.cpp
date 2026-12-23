@@ -98,8 +98,8 @@ namespace CB::feature::controller::talk {
 
     std::optional<float> Facing(RE::Actor& npc, float vx, float vy, float dt)
     {
-        static const bool walkTalk = core::debug::FlagOn("char_npc_walk_talk");
-        static const bool logs     = core::debug::FlagOn("char_npc_talk_log");
+        static const bool walkTalk = core::debug::On("npcs.walk-talk");
+        static const bool logs     = core::debug::On("logs.npc-talk");
         if (!walkTalk && !logs) return std::nullopt;
 
         const RE::FormID self    = npc.GetFormID();

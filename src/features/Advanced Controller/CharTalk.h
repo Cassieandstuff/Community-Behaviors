@@ -6,7 +6,7 @@
 /// @brief Walk and talk for NPCs (nav-ai plan N2): who an NPC talks to while it moves, and the facing that gives its body
 ///        (hky::locomotion::TalkFacing).
 /// @note  Which of the game's dialogue fields hold while one walks is not known yet: every one read is logged on change
-///        (`[Debug] bNpcTalkLog`), and the facing is used only under `[Character] bNpcWalkTalk` (default off).
+///        (the debug list's log `logs.npc-talk`), and the facing is used only under its experiment `npcs.walk-talk` (default off).
 
 namespace CB::feature::controller::talk {
 
