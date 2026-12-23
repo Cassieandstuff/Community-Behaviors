@@ -922,12 +922,12 @@ namespace CB::feature::controller::hud {
         }();
 
         /// @brief Every debug list entry this HUD draws (debug.json in this folder).
-        constexpr std::array<const char*, 24> kHudEntries{
+        constexpr std::array<const char*, 26> kHudEntries{
             "collision.capsule", "collision.floating-hull", "collision.floor-rays", "collision.pogo", "collision.body-parts",
             "movement.arrows", "movement.facing", "movement.predicted-path", "movement.past-path", "feet.next-footsteps",
             "feet.root-offset", "parkour.affordances", "parkour.mesh-edges", "parkour.nodes", "parkour.spots", "parkour.next-move",
             "parkour.launch", "hands.targets", "text.controller", "text.rules", "text.motion-matching", "text.hands", "text.parkour",
-            "text.feet",
+            "text.feet", "hands.item-box", "text.item",
         };
 
     }  // namespace

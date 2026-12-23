@@ -9,10 +9,10 @@
     "char_motion_matching": true,
     "char_movement_model": true,
     "npc_controller": true,
-    "char_item_take": true,
 
 
-    "char_item_reach": true,
+    "hands.item-box": true,
+    "text.item": true,
     "logs.float-slots": true,
     "feet.foot-ik-tilt": false
   }
