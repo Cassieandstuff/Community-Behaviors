@@ -61,9 +61,8 @@
 /// @file
 /// @brief Steps 1, 3, 6 and 7 of the character controller spec. hkpCharacterStateManager::getState (overridden)
 ///        returns a wrapper for ids 0 to 2 (OnGround, Jumping, InAir); the wrapper's Simulate decides per controller.
-///        Under char_ground_states the player's proxy controller runs CB's ground states (Grounded mapped to OnGround,
-///        Airborne mapped to InAir, Jumping only a request token); every other controller, and the player
-///        without the flag, forwards to the vanilla state.
+///        A managed proxy controller runs CB's ground states (Grounded mapped to OnGround, Airborne mapped to InAir,
+///        Jumping only a request token); every other controller forwards to the vanilla state.
 /// @note Why getState and not registerState: one hkpCharacterStateManager is shared by every controller (created by
 ///       the bhkCharacterControllerCinfo constructor, 0x140e9c960), so a registered state would replace it for every
 ///       actor; the wrapper dispatches per controller instead.
@@ -111,7 +110,7 @@ namespace CB::feature {
 
         /// @brief Game units per Havok unit: bhkWorld::s_worldScaleInverse, which the plugin does not link.
         constexpr float kGameUnitsPerHavok = 69.99125f;
-        /// @brief The pogo's spring (char_pogo), Box3D's dynamic mover numbers.
+        /// @brief The pogo's spring, Box3D's dynamic mover numbers.
         constexpr hky::locomotion::Pogo kPogo{};
         /// @brief G2: how long after walking off a jump request is still honoured (seconds).
         constexpr float kCoyoteTime = 0.1f;
@@ -1565,7 +1564,7 @@ namespace CB::feature {
         /// @note  The player only: an NPC's ground step follows its path (travel::Pursue) on a speed read after TakeBody.
         bool WalkShadowOn()
         {
-            static const bool on = core::debug::FlagOn("walk_shadow");
+            static const bool on = core::debug::On("walk_shadow");
             return on;
         }
 
@@ -1761,7 +1760,7 @@ namespace CB::feature {
                 ch::intent::Note(pushing, stick, gx, gy);
                 if (ch::rail::On()) ch::stride::Going(hull, gx, gy, pushing, stick, c.m_stepHeight * kGameUnitsPerHavok);
             }
-            /// @note The walk assumes the pogo, which every ground state runs today (char_pogo).
+            /// @note The walk assumes the pogo, which every ground state runs on a valid hull.
             const bool shadowed = WalkShadowOn() && pogo && ch::IsPlayer(&c);
             Shadow     shadow;
             Plain      plain = Plain::None;
@@ -1955,8 +1954,7 @@ namespace CB::feature {
         /// @brief Whether CB's ground states run `controller` this step.
         bool CbRuns(::bhkCharacterController* controller)
         {
-            static const bool on = core::debug::FlagOn("char_ground_states");
-            if (!on || !controller || !ch::IsManaged(*controller)) return false;
+            if (!controller || !ch::IsManaged(*controller)) return false;
             /// @note The schema shim calls these through their pins; a runtime without one leaves the player to vanilla.
             static const bool pinned = eng::Available(eng::bhkWorld_GetGravity) && eng::Available(eng::hkpCharacterMovementUtil_CalculateMovement);
             if (!pinned) return false;
@@ -2036,7 +2034,7 @@ namespace CB::feature {
         }
 
         [[maybe_unused]] const bool s_subscribed =
-            GetState::Subscribe(&OnGetState, platform::hooks::Priority::Normal, "CharStateWrapper", "char_state_wrapper");
+            GetState::Subscribe(&OnGetState, platform::hooks::Priority::Normal, "CharStateWrapper");
 
     }  // namespace
 

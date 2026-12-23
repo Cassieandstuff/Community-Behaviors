@@ -42,7 +42,7 @@
 #undef GetObject
 
 /// @file
-/// @brief The frame drivers. The player's (char_movement_model): each frame the engine computes its frame from
+/// @brief The frame drivers. The player's: each frame the engine computes its frame from
 ///        forward-only input, so its speed is the gait's forward speed with every multiplier; CB then steps the movement
 ///        model (CharMovementModel) with the stick, that speed as the cap, the slope and MOVT's direction ratios, and
 ///        hands the engine the model's velocity and facing. The ridden horse's (horse_movement_model, OnHorseFrame).
@@ -825,7 +825,7 @@ namespace CB::feature::controller {
             }
         }
 
-        [[maybe_unused]] const bool s_subscribed = Frame::Subscribe(&OnFrame, hooks::Priority::Late, "CharFacing", "char_movement_model");
+        [[maybe_unused]] const bool s_subscribed = Frame::Subscribe(&OnFrame, hooks::Priority::Late, "CharFacing");
 
         using hky::locomotion::kHorse;
         using hky::locomotion::Rung;
@@ -962,7 +962,7 @@ namespace CB::feature::controller {
 
         [[maybe_unused]] const bool s_horseSubscribed = Frame::Subscribe(&OnHorseFrame, hooks::Priority::Late, "CharFacing horse", "horse_movement_model");
 
-        /// @brief A human NPC on the proxy whose frame this is (npc_controller).
+        /// @brief A human NPC on the proxy whose frame this is.
         /// @note  Who is one: the race's NPC keyword, the test that put it on the proxy, so a creature that got there another
         ///        way (a horse) stays out.
         RE::Actor* NpcOf(RE::MovementControllerNPC* controller)
@@ -1082,7 +1082,7 @@ namespace CB::feature::controller {
             PublishFrame(npc->GetFormID(), FrameSpeed{ full, speed, sl.scale, in.gait }, intent);
         }
 
-        [[maybe_unused]] const bool s_npcSubscribed = Frame::Subscribe(&OnNpcFrame, hooks::Priority::Late, "CharFacing NPC", "npc_controller");
+        [[maybe_unused]] const bool s_npcSubscribed = Frame::Subscribe(&OnNpcFrame, hooks::Priority::Late, "CharFacing NPC");
 
     }  // namespace
 
