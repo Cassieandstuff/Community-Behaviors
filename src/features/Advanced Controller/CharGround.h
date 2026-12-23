@@ -285,7 +285,7 @@ namespace CB::feature::controller {
     using hky::locomotion::SpringDamperExact;
     using hky::locomotion::GroundVelocityStep;
 
-    /// @brief The pogo always runs (its toggle is gone, round 2; CharStateWrapper drops the check): the managed controller's shape floats Lift
+    /// @brief Whether the pogo runs (char_pogo, under char_ground_states): the managed controller's shape floats Lift
     ///        above its feet and a spring holds the feet on the floor, in place of the step query and stick-to-floor.
     bool PogoOn();
 

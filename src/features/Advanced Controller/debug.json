@@ -243,6 +243,34 @@
       "default": false,
       "label": "contacts",
       "help": "Log the player's character-controller contacts (contact normal, hit triangle face normal, welding, and Bethesda's constraint decision) each time the contact set changes. Read at launch."
+    },
+    {
+      "id": "walk_shadow",
+      "group": "Movement",
+      "kind": "experiment",
+      "default": false,
+      "owner": "controller",
+      "label": "walk shadow check",
+      "help": "Runs HKY's StepWalk beside the ground states for the player and logs each difference (walk-body.md).",
+      "a": "the ground states' own walk (live)",
+      "b": "StepWalk on the same verdict (compared only)",
+      "look": "the CB log's 'walk shadow' lines: the count of plain steps compared and how many differ; 0 over a round of play retires it"
+    },
+    {
+      "id": "hands.item-box",
+      "group": "Hands",
+      "kind": "drawing",
+      "default": false,
+      "label": "item box",
+      "help": "The selected item: its box, the line from the shoulder that would reach, and where the palm would go (green where the arm alone reaches)."
+    },
+    {
+      "id": "text.item",
+      "group": "Text",
+      "kind": "text",
+      "default": false,
+      "label": "item",
+      "help": "The selected item: where a hand would take it, a press's state, and the pickup queue."
     }
   ]
 }

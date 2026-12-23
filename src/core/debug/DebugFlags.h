@@ -95,10 +95,6 @@ namespace CB::core::debug {
           "OnGround's unsupported down-cast (4x gravity toward a floor below) runs only right after the character "
           "walked off support (Jolt's StickToFloor); any other unsupported OnGround goes straight to InAir. Unproven "
           "in game." },
-        { "char_state_wrapper", FlagKind::IniBool, "Character", "bStateWrapper", false, false,
-          "Character state wrappers",
-          "Step 1 of the character controller spec: OnGround, Jumping and InAir run through CB's wrapper states, which "
-          "forward to vanilla and log that they ran for the player. Behaviour stays vanilla. Unproven in game." },
         { "char_floor_query", FlagKind::IniBool, "Character", "bFloorQueryObserve", false, false,
           "Floor query (observe)",
           "Step 2 of the character controller spec: run the ray-footprint floor query for the player after vanilla's "
@@ -231,10 +227,6 @@ namespace CB::core::debug {
           "bMotionMatching on, those whose graph has the add-on also motion match, and the AI's canned turns at the start "
           "and end of a path stay out of their way. Creatures stay vanilla. Read once as the "
           "game starts: changing it needs a restart. An experiment: costly, and unproven in game." },
-        { "char_sprint_free_out_of_combat", FlagKind::IniBool, "Character", "bSprintNoDrainOutOfCombat", true, true,
-          "Free sprinting out of combat",
-          "The player's sprint costs no stamina while out of combat; in combat it drains as vanilla's. Followers are "
-          "unaffected. AE only. Unproven in game." },
         { "char_predictor", FlagKind::IniBool, "Character", "bPredictorObserve", false, false,
           "Trajectory predictor (observe)",
           "Step 8 of the character controller spec: predict the player's trajectory (1 s ahead) every step and log "

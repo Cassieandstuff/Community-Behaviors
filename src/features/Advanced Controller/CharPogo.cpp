@@ -405,10 +405,10 @@ namespace CB::feature {
 
         /// @note Priority::First on the integrate: outermost, so the hull is back before the step query or anything else
         ///       sees the step.
-        [[maybe_unused]] const bool s_get = GetPosition::Subscribe(&OnGetPosition, platform::hooks::Priority::Normal, "CharPogo");
-        [[maybe_unused]] const bool s_set = SetPosition::Subscribe(&OnSetPosition, platform::hooks::Priority::Normal, "CharPogo");
+        [[maybe_unused]] const bool s_get = GetPosition::Subscribe(&OnGetPosition, platform::hooks::Priority::Normal, "CharPogo", "char_pogo");
+        [[maybe_unused]] const bool s_set = SetPosition::Subscribe(&OnSetPosition, platform::hooks::Priority::Normal, "CharPogo", "char_pogo");
         [[maybe_unused]] const bool s_integrate =
-            Integrate::Subscribe(&OnIntegrate, platform::hooks::Priority::First, "CharPogo");
+            Integrate::Subscribe(&OnIntegrate, platform::hooks::Priority::First, "CharPogo", "char_pogo");
 
     }  // namespace
 
