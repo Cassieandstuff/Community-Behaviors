@@ -871,7 +871,7 @@ namespace CB::feature::controller::itemreach {
                 in.stickX = std::sin(heading), in.stickY = std::cos(heading);
             };
             in.mode = move::Mode::Orient, in.haveTarget = false;
-            in.carve = in.snap = in.slide = false, in.carveDir = 0, in.stickRate = 0.0f;
+            in.carve = in.snap = in.slide = false, in.stickRate = 0.0f;
             const float facing = actor.GetAngleZ();
             if (b.phase == Phase::Reaches || b.there || b.stuck) return turnTo(b.walk.To().facing);
 
