@@ -86,19 +86,6 @@ namespace CB::core::debug {
           "Install the conditional-setdata producer/matcher "
           "engine hooks. Unproven in a shipped build and inert until conditional replacements exist; "
           "off = no engine hooks installed." },
-        { "char_support_strict", FlagKind::IniBool, "Character", "bStrictSupport", false, false,
-          "Strict ground support",
-          "Only a real supporting contact (a walkable one, or a step the controller accepted) marks a proxy character "
-          "supported; a rejected step or a wall no longer does (Jolt's ground rule). Unproven in game." },
-        { "char_stick_to_floor", FlagKind::IniBool, "Character", "bStickToFloorOnly", false, false,
-          "Stick to floor only after walking off",
-          "OnGround's unsupported down-cast (4x gravity toward a floor below) runs only right after the character "
-          "walked off support (Jolt's StickToFloor); any other unsupported OnGround goes straight to InAir. Unproven "
-          "in game." },
-        { "char_floor_query", FlagKind::IniBool, "Character", "bFloorQueryObserve", false, false,
-          "Floor query (observe)",
-          "Step 2 of the character controller spec: run the ray-footprint floor query for the player after vanilla's "
-          "support check and log its verdict against vanilla's. Observes only. Unproven in game." },
         { "char_ground_states", FlagKind::IniBool, "Character", "bGroundStates", false, false,
           "Ground states in charge",
           "Steps 3, 6 and 7 of the character controller spec: for the player, CB's wrapper states run Grounded / "
@@ -138,10 +125,6 @@ namespace CB::core::debug {
           "Parkour: leaps on by herself",
           "For the player under bParkour: hanging from a hold with the stick held on where no hand gets any further, she leaps to the "
           "next hold that way as if Jump were pressed. Off, each leap takes a press. Unproven in game." },
-        { "char_step_query", FlagKind::IniBool, "Character", "bStepQuery", false, false,
-          "Step query",
-          "Step 5 of the character controller spec: for the player, an up-forward-down sweep steps over obstacles "
-          "within step height when the slide falls short. Unproven in game." },
         { "adv_input", FlagKind::IniBool, "Input", "bAdvancedInput", false, false,
           "Advanced Input",
           "CB reads every input event before the game does (the dispatch in PollInputDevices) into its own buffer: "

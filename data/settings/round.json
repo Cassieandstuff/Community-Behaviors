@@ -6,7 +6,6 @@
 
     "adv_input": true,
     "char_ground_states": true,
-    "char_step_query": true,
     "char_predictor": true,
     "char_motion_matching": true,
     "char_movement_model": true,
