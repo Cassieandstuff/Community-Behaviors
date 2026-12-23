@@ -8,12 +8,25 @@
 
 namespace CB::core::debug {
 
-    /// @brief Whether the kFlags row `id` (DebugFlags.h) is on: its IniBool key in settings.ini, or the presence of
-    ///        its MarkerFile under Data/community_behaviors/.
+/// @file
+/// @brief CB's settings, in three files under Data/SKSE/Plugins/Community Behaviors/:
+///        - settings.ini, written by the build and replaced by every deploy (cmake/DebugList.cmake). Read only.
+///        - player.ini, the player's own keys (kPlayerKeys) while they differ from their default. A deploy never touches
+///          it. The first launch without it fills it from the installed settings.ini.
+///        - debug.ini, every other choice made in game (the debug page), kept until a deploy changes settings.ini.
+///        A player key reads player.ini, then the build's settings.ini; any other key reads debug.ini, then settings.ini.
+/// @note  The files are parsed once per process, on first use; markers are re-checked on every call.
+
+    /// @brief Whether the kFlags row `id` (DebugFlags.h) is on: its IniBool key, or the presence of its MarkerFile under
+    ///        Data/community_behaviors/.
     /// @note An absent, empty or unrecognized IniBool value yields the row's default for THIS build (defOnDebug
-    ///       unless NDEBUG). An unknown `id` logs an error and yields false.
-    /// @note settings.ini is parsed once per process, on first use; markers are re-checked on every call.
+    ///       unless NDEBUG). An unknown `id` logs an error and yields false (and fails the build: cmake/DebugList.cmake).
     bool FlagOn(std::string_view id);
+
+    /// @brief Whether the debug list entry `id` (kEntries, a debug.json's) is on: its key in [Debug List], else its
+    ///        default. A kFlags id is read as FlagOn reads it.
+    /// @note  Cheap enough to ask before any work: an entry that's off costs one lookup.
+    bool On(std::string_view id);
 
     /// @brief Makes the kFlags row `id` read as off from now on, whatever settings.ini or its marker file says.
     /// @param reason what forced it (a mod found by the compatibility registry); shown by ForcedOffReason.
@@ -24,21 +37,22 @@ namespace CB::core::debug {
     /// @return Why `id` was forced off by ForceOff, or empty when it was not.
     std::string ForcedOffReason(std::string_view id);
 
-    /// @brief settings.ini's `[section] key` (a non-flag value), or `def` when the file or key is absent.
+    /// @brief `[section] key` (a non-flag value) from the file it belongs to, or `def` when none holds it.
     std::string Value(std::string_view section, std::string_view key, std::string_view def = {});
 
-    /// @brief Set settings.ini's `[section] key` to `value` and write the file back, creating it when absent.
+    /// @brief Saves `[section] key`: a player key to player.ini (removed there when `value` is its default), anything else
+    ///        to debug.ini. settings.ini is never written.
     /// @note A flag already read keeps its value until the next launch: FlagOn callers cache.
     /// @return false when the file could not be written (logged).
     bool SetValue(std::string_view section, std::string_view key, std::string_view value);
 
-    /// @brief Remove settings.ini's `[section] key` and write the file back; true when nothing is left to remove.
+    /// @brief Removes `[section] key` from player.ini or debug.ini; true when nothing is left to remove.
     bool RemoveValue(std::string_view section, std::string_view key);
 
-    /// @brief Every `key = value` of settings.ini's `[section]`, in file order; empty when the file or section is absent.
+    /// @brief Every `key = value` of `[section]`: settings.ini's, then debug.ini's and player.ini's over them.
     std::vector<std::pair<std::string, std::string>> Values(std::string_view section);
 
-    /// @brief How many times SetValue or RemoveValue changed settings.ini this session: a reader caching what it read
+    /// @brief How many times SetValue or RemoveValue changed a value this session: a reader caching what it read
     ///        reads again when this moves.
     std::uint32_t Generation();
 

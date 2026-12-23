@@ -10,6 +10,8 @@
 #     feature folder so sessions add entries without editing one shared file. kind is drawing, text, log, tool or
 #     experiment; an experiment also has "owner", "a", "b" and "look" (what to look for);
 #   - values.json: the non-flag keys the plugin reads that are not the player's, with their defaults;
+#   - player.json: the player's keys, each with the code's default (kPlayerKeys; core/debug/Settings keeps them in
+#     player.ini);
 #   - round.json: what this round turns on ({ "round", "set": { "<id>": true|false } }).
 # Outputs:
 #   - DebugList.gen.h: kEntries, the debug.json entries as constexpr data (plugin and converter);
@@ -22,7 +24,7 @@
 # Tool-free on purpose (no build-time Python), like EmbedEngineRegistry.cmake.
 
 cmake_minimum_required(VERSION 3.21)
-foreach(_v FLAGS_H VALUES_JSON ROUND_JSON SRC_ROOT OUT_H OUT_INI)
+foreach(_v FLAGS_H VALUES_JSON PLAYER_JSON ROUND_JSON SRC_ROOT OUT_H OUT_INI)
     if(NOT DEFINED ${_v})
         message(FATAL_ERROR "DebugList.cmake: ${_v} is required")
     endif()
@@ -187,6 +189,28 @@ foreach(_id IN LISTS _entries)
     endif()
     string(APPEND _h "        { \"${_id}\", ${_q_group}, EntryKind::${E_${_id}_kind}, ${_q_label}, ${_q_help}, ${_def}, ${_q_owner}, ${_q_a}, ${_q_b}, ${_q_look} },\n")
 endforeach()
+string(APPEND _h "    } };\n\n")
+# The player's keys (player.json): what player.ini may hold, each with the code's default.
+file(READ "${PLAYER_JSON}" _player)
+string(JSON _pn LENGTH "${_player}" keys)
+string(APPEND _h "    inline constexpr std::array<PlayerKey, ${_pn}> kPlayerKeys{ {\n")
+set(_playerSeen "")
+if(_pn GREATER 0)
+    math(EXPR _last "${_pn} - 1")
+    foreach(_i RANGE ${_last})
+        string(JSON _s GET "${_player}" keys ${_i} section)
+        string(JSON _k GET "${_player}" keys ${_i} key)
+        string(JSON _d GET "${_player}" keys ${_i} default)
+        if("${_s}|${_k}" IN_LIST _playerSeen)
+            message(FATAL_ERROR "DebugList.cmake: ${PLAYER_JSON} lists [${_s}] ${_k} twice")
+        endif()
+        list(APPEND _playerSeen "${_s}|${_k}")
+        _cpp_str(_qs "${_s}")
+        _cpp_str(_qk "${_k}")
+        _cpp_str(_qd "${_d}")
+        string(APPEND _h "        { ${_qs}, ${_qk}, ${_qd} },\n")
+    endforeach()
+endif()
 string(APPEND _h "    } };\n\n}  // namespace CB::core::debug\n")
 get_filename_component(_hDir "${OUT_H}" DIRECTORY)
 file(MAKE_DIRECTORY "${_hDir}")

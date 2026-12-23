@@ -220,6 +220,7 @@ add_custom_command(
     COMMAND "${CMAKE_COMMAND}"
             "-DFLAGS_H=${CMAKE_SOURCE_DIR}/src/core/debug/DebugFlags.h"
             "-DVALUES_JSON=${CMAKE_SOURCE_DIR}/data/settings/values.json"
+            "-DPLAYER_JSON=${CMAKE_SOURCE_DIR}/data/settings/player.json"
             "-DROUND_JSON=${CMAKE_SOURCE_DIR}/data/settings/round.json"
             "-DSRC_ROOT=${CMAKE_SOURCE_DIR}/src"
             "-DOUT_H=${_cb_debug_list}"
@@ -229,6 +230,7 @@ add_custom_command(
     COMMAND "${CMAKE_COMMAND}" -E touch "${_cb_debug_stamp}"
     DEPENDS ${_cb_debug_inputs} "${CMAKE_SOURCE_DIR}/cmake/DebugList.cmake"
             "${CMAKE_SOURCE_DIR}/data/settings/values.json" "${CMAKE_SOURCE_DIR}/data/settings/round.json"
+            "${CMAKE_SOURCE_DIR}/data/settings/player.json"
     COMMENT "Generating the debug list and settings.ini (cmake/DebugList.cmake)"
     VERBATIM)
 add_custom_target(cb_debug_list DEPENDS "${_cb_debug_stamp}")

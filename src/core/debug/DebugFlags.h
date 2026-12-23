@@ -52,6 +52,17 @@ namespace CB::core::debug {
         std::string_view look;    ///< an experiment's: what to look for
     };
 
+    /// @brief The settings.ini section every entry's key is in (its key is its id). cmake/DebugList.cmake writes the same.
+    inline constexpr std::string_view kListSection = "Debug List";
+
+    /// @brief One of the player's own keys (data/settings/player.json): kept in player.ini, which no deploy touches.
+    /// @note  `def` is the code's default; player.ini holds a key only while its value differs from it.
+    struct PlayerKey {
+        std::string_view section;
+        std::string_view key;
+        std::string_view def;
+    };
+
     // The registry. Array order == display order in the Debug tab.
     /// @note The plugin reads a flag only through FlagOn("<id>") (core/debug/Settings.h), which resolves the row's
     ///       section/key/kind/default — no reader carries its own copy of the strings.

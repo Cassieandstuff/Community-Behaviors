@@ -1,0 +1,42 @@
+{
+  "note": "The player's own keys: the menu saves them to player.ini, which no deploy touches. default is the code's default today; player.ini keeps only values that differ from it, so a later round's better default still reaches the player.",
+  "keys": [
+    { "section": "Camera", "key": "bEnable", "default": "false" },
+    { "section": "Dodge", "key": "bAdvancedDodge", "default": "false" },
+    { "section": "Shouts", "key": "bChargeJump", "default": "false" },
+    { "section": "Shouts", "key": "bThuumPool", "default": "false" },
+
+    { "section": "Camera", "key": "iLockMode", "default": "1" },
+    { "section": "Camera", "key": "iMaxTargetsToBlend", "default": "3" },
+    { "section": "Camera", "key": "fLockBreakTime", "default": "1" },
+    { "section": "Camera", "key": "fFirstPersonHoldTime", "default": "0.5" },
+    { "section": "Camera", "key": "fFramingMaxDistance", "default": "900" },
+    { "section": "Camera", "key": "fLockRange", "default": "2500" },
+    { "section": "Camera", "key": "fFramingFullWeight", "default": "500" },
+    { "section": "Camera", "key": "fFramingZeroWeight", "default": "1500" },
+    { "section": "Camera", "key": "iLockKey", "default": "0" },
+    { "section": "Camera", "key": "iLockGamepadKey", "default": "0" },
+    { "section": "Camera", "key": "bTargetMarkers", "default": "true" },
+    { "section": "Camera", "key": "fPreferredDistance", "default": "330" },
+    { "section": "Camera", "key": "bManualZoom", "default": "true" },
+    { "section": "Camera", "key": "bFirstPerson", "default": "true" },
+    { "section": "Camera", "key": "fZoomHalflife", "default": "0.12" },
+    { "section": "Camera", "key": "bAuthoredBoom", "default": "true" },
+    { "section": "Camera", "key": "bAuthoredFov", "default": "true" },
+    { "section": "Camera", "key": "bAuthoredShoulder", "default": "true" },
+    { "section": "Camera", "key": "fAuthoredSettle", "default": "0.15" },
+
+    { "section": "Dodge", "key": "iTrigger", "default": "3" },
+    { "section": "Dodge", "key": "fTapMaxHold", "default": "0.25" },
+    { "section": "Dodge", "key": "fDoubleTapWindow", "default": "0.25" },
+    { "section": "Dodge", "key": "iKeyboardKey", "default": "0" },
+    { "section": "Dodge", "key": "iGamepadKey", "default": "0" },
+    { "section": "Dodge", "key": "iStaminaMode", "default": "0" },
+    { "section": "Dodge", "key": "fStaminaCost", "default": "20" },
+    { "section": "Dodge", "key": "bRequireFullStamina", "default": "true" },
+    { "section": "Dodge", "key": "fBufferWindow", "default": "0.3" },
+    { "section": "Dodge", "key": "bHoldBuffer", "default": "false" },
+    { "section": "Dodge", "key": "fStickMemory", "default": "0.1" },
+    { "section": "Dodge", "key": "bGraphBuffer", "default": "true" }
+  ]
+}
