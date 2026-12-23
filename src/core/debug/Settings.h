@@ -28,7 +28,7 @@ namespace CB::core::debug {
     /// @note  Cheap enough to ask before any work: an entry that's off costs one lookup.
     bool On(std::string_view id);
 
-    /// @brief Makes the kFlags row `id` read as off from now on, whatever settings.ini or its marker file says.
+    /// @brief Makes the flag or debug list entry `id` read as off from now on, whatever settings.ini or its marker file says.
     /// @param reason what forced it (a mod found by the compatibility registry); shown by ForcedOffReason.
     /// @pre   Called before the first FlagOn(id): callers cache, so a flag already read keeps its value.
     /// @note  An unknown `id` logs an error and changes nothing.

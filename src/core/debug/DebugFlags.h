@@ -86,28 +86,10 @@ namespace CB::core::debug {
           "Install the conditional-setdata producer/matcher "
           "engine hooks. Unproven in a shipped build and inert until conditional replacements exist; "
           "off = no engine hooks installed." },
-        { "relay_condition_trace", FlagKind::IniBool, "Debug", "bRelayConditionTrace", false, false,
-          "Game condition trace (CBGameRelayCondition)",
-          "Log each CBGameRelayCondition's first result for each character, then every change, with its expression and "
-          "the actor's form ID. Off = no logging; the conditions work either way." },
         { "sequencer_disable", FlagKind::MarkerFile, "", "sequencer.disable", false, false,
           "Serial animation compile",
           "Compile native animations one at a time instead of across a worker pool — an escape hatch for "
           "a machine that shows trouble with the parallel compile (its output is byte-identical)." },
-        { "animation64_readers", FlagKind::IniBool, "Animation64", "bReaders", false, false,
-          "Animation 64 readers",
-          "Run CB's own readers of the clip's binding index (clip activate/deactivate/isValid/rebind, the offset "
-          "generator's sample, the synchronized clip's sync mark and activation) from the 64-bit slot instead of the "
-          "16-bit field. Same behavior while every index fits 16 bits." },
-        { "animation64_loader", FlagKind::IniBool, "Animation64", "bLoader", false, false,
-          "Animation 64 loader + writer",
-          "Run the clip loader (AnimationFileManagerSingleton's five slots, its resolver, triple lookup and binder) and "
-          "LoadClips' index stamp from the clip's 64-bit slot, and the offset generator's loader calls with it. Same "
-          "behavior while every index fits 16 bits. AE only." },
-        { "animation64_watch", FlagKind::IniBool, "Animation64", "bReaderWatch", false, false,
-          "Animation 64 reader watch",
-          "Hardware watchpoints on the 16-bit binding index of the newest activated clips, logging each instruction that "
-          "touches it (exe = not yet converted). A debug probe: it overwrites every thread's debug registers." },
         { "char_contact_probe", FlagKind::IniBool, "Debug", "bCharContactProbe", false, false,
           "Player contact probe",
           "Log the player's character-controller contacts (contact normal, hit triangle face normal, welding, and "
@@ -360,10 +342,6 @@ namespace CB::core::debug {
           "matches on (the feature channels' bone sets: the feet and the pelvis) and every bone up their parent chains in "
           "0.3 of the time, the rest in all of it. A pick's stretch of motion stays banned for MM_ReselectTime seconds (default 0.3). Without "
           "the add-on it does nothing. Prototype." },
-        { "ui_test_modal", FlagKind::IniBool, "Debug", "bUiTestModal", false, false,
-          "UI test prompt",
-          "Show a Yes/No prompt over the game at start-up (AE only): the game gets no input and a cursor is drawn until it "
-          "is answered. Enter and Escape answer No. For trying the UI host's input path. Off = nothing shown." },
     });
 
 }  // namespace CB::core::debug

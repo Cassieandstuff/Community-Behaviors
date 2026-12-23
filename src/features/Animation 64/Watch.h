@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file
-/// @brief The reader tripwire ([Animation64] bReaderWatch, off by default): hardware watchpoints on the 16-bit binding
+/// @brief The reader tripwire (the debug list entry logs.anim64-watch, off by default): hardware watchpoints on the 16-bit binding
 ///        index of the clips most recently activated, logging every instruction that reads or writes it.
 /// @note  Up to four at once (the debug registers), re-armed on every thread twice a second, rotating to the newest
 ///        clips. Each instruction address is logged once with its module: the exe (code not yet converted), no module

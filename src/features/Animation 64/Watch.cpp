@@ -217,7 +217,7 @@ namespace CB::feature::widen {
 
         bool Enabled()
         {
-            static const bool on = core::debug::FlagOn("animation64_watch");
+            static const bool on = core::debug::On("logs.anim64-watch");
             return on;
         }
 

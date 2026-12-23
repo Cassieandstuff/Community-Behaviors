@@ -222,6 +222,7 @@ namespace CB::core::debug {
     {
         const auto it = std::ranges::find(kEntries, id, &Entry::id);
         if (it == kEntries.end()) return FlagOn(id);
+        if (!ForcedOffReason(id).empty()) return false;
         State&           s = Loaded();
         std::scoped_lock guard(s.lock);
         const auto       v = Lookup(s, kListSection, it->id);
@@ -230,8 +231,8 @@ namespace CB::core::debug {
 
     void ForceOff(std::string_view id, std::string_view reason)
     {
-        if (std::ranges::find(kFlags, id, &Flag::id) == kFlags.end()) {
-            LOG_ERROR("Community Behaviors: cannot force off '{}': no such debug flag in kFlags.", id);
+        if (std::ranges::find(kFlags, id, &Flag::id) == kFlags.end() && std::ranges::find(kEntries, id, &Entry::id) == kEntries.end()) {
+            LOG_ERROR("Community Behaviors: cannot force off '{}': no such flag or debug list entry.", id);
             return;
         }
         Forced&          f = ForcedRows();

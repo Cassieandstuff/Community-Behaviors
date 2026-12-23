@@ -1,0 +1,19 @@
+{
+  "entries": [
+    { "id": "anim64.readers", "group": "Animation 64", "kind": "experiment", "default": false, "owner": "stability",
+      "label": "our binding index readers",
+      "help": "CB's own readers of the clip's binding index (clip activate, deactivate, isValid, rebind, the offset generator's sample, the synchronized clip's sync mark and activation) read the 64-bit slot instead of the 16-bit field. Read at launch.",
+      "a": "the readers read the 64-bit slot",
+      "b": "the 16-bit field, as the game does",
+      "look": "the same animations either way while every index fits 16 bits; a difference is a bug in the readers" },
+    { "id": "anim64.loader", "group": "Animation 64", "kind": "experiment", "default": false, "owner": "stability",
+      "label": "our clip loader",
+      "help": "The clip loader (the animation file manager's five slots, its resolver, triple lookup and binder), LoadClips' index stamp and the offset generator's loader calls run from the clip's 64-bit slot. AE only. Read at launch.",
+      "a": "CB's 64-bit clip loader",
+      "b": "the game's",
+      "look": "the same animations either way while every index fits 16 bits; an A-pose or a wrong clip is a bug in the loader" },
+    { "id": "logs.anim64-watch", "group": "Logs", "kind": "log", "default": false,
+      "label": "Animation 64 reader watch",
+      "help": "Hardware watchpoints on the 16-bit binding index of the newest activated clips, logging each instruction that touches it (exe = not yet converted). A debug probe: it overwrites every thread's debug registers. Read at launch." }
+  ]
+}
