@@ -262,8 +262,8 @@ namespace CB::feature::path {
     }
 
     /// @note Bit 2 of m_userData: it has no modify of its own, and is passed over there.
-    /// @warning The string member is finish-constructed too: default-constructed, it would zero what the graph just loaded.
-    PathModifier::PathModifier(::hkFinishLoadedObjectFlag flag) : hkbModifier(flag), m_endEvent(flag)
+    /// @warning The string members are finish-constructed too: default-constructed, they would zero what the graph just loaded.
+    PathModifier::PathModifier(::hkFinishLoadedObjectFlag flag) : hkbModifier(flag), m_endEvent(flag), m_failEvent(flag), m_brokeEvent(flag)
     {
         m_userData |= 2;
         m_runtime = nullptr;
@@ -280,6 +280,17 @@ namespace CB::feature::path {
         m_left(0.0f),
         m_active(false),
         m_hold(other.m_hold),
+        m_walk(other.m_walk),
+        m_breaks(other.m_breaks),
+        m_goalHandle(other.m_goalHandle),
+        m_goal(other.m_goal),
+        m_offsetIn(other.m_offsetIn),
+        m_failEvent(other.m_failEvent),
+        m_brokeEvent(other.m_brokeEvent),
+        m_goalFacing(other.m_goalFacing),
+        m_longest(other.m_longest),
+        m_hand(0),
+        m_useGoal(other.m_useGoal),
         m_runtime(nullptr)
     {
         m_userData |= 2;

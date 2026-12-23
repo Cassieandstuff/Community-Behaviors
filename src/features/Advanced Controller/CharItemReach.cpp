@@ -7,6 +7,7 @@
 #include "CharGraph.h"
 #include "CharGround.h"
 #include "CharHands.h"
+#include "CharHeldItem.h"
 #include "CharNodes.h"
 #include "CharRail.h"
 #include "CharSpeedProfile.h"
@@ -69,6 +70,10 @@ namespace CB::feature::controller::itemreach {
         constexpr double kPoseMost = 1.3;
         /// @brief Seconds from the touch to the clip's end, and to setting off for the next item instead.
         constexpr double kRises = 1.4, kNext = 0.2;
+        /// @brief Seconds what she took stays in her hand at the most: the clips say when it is stowed, 0.9 to 1 after the touch.
+        constexpr double kHolds = 1.3;
+        /// @brief The palm further than this (game units) from an item never had it: it is taken from where it lies, as without a hand.
+        constexpr float kHeldFrom = 25.0f;
         /// @brief Seconds the graph needs between one pickup's end and the next one's start: a state does not go over into itself.
         constexpr double kBetween = 0.15;
         /// @brief Sneaking she plays only the clips that keep her down; higher up the hand goes alone, out of the crouch.
@@ -481,6 +486,7 @@ namespace CB::feature::controller::itemreach {
             const double     gone   = now - std::exchange(last, now);
             if (gone <= kPause) return;
             for (double* at : { &Q().since, &Pending().startedAt, &Back().at0 }) *at = (std::min)(*at + gone, now);
+            helditem::Skip(gone);
         }
 
         /// @brief The pickup clip's own track for the reaching hand; with no clip, out in kHandOut.
@@ -491,7 +497,8 @@ namespace CB::feature::controller::itemreach {
         }
 
         /// @brief Ends the reach, the item taken.
-        void Finish(RE::PlayerCharacter& player, const char* how)
+        /// @param held Her hand has it: it stays in the hand, until that is behind her hip or, with no clip, back at her side.
+        void Finish(RE::PlayerCharacter& player, const char* how, bool held = false)
         {
             Reach& r = Pending();
             if (!r.active) return;
@@ -499,12 +506,17 @@ namespace CB::feature::controller::itemreach {
             const double now = Now();
             Back()           = { r.hand, r.at, Outward(r, now), now };
             r.active         = false;
+            if (held && r.miss >= 0.0f && r.miss <= kHeldFrom)
+                if (const RE::NiPointer<RE::TESObjectREFR> ref = r.ref.get()) helditem::Take(player, *ref, r.hand, r.at, r.plays ? kHolds : kHandBack, now);
             Take(player, r.ref, how);
         }
 
         void EndPose(RE::PlayerCharacter& player)
         {
-            if (std::exchange(Pending().posed, false)) platform::physics::GameGraph(&player).SendEvent("TR_PickUpEnd");
+            if (!std::exchange(Pending().posed, false)) return;
+            platform::physics::GameGraph(&player).SendEvent("TR_PickUpEnd");
+            /// @note Cut short, the hand never gets to her hip: what it holds goes as it comes back to her side.
+            helditem::Leave(kHandBack, Now());
         }
 
         /// @brief Drops what is queued: what her hand is already going to is taken, the rest stay where they are.
@@ -654,10 +666,10 @@ namespace CB::feature::controller::itemreach {
             }
             if (std::hypot(feet.x - r.feet.x, feet.y - r.feet.y) > kWalkedOff) Finish(player, "she moved off");
             else if (r.plays) {
-                if (take >= 0.5f) Finish(player, "her hand touched it");
-                else if (t >= kPoseMost) Finish(player, "the clip never touched");
-            } else if (!r.posed && t >= kHandOut && r.miss >= 0.0f && r.miss <= kTouch) Finish(player, "her hand touched it");
-            else if (!r.posed && t >= kHandOut + kGiveUp) Finish(player, "as near as her arm gets");
+                if (take >= 0.5f) Finish(player, "her hand touched it", true);
+                else if (t >= kPoseMost) Finish(player, "the clip never touched", true);
+            } else if (!r.posed && t >= kHandOut && r.miss >= 0.0f && r.miss <= kTouch) Finish(player, "her hand touched it", true);
+            else if (!r.posed && t >= kHandOut + kGiveUp) Finish(player, "as near as her arm gets", true);
         }
 
         /// @brief Carries the queue on, a frame at a time.
@@ -754,6 +766,7 @@ namespace CB::feature::controller::itemreach {
             const double now = Now();
             SkipPause(now);
             Drive(*player, now);
+            helditem::Tick(now);
             PublishHand(now);
             if (!On() || !hud::On()) return;
 

@@ -18,6 +18,12 @@
 /// @note  A path CB makes is CB's to free, never Havok's: its m_memSizeAndFlags is 0, under which Havok counts no references
 ///        (as CharStateWrapper's states). A replaced one is kept a while before it goes, since a binding may have copied it.
 
+class hkbHandle;
+
+namespace CB::feature::attach {
+    class OffsetObject;
+}
+
 namespace CB::feature::path {
 
     class PathObject : public ::hkReferencedObject {
@@ -52,6 +58,7 @@ namespace CB::feature::path {
     /// @brief The heading the path faces where actor `form` is held; none when nothing holds it.
     std::optional<float> Facing(std::uint32_t form);
 
+    /// @note From m_walk on (but m_runtime) the members are loaded and not read yet: the walk along a way (item reach).
     class PathModifier : public ::hkbModifier {
     public:
         PathObject*   m_path;      ///< +0x50, bound to a POINTER variable
@@ -63,7 +70,18 @@ namespace CB::feature::path {
         ::hkReal      m_left;      ///< +0x80, out
         ::hkBool      m_active;    ///< +0x84, out
         ::hkBool      m_hold;      ///< +0x85
-        void*         m_runtime;   ///< +0x88, runtime (not serialized)
+        ::hkBool      m_walk;      ///< +0x86
+        ::hkBool      m_breaks;    ///< +0x87
+        ::hkbHandle*  m_goalHandle;            ///< +0x88
+        ::hkVector4   m_goal;                  ///< +0x90
+        attach::OffsetObject* m_offsetIn;      ///< +0xa0, bound to a POINTER variable
+        ::hkStringPtr m_failEvent;             ///< +0xa8
+        ::hkStringPtr m_brokeEvent;            ///< +0xb0
+        ::hkReal      m_goalFacing;            ///< +0xb8
+        ::hkReal      m_longest;               ///< +0xbc
+        ::hkInt8      m_hand;                  ///< +0xc0, out, hky::locomotion::OffsetHand
+        ::hkBool      m_useGoal;               ///< +0xc1
+        void*         m_runtime;   ///< +0xc8, runtime (not serialized)
 
         explicit PathModifier(::hkFinishLoadedObjectFlag flag);
         PathModifier(const PathModifier& other);
