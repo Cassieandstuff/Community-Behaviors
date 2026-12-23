@@ -74,7 +74,7 @@ namespace CB::feature {
             if (handle.m_rigidBody) worldFromHandle.getTranslation().mul4(::hkSimdReal(ToGame()));
         }
 
-        /// @brief [Debug] bHandleTest: Advanced Locomotion's PS_HandleTest on for the player, and what the sensor finds logged
+        /// @brief The debug list's tests.handle (an experiment): Advanced Locomotion's PS_HandleTest on for the player, and what the sensor finds logged
         ///        when it changes and at most once a second while it holds. Unproven in game.
         /// @note  Set every present: the graph's variables reset when it deactivates (VARIABLE_MODE_DISCARD_WHEN_INACTIVE).
         void OnHandleTestPresent(platform::game::PresentCall::Next next, std::uint32_t arg)
@@ -104,7 +104,7 @@ namespace CB::feature {
             (SenseInRigidBodies::Subscribe(&OnSenseInRigidBodies, platform::hooks::Priority::Normal, "HandleUnits"),
              WorldFromHandle::Subscribe(&OnWorldFromHandle, platform::hooks::Priority::Normal, "HandleUnits"),
              Extrapolated::Subscribe(&OnExtrapolated, platform::hooks::Priority::Normal, "HandleUnits"),
-             platform::game::PresentCall::Subscribe(&OnHandleTestPresent, platform::hooks::Priority::Normal, "Handle test", "handle_test"),
+             platform::game::PresentCall::Subscribe(&OnHandleTestPresent, platform::hooks::Priority::Normal, "Handle test", "tests.handle"),
              true);
 
     }  // namespace
