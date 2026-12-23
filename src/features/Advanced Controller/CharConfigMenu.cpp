@@ -18,7 +18,6 @@
 #include "CharMotionMatching.h"
 #include "CharMeshEdges.h"
 #include "CharFacing.h"
-#include "CharItemReach.h"
 #include "CharMoveRules.h"
 #include "CharMovementTuning.h"
 #include "CharSpeedProfile.h"
@@ -310,13 +309,6 @@ namespace CB::feature::controller::config {
             if (ImGuiMCP::Checkbox("Show where her feet will land (test)", &prints)) feet::SetOn(prints);
             ImGuiMCP::TextDisabled("Yellow footprints: each foot's next landing, on the nearest place it fits. Grey: where the clip alone would put it. Red: no place there.");
             ImGuiMCP::TextDisabled("It changes nothing she does. Needs the debug HUD. Off again at the next launch.");
-
-            bool item = itemreach::On();
-            if (ImGuiMCP::Checkbox("Item reach", &item)) itemreach::SetOn(item);
-            ImGuiMCP::TextDisabled("Shows on the debug HUD where a hand would take the selected item; nothing moves yet. Saved to [Character] bItemReach.");
-            bool take = itemreach::TakeOn();
-            if (ImGuiMCP::Checkbox("Reach to take items", &take)) itemreach::SetTakeOn(take);
-            ImGuiMCP::TextDisabled("A short press on an item she can reach sends her hand to it; it is taken when the palm touches. Saved to [Character] bItemReachTake.");
 
             ImGuiMCP::Separator();
             float reach = rail::LeapReach();

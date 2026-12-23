@@ -339,13 +339,7 @@ namespace CB::feature::controller::hud {
         float depthL = -99, depthR = -99;   ///< how far each arm's bone is inside her body; below 0 it is out
     };
 
-    /// @brief The room her body takes up as she is drawn (CharBody, hky BodyShape), beside the one box she collides with.
-    struct Body {
-        std::array<Capsule, 4> parts{};
-        float                  width = 0, depth = 0, top = 0, bottom = 0;   ///< game units; the last two over her feet
-    };
-
-    /// @brief The selected item and where a hand would take it (CharItemReach.h). Shown only; nothing follows it yet.
+    /// @brief The selected item and where a hand would take it (CharItemReach.h).
     struct ItemReach {
         char        name[48] = {};
         const char* source   = "";          ///< what the place on it was read from (a literal)
@@ -359,7 +353,6 @@ namespace CB::feature::controller::hud {
         bool        hasBox = false;
         std::array<Point, 8> box{};         ///< the item's box: bit 0 x, bit 1 y, bit 2 z of its own axes
         const char* reach = "";             ///< "in reach", or what stands against it (a literal)
-        bool        take  = false;          ///< a press on it is held for her hand (char_item_take)
         float       reaching = -1.0f;       ///< seconds since a held press; below 0: none held
         float       palmMiss = -1.0f;       ///< how far the reaching palm is from the place; below 0: unknown
         const char* lastPress = "";         ///< what the last press did (a literal)
@@ -368,6 +361,12 @@ namespace CB::feature::controller::hud {
         float       left   = 0.0f;          ///< on her way: game units to where she takes it from
         int         queued = 0;
         bool        posed  = false;         ///< the last reach had a pickup clip
+    };
+
+    /// @brief The room her body takes up as she is drawn (CharBody, hky BodyShape), beside the one box she collides with.
+    struct Body {
+        std::array<Capsule, 4> parts{};
+        float                  width = 0, depth = 0, top = 0, bottom = 0;   ///< game units; the last two over her feet
     };
 
     /// @brief Whether the HUD runs (char_debug_hud at launch, then SetOn); publishers skip their work when it does not.

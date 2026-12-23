@@ -115,18 +115,6 @@ namespace CB::feature::controller::itemreach {
 
         double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
-        std::atomic<bool>& Flag()
-        {
-            static std::atomic<bool> on{ core::debug::FlagOn("char_item_reach") };
-            return on;
-        }
-
-        std::atomic<bool>& TakeFlag()
-        {
-            static std::atomic<bool> on{ core::debug::FlagOn("char_item_take") };
-            return on;
-        }
-
         ph::Vec3 V(const RE::NiPoint3& p) { return { p.x, p.y, p.z }; }
         ph::Vec3 V(const RE::hkVector4& v)
         {
@@ -783,7 +771,7 @@ namespace CB::feature::controller::itemreach {
         ///        into the inventory.)
         void OnPress(Press::Next next, RE::PlayerCharacter* player)
         {
-            if (g_passing || !player || !TakeFlag().load(std::memory_order_relaxed)) return next(player);
+            if (g_passing || !player) return next(player);
             const auto*               pick   = RE::CrosshairPickData::GetSingleton();
             const RE::ObjectRefHandle target = pick ? pick->GetActiveTarget() : RE::ObjectRefHandle{};
             Queue&                    q      = Q();
@@ -880,11 +868,10 @@ namespace CB::feature::controller::itemreach {
             const walk::Now  led = walk::State();
             const lc::Stand& to  = led.to;
             const auto* camera = RE::PlayerCamera::GetSingleton();
-            const char* stop   = !TakeFlag().load(std::memory_order_relaxed) ? "switched off" :
-                                 player.IsInCombat()                         ? "combat" :
-                                 camera && camera->IsInFirstPerson()         ? "first person" :
-                                 led.broke                                   ? "the stick broke it off" :
-                                                                               nullptr;
+            const char* stop   = player.IsInCombat()                 ? "combat" :
+                                 camera && camera->IsInFirstPerson() ? "first person" :
+                                 led.broke                           ? "the stick broke it off" :
+                                                                       nullptr;
             if (stop) return Drop(player, stop);
             if (!Drawn(player)) Puts().reset();
             /// @note A weapon drawn on the way can fill the hand she was going to take it with.
@@ -991,7 +978,8 @@ namespace CB::feature::controller::itemreach {
                 std::scoped_lock lock(h.lock);
                 h.items.assign(Q().items.begin(), Q().items.end());
             }
-            if (!On() || !hud::On()) return;
+            /// @note From here on it is only what the debug HUD shows; the pickup itself is all above.
+            if (!core::debug::On("hands.item-box") && !core::debug::On("text.item")) return;
 
             Selection&          sel    = Sel();
             RE::ObjectRefHandle target = pick->GetActiveTarget();
@@ -1025,7 +1013,6 @@ namespace CB::feature::controller::itemreach {
             out.armShort = lc::ArmShort(look.body, look.from, look.at);
             const char* cannot = lc::CannotReach(look.body, look.pick, look.at);
             out.reach    = cannot ? cannot : "in reach";
-            out.take     = TakeFlag().load(std::memory_order_relaxed);
             out.reaching = Pending().active ? static_cast<float>(now - Pending().startedAt) : -1.0f;
             out.palmMiss = Pending().active ? Pending().miss : -1.0f;
             out.lastPress = Last().what;
@@ -1059,17 +1046,6 @@ namespace CB::feature::controller::itemreach {
 
     bool Leads() { return walk::Leads(); }
 
-    bool On() { return Flag().load(std::memory_order_relaxed); }
-
-    void SetOn(bool on)
-    {
-        if (Flag().exchange(on, std::memory_order_relaxed) == on) return;
-        core::debug::SetValue("Character", "bItemReach", on ? "true" : "false");
-        LOG_INFO("config: item reach is {}", on ? "on" : "off");
-    }
-
-    bool TakeOn() { return TakeFlag().load(std::memory_order_relaxed); }
-
     void Hands(std::array<hky::locomotion::HandAnswer, 2>& hand)
     {
         HandOut&         o = Out();
@@ -1080,13 +1056,6 @@ namespace CB::feature::controller::itemreach {
             hky::locomotion::HandAnswer& h = hand[i];
             h.weight = aim.weight, h.at = aim.at, h.normal = { 0.0f, 0.0f, 1.0f }, h.kind = lc::HoldKind::Top, h.held = true;
         }
-    }
-
-    void SetTakeOn(bool on)
-    {
-        if (TakeFlag().exchange(on, std::memory_order_relaxed) == on) return;
-        core::debug::SetValue("Character", "bItemReachTake", on ? "true" : "false");
-        LOG_INFO("config: reaching to take items is {}", on ? "on" : "off");
     }
 
 }  // namespace CB::feature::controller::itemreach

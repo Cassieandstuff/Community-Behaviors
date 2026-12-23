@@ -773,7 +773,7 @@ namespace CB::feature::controller::hud {
                     dl->AddCircleFilled(sa, r, kTarget);
                     dl->AddCircle(sa, r + 1.5f, IM_COL32(0, 0, 0, 200), 16, 1.5f);
                 }
-            if (haveItem) DrawItemReach(dl, proj, ir);
+            if (haveItem && core::debug::On("hands.item-box")) DrawItemReach(dl, proj, ir);
             if (haveParkour) DrawParkour(dl, proj, pk);
 
             ImGui::SetNextWindowPos(ImVec2(24.0f, 180.0f), ImGuiCond_Always);
@@ -840,19 +840,17 @@ namespace CB::feature::controller::hud {
                 ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ht.depthL > 0.0f || ht.depthR > 0.0f ? kUnreachable : kTarget),
                                    "arms: elbows swung L %.0f R %.0f deg   in her body L %.1f R %.1f (below 0: clear)", ht.swingL, ht.swingR, ht.depthL, ht.depthR);
             }
-            if (haveItem) {
+            if (haveItem && core::debug::On("text.item")) {
                 const std::string hand  = ir.hasHand ? std::string(ir.hand) + " hand" : std::string("no hand: ") + ir.why;
                 const std::string reach = ir.armShort <= 0.0f ? std::string("the arm reaches") : std::format("{:.0f} past the arm", ir.armShort);
                 ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kItem), "item: %s   %.0f high, %.0f away   %s   %s   (from its %s)", ir.name, ir.height,
                                    ir.ahead, hand.c_str(), reach.c_str(), ir.source);
-                if (ir.take) {
-                    const std::string held = ir.reaching >= 0.0f ? std::format("   reaching {:.2f} s, palm {:.1f} off", ir.reaching, ir.palmMiss) : std::string();
-                    const std::string last = *ir.lastPress ? std::format("   last press {:.1f} s ago: {}", ir.lastPressAgo, ir.lastPress) : std::string();
-                    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kItem), "      a press: %s%s%s", ir.reach, held.c_str(), last.c_str());
-                    if (*ir.phase)
-                        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kItem), "      %s, %.0f to go   %d in the queue   %s", ir.phase, ir.left, ir.queued,
-                                           ir.posed ? "pickup clip" : "hand alone");
-                }
+                const std::string held = ir.reaching >= 0.0f ? std::format("   reaching {:.2f} s, palm {:.1f} off", ir.reaching, ir.palmMiss) : std::string();
+                const std::string last = *ir.lastPress ? std::format("   last press {:.1f} s ago: {}", ir.lastPressAgo, ir.lastPress) : std::string();
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kItem), "      a press: %s%s%s", ir.reach, held.c_str(), last.c_str());
+                if (*ir.phase)
+                    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kItem), "      %s, %.0f to go   %d in the queue   %s", ir.phase, ir.left, ir.queued,
+                                       ir.posed ? "pickup clip" : "hand alone");
             }
             if (haveAffordances)
                 ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kParkour), "affordances: %d edges, %d posts in the ring", af.count, af.postCount);

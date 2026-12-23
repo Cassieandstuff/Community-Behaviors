@@ -22,16 +22,6 @@
 
 namespace CB::feature::controller::itemreach {
 
-    /// @brief [Character] bItemReach (char_item_reach) at launch, then SetOn.
-    bool On();
-    /// @brief Switch it from the next frame and write [Character] bItemReach.
-    void SetOn(bool on);
-
-    /// @brief [Character] bItemReachTake (char_item_take) at launch, then SetTakeOn.
-    bool TakeOn();
-    /// @brief Switch it from the next press and write [Character] bItemReachTake.
-    void SetTakeOn(bool on);
-
     /// @brief Puts the hand reaching for an item, and one busy with what it took, over `hand`, CharHands' answer for the frame (0 the
     ///        left): the item wins its hand from a rail. A hand doing neither is left as it is.
     /// @note  Any thread: what it reads is a copy Tick writes under a lock.
