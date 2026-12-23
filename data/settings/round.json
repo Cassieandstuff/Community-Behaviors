@@ -15,7 +15,6 @@
     "char_movement_model": true,
     "npc_controller": true,
     "char_item_take": true,
-    "hand_ik": true,
 
 
     "char_item_reach": true,

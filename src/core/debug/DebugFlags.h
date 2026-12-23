@@ -394,13 +394,6 @@ namespace CB::core::debug {
           "Foot IK: ground tilt",
           "With bEnable: a creature with a hind and a fore anchor tilts toward the slope between its hind and fore hooves "
           "at the graph's align gain (through vanilla's channel into the controller's pitch). Off = vanilla's tilt." },
-        { "hand_ik", FlagKind::IniBool, "HandIk", "bEnable", false, false,
-          "Hand IK and root docking",
-          "CBHandIkModifier: each enabled hand reaches for its bound target, its arm (the character data's "
-          "handIkDriverInfo: shoulder, elbow, wrist) solved with FABRIK after foot IK, fading in and out; with a "
-          "dockWeight the root also travels over dockDuration so the hands land, while the graph drives the actor "
-          "(bAnimationDriven / bIsSynced). Characters without foot IK data get no arm solve yet. Logs each character's "
-          "arms once. Off = the modifier does nothing. Unproven in game." },
         { "float_slots", FlagKind::IniBool, "Debug", "bFloatSlots", false, false,
           "Animation float slots",
           "Log every float slot of the player's skeleton (its name and value, - when no clip writes it) when one changes, "

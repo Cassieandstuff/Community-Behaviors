@@ -150,8 +150,7 @@ namespace CB::feature::handik {
         const ::hkbCharacter&        character = *context.m_character;
         RE::Actor*                   actor     = platform::game::ActorOf(&character);
         const std::string            who       = actor ? std::format("{:08X}", actor->GetFormID()) : std::string("(no actor)");
-        Once(&character, "ran", std::format("{}'s modify runs for {} (bEnable {})", kClassName, who, HandIkOn()));
-        if (!HandIkOn()) return;
+        Once(&character, "ran", std::format("{}'s modify runs for {}", kClassName, who));
         const ::hkbCharacterSetup*   setup     = character.m_setup.val();
         const ::hkbCharacterData*    data      = setup ? setup->m_data.val() : nullptr;
         const ::hkbHandIkDriverInfo* info      = data ? data->m_handIkDriverInfo.val() : nullptr;
