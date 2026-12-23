@@ -374,26 +374,6 @@ namespace CB::core::debug {
           "matches on (the feature channels' bone sets: the feet and the pelvis) and every bone up their parent chains in "
           "0.3 of the time, the rest in all of it. A pick's stretch of motion stays banned for MM_ReselectTime seconds (default 0.3). Without "
           "the add-on it does nothing. Prototype." },
-        { "foot_ik", FlagKind::IniBool, "FootIk", "bEnable", false, false,
-          "FABRIK foot IK",
-          "CB's foot IK: every character with foot IK data (creatures and people) runs CB's driver. Vanilla still finds "
-          "each foot's ground target, rolls the foot to it and sinks the whole body; CB bends the legs and the spine (the "
-          "three pieces below, each on unless turned off). Logs once per creature the chains and one frame's ankle "
-          "targets. Unproven in game." },
-        { "foot_ik_legs", FlagKind::IniBool, "FootIk", "bLegs", true, true,
-          "Foot IK: FABRIK legs",
-          "With bEnable: each leg bends with FABRIK over its whole chain (a horse's shoulder blade or femur down to the "
-          "hoof), every joint hinging the way the animation bends it and never through straight, the knee one way within "
-          "the data's range. Off = vanilla's two-joint bend (and no spine bend, which needs these legs)." },
-        { "foot_ik_body", FlagKind::IniBool, "FootIk", "bBody", true, true,
-          "Foot IK: spine bend",
-          "With bEnable and bLegs: a creature with a hind and a fore anchor (a horse's pelvis and ribcage) bends its spine "
-          "so the fore end rises or drops by what its legs ask beyond the hind end's; each spine joint folds at most 10 "
-          "degrees past the animation. Vanilla's sink keeps the whole body's height. Off = the spine as animated." },
-        { "foot_ik_tilt", FlagKind::IniBool, "FootIk", "bTilt", true, true,
-          "Foot IK: ground tilt",
-          "With bEnable: a creature with a hind and a fore anchor tilts toward the slope between its hind and fore hooves "
-          "at the graph's align gain (through vanilla's channel into the controller's pitch). Off = vanilla's tilt." },
         { "float_slots", FlagKind::IniBool, "Debug", "bFloatSlots", false, false,
           "Animation float slots",
           "Log every float slot of the player's skeleton (its name and value, - when no clip writes it) when one changes, "

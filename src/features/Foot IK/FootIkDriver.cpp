@@ -42,7 +42,7 @@
 /// @note  Steps 4-6: vanilla computes every leg's ankle target and hoof roll, and sinks the whole body, as always; CB
 ///        defers the legs' bends, and once vanilla returns bends a spine for the difference between the fore and hind
 ///        ends and every leg with FABRIK over its full chain (BodySolve). A rig with a hind and a fore anchor tilts toward
-///        the ground through CB's AlignToGround. Each piece has its own flag (foot_ik_legs, foot_ik_body, foot_ik_tilt)
+///        the ground through CB's AlignToGround. Each piece has its own debug list entry (feet.foot-ik-legs, -body, -tilt)
 ///        for isolating it in game. The rig, one frame's targets and the first call of each piece are logged once.
 
 namespace CB::feature::footik {
@@ -191,20 +191,20 @@ namespace CB::feature::footik {
             return controls->m_gains.m_errorUpDownBias;
         }
 
-        /// @note Read once: the flags are settings.ini's, fixed for the session.
+        /// @note Read once: debug list entries, fixed for the session.
         bool LegsOn()
         {
-            static const bool on = core::debug::FlagOn("foot_ik_legs");
+            static const bool on = core::debug::On("feet.foot-ik-legs");
             return on;
         }
         bool BodyOn()
         {
-            static const bool on = core::debug::FlagOn("foot_ik_body");
+            static const bool on = core::debug::On("feet.foot-ik-body");
             return on;
         }
         bool TiltOn()
         {
-            static const bool on = core::debug::FlagOn("foot_ik_tilt");
+            static const bool on = core::debug::On("feet.foot-ik-tilt");
             return on;
         }
 
@@ -281,10 +281,10 @@ namespace CB::feature::footik {
             return next(driver, errorUpDownBias);
         }
 
-        [[maybe_unused]] const bool s_doFootIk      = DoFootIk::Subscribe(&OnDoFootIk, hooks::Priority::Normal, "FootIkDriver", "foot_ik");
-        [[maybe_unused]] const bool s_bend          = Bend::Subscribe(&OnBend, hooks::Priority::Normal, "FootIkDriver", "foot_ik");
-        [[maybe_unused]] const bool s_align         = Align::Subscribe(&OnAlign, hooks::Priority::Normal, "FootIkDriver", "foot_ik");
-        [[maybe_unused]] const bool s_verticalError = VerticalError::Subscribe(&OnVerticalError, hooks::Priority::Normal, "FootIkDriver", "foot_ik");
+        [[maybe_unused]] const bool s_doFootIk      = DoFootIk::Subscribe(&OnDoFootIk, hooks::Priority::Normal, "FootIkDriver", "feet.foot-ik");
+        [[maybe_unused]] const bool s_bend          = Bend::Subscribe(&OnBend, hooks::Priority::Normal, "FootIkDriver", "feet.foot-ik");
+        [[maybe_unused]] const bool s_align         = Align::Subscribe(&OnAlign, hooks::Priority::Normal, "FootIkDriver", "feet.foot-ik");
+        [[maybe_unused]] const bool s_verticalError = VerticalError::Subscribe(&OnVerticalError, hooks::Priority::Normal, "FootIkDriver", "feet.foot-ik");
 
     }  // namespace
 
