@@ -67,4 +67,14 @@ namespace CB::platform::game {
     ///       TESObjectREFR::ActivateRef(player, 0, nullptr, its count, false); a menu sound when nothing was activated.
     void PlayerCharacter_ActivatePickRef(RE::PlayerCharacter* player);
 
+    /// @brief What the crosshair is on: clears `pick`, casts from `from` along `along`, and writes its target, grabPickRef and collisionPoint.
+    /// @note  Once a frame in the player's update; PickCrosshairReference is its only caller. Better Third Person Selection patches the place where it
+    ///        writes the target and does its own scan there, so both are inside this call.
+    /// @note  It does not look at a reference's activation block; ActivateRef does.
+    void CrosshairPickData_Pick(RE::CrosshairPickData* pick, RE::bhkWorld* world, const RE::NiPoint3* from, const RE::NiPoint3* along);
+
+    /// @brief Whether what the pick hit can be the target: it has a name, and is not one of the base types that never are.
+    /// @note  Asked only by CrosshairPickData_Pick, of the best its rays and its cast each found; a no leaves the other one, or nothing.
+    bool CrosshairPickData_CanTarget(RE::CrosshairPickData* pick, RE::TESObjectREFR* ref);
+
 }  // namespace CB::platform::game

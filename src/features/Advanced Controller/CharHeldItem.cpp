@@ -7,6 +7,8 @@
 #include <PluginLogger.h>
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <utility>
 #include <vector>
 
@@ -32,11 +34,14 @@ namespace CB::feature::controller::helditem {
             double                        takenAt = 0.0, until = 0.0;
             bool                          shown   = false;
         };
-        Held& Hand()
+        /// @brief The left hand's and the right's.
+        std::array<Held, 2>& Hands()
         {
-            static Held h;
+            static std::array<Held, 2> h;
             return h;
         }
+        /// @brief The hand that took last: the clip's word is about that one.
+        std::size_t g_last = 0;
         /// @brief Copies whose taking off is queued: held until it is done.
         std::vector<RE::NiPointer<RE::NiAVObject>>& Going()
         {
@@ -86,9 +91,8 @@ namespace CB::feature::controller::helditem {
             return !ref || ref->IsDeleted() || ref->IsDisabled() || !ref->GetParentCell() || !ref->Get3D();
         }
 
-        void Drop()
+        void Drop(Held& h)
         {
-            Held& h = Hand();
             if (h.shown && h.copy) {
                 if (auto* tasks = RE::TaskQueueInterface::GetSingleton()) tasks->QueueNodeDetach(h.copy.get());
                 Going().push_back(h.copy);
@@ -98,10 +102,15 @@ namespace CB::feature::controller::helditem {
 
     }  // namespace
 
+    bool Holds(lc::Hand hand) { return hand != lc::Hand::None && Hands()[static_cast<std::size_t>(hand)].copy; }
+
     void Take(RE::PlayerCharacter& player, RE::TESObjectREFR& item, lc::Hand hand, const hky::physics::Vec3& at, double for_, double now)
     {
-        Drop();
-        if (hand == lc::Hand::None || item.IsDeleted() || item.IsDisabled() || !item.GetParentCell()) return;
+        if (hand == lc::Hand::None) return;
+        g_last  = static_cast<std::size_t>(hand);
+        Held& h = Hands()[g_last];
+        Drop(h);
+        if (item.IsDeleted() || item.IsDisabled() || !item.GetParentCell()) return;
         const RE::NiPointer<RE::NiAVObject> live(item.Get3D());
         const RE::TESBoundObject*           base = item.GetBaseObject();
         RE::NiAVObject*                     body = player.Get3D(false);
@@ -131,7 +140,6 @@ namespace CB::feature::controller::helditem {
         /// @brief The middle of the palm on the hand bone (the hand IK data's handOffsetLS).
         const RE::NiPoint3 palm{ right ? 0.16f : -0.16f, -0.04f, 3.8f };
 
-        Held& h  = Hand();
         h.item   = item.GetHandle();
         h.copy   = std::move(copy);
         h.bone   = RE::NiPointer<RE::NiNode>(bone);
@@ -145,33 +153,43 @@ namespace CB::feature::controller::helditem {
         }
     }
 
-    void Leave(double in, double now)
+    void Leave(lc::Hand hand, double at)
     {
-        if (Held& h = Hand(); h.copy) h.until = (std::min)(h.until, now + in);
+        if (Holds(hand)) Hands()[static_cast<std::size_t>(hand)].until = at;
     }
 
     void Tick(double now)
     {
         std::erase_if(Going(), [](const auto& copy) { return !copy->parent; });
-        Held& h = Hand();
-        if (!h.copy) return;
         const auto* camera = RE::PlayerCamera::GetSingleton();
-        const bool  stowed = h.shown && platform::anim::PlayerFloat(s_stowSlot).value_or(0.0f) >= 0.5f;
-        if (now >= h.until || stowed || (camera && camera->IsInFirstPerson())) return Drop();
-        const float u           = static_cast<float>(std::clamp((now - h.takenAt) / kClose, 0.0, 1.0));
-        h.copy->local.translate = h.from + (h.to - h.from) * u;
-        if (h.shown || !Gone(h.item)) return;
-        auto* tasks = RE::TaskQueueInterface::GetSingleton();
-        if (!tasks) return Drop();
-        tasks->QueueNodeAttach(h.copy.get(), h.bone.get());
-        h.shown         = true;
-        static int told = 0;
-        if (told++ < 20) LOG_INFO("item reach: she holds it, {:.1f} off her palm as she took it", (h.to - h.from).Length());
+        const bool  first  = camera && camera->IsInFirstPerson();
+        for (std::size_t i = 0; i < 2; ++i) {
+            Held& h = Hands()[i];
+            if (!h.copy) continue;
+            const bool stowed = i == g_last && h.shown && platform::anim::PlayerFloat(s_stowSlot).value_or(0.0f) >= 0.5f;
+            if (now >= h.until || stowed || first) {
+                Drop(h);
+                continue;
+            }
+            const float u           = static_cast<float>(std::clamp((now - h.takenAt) / kClose, 0.0, 1.0));
+            h.copy->local.translate = h.from + (h.to - h.from) * u;
+            if (h.shown || !Gone(h.item)) continue;
+            auto* tasks = RE::TaskQueueInterface::GetSingleton();
+            if (!tasks) {
+                Drop(h);
+                continue;
+            }
+            tasks->QueueNodeAttach(h.copy.get(), h.bone.get());
+            h.shown         = true;
+            static int told = 0;
+            if (told++ < 40) LOG_INFO("item reach: she holds it in her {} hand, {:.1f} off her palm as she took it", i ? "right" : "left", (h.to - h.from).Length());
+        }
     }
 
     void Skip(double gone)
     {
-        if (Held& h = Hand(); h.copy) h.takenAt += gone, h.until += gone;
+        for (Held& h : Hands())
+            if (h.copy) h.takenAt += gone, h.until += gone;
     }
 
 }  // namespace CB::feature::controller::helditem

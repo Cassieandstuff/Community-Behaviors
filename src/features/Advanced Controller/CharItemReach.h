@@ -7,6 +7,9 @@
 ///        stays in that hand until it is behind her hip (CharHeldItem.h).
 /// @note  Whatever she could be sent to is picked up in full view: with no way to it, or out of her reach, she plays the pickup from where she is and
 ///        the item is put in her hand at the touch. It never goes straight into the inventory for that.
+/// @note  One hand at a time, turn about, while both are free: the one that took the last item brings it behind her hip as the other goes out. A hand
+///        that holds something is left out of it. With both full she puts her weapons away first, and they stay away.
+/// @note  What is queued is not selected any more, by the game or by Better Third Person Selection.
 /// @note  Her own stick held one way breaks it off: what her hand is already at is taken, the rest stay where they are. Sprint runs her there.
 /// @note  The selection is the game's own crosshair target, so it is Better Third Person Selection's pick when that mod
 ///        runs and the game's when it does not. SKSE's CrosshairRefEvent is not used: with no target it names what
@@ -32,8 +35,8 @@ namespace CB::feature::controller::itemreach {
     /// @brief Switch it from the next press and write [Character] bItemReachTake.
     void SetTakeOn(bool on);
 
-    /// @brief Puts the hand reaching for an item (or coming back from one) over `hand`, CharHands' answer for the frame (0 the
-    ///        left): the item wins its hand from a rail. The other hand is left as it is.
+    /// @brief Puts the hand reaching for an item, and one busy with what it took, over `hand`, CharHands' answer for the frame (0 the
+    ///        left): the item wins its hand from a rail. A hand doing neither is left as it is.
     /// @note  Any thread: what it reads is a copy Tick writes under a lock.
     void Hands(std::array<hky::locomotion::HandAnswer, 2>& hand);
 
