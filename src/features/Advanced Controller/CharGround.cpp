@@ -512,11 +512,7 @@ namespace CB::feature::controller {
         return lc::PogoFloor(WalkableZ(ctrl), ToSdk(v), dz, ray, kCharControllerLayer);
     }
 
-    bool PogoOn()
-    {
-        static const bool on = core::debug::FlagOn("char_pogo") && core::debug::FlagOn("char_ground_states");
-        return on;
-    }
+    bool PogoOn() { return true; }
 
     namespace {
 

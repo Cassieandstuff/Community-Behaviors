@@ -304,10 +304,10 @@ namespace CB::feature {
         /// @note Last = innermost: observers (the contact probe) still wrap it. It replaces Bethesda's callback, so
         ///       CharGroundModel's strict-support filter (char_support_strict) judges these planes, not Bethesda's.
         [[maybe_unused]] const bool s_subscribed =
-            Process::Subscribe(&OnProcess, platform::hooks::Priority::Last, "CharPlanes", "char_planes");
+            Process::Subscribe(&OnProcess, platform::hooks::Priority::Last, "CharPlanes");
         /// @note First = outermost, so the verdict is ready before vanilla's support query runs the callback.
         [[maybe_unused]] const bool s_cacheSubscribed =
-            CheckSupport::Subscribe(&OnCheckSupport, platform::hooks::Priority::First, "CharPlanes", "char_planes");
+            CheckSupport::Subscribe(&OnCheckSupport, platform::hooks::Priority::First, "CharPlanes");
 
     }  // namespace
 

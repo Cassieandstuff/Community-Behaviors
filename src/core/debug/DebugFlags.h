@@ -155,23 +155,10 @@ namespace CB::core::debug {
           "Parkour: leaps on by herself",
           "For the player under bParkour: hanging from a hold with the stick held on where no hand gets any further, she leaps to the "
           "next hold that way as if Jump were pressed. Off, each leap takes a press. Unproven in game." },
-        { "char_planes", FlagKind::IniBool, "Character", "bPlanes", false, false,
-          "Constraint planes",
-          "Step 4 of the character controller spec: for the player, the proxy's constraint planes follow the spec's "
-          "edge rule and plane parameters instead of Bethesda's per-contact step and wall tests. Unproven in game." },
         { "char_step_query", FlagKind::IniBool, "Character", "bStepQuery", false, false,
           "Step query",
           "Step 5 of the character controller spec: for the player, an up-forward-down sweep steps over obstacles "
           "within step height when the slide falls short. Unproven in game." },
-        { "char_pogo", FlagKind::IniBool, "Character", "bPogo", false, false,
-          "Floating hull (pogo)",
-          "For the player (and the ridden horse) under bGroundStates: the collision hull floats one step height above "
-          "the feet, and a spring (3 Hz, damping 0.8, Box3D's dynamic mover) holds the feet on the floor the rays find "
-          "under them, so stairs, kerbs and drops within step height are ridden smoothly instead of snapped; it replaces "
-          "the step query and stick-to-floor. The floor is the one under the hull's axis while it is walkable, else the "
-          "walkable ray nearest the feet (ledges, rails). A capsule hull keeps its top: its bottom moves up, and its "
-          "height and radius come from the character file (characterControllerInfo) when it states them; any other hull "
-          "(the horse's) floats whole, its top rising too. Unproven in game." },
         { "adv_input", FlagKind::IniBool, "Input", "bAdvancedInput", false, false,
           "Advanced Input",
           "CB reads every input event before the game does (the dispatch in PollInputDevices) into its own buffer: "
