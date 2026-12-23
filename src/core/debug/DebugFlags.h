@@ -141,11 +141,6 @@ namespace CB::core::debug {
           "For the player under bParkour: running straight at an opening she is too tall for, over an edge at her waist (a market stall, a "
           "window), with the stick held at it for a moment, she rolls through it and drops off the far side. Any gait from a run. "
           "Unproven in game." },
-        { "char_npc_pursuit", FlagKind::IniBool, "Character", "bNpcPursuit", true, false,
-          "NPCs follow their paths",
-          "A managed NPC walking its path heads for a point ahead along it, further the faster it goes, and slows before a bend for what "
-          "the bend lets its body take, rather than straight at the path's next point (which its acceleration carried it past: the drunken "
-          "walk). Off: the engine's own aim. Unproven in game." },
         { "char_hang_graph", FlagKind::IniBool, "Character", "bHangByGraph", true, false,
           "Parkour: her hang through the graph",
           "For the player under bParkour: her catch, her hang and going along a hold play through Advanced Locomotion's step states "
@@ -237,20 +232,6 @@ namespace CB::core::debug {
           "holds walk, a half push trot. With bHorseProxyController on too, the horse jumps the moment you press (the "
           "jump clip's own later launch is dropped). Vanilla while mounting, dismounting, rearing or staggering, in dialogue, and "
           "while CB's camera does not drive the view (so needs bCamera with its mounted view). AE only. Unproven in game." },
-        { "char_swim_component", FlagKind::IniBool, "Character", "bSwimComponent", false, false,
-          "Swim component",
-          "While the player or the ridden horse swims (vanilla's swimming state), the movement model eases for water: "
-          "half the acceleration and braking, 60% of the friction, a 1.5x slower body turn, and no grip limit or dig-in "
-          "turns. The player may dive, the horse swims at the surface (as in vanilla, which still moves both vertically). "
-          "Needs bMovementModel or bHorseMovementModel. Unproven in game." },
-        { "horse_proxy_controller", FlagKind::IniBool, "Character", "bHorseProxyController", false, false,
-          "Horses on the proxy controller",
-          "Every mountable race (the horse or mount keyword, flying races excepted) is built on the player's kind of "
-          "character controller, the proxy, instead of the rigid body. Applies to every horse, NPC horses too (they run "
-          "vanilla's proxy logic). With bHorseMovementModel on as well, the horse you ride runs CB's ground layer under "
-          "the player's flags (bStateWrapper, bGroundStates, bPlanes, bStepQuery): its footing is checked under its front "
-          "and hind hooves (grounded when both stand; one end on ground holds it), and it walks up to 55 deg (the "
-          "player 47). Read once as the game starts: changing it needs a restart. Unproven in game." },
         { "npc_controller", FlagKind::IniBool, "Character", "bNpcController", false, false,
           "Human NPCs on the Advanced Controller",
           "Every race with the NPC keyword is built on the proxy controller, and each NPC in high process runs the player's "

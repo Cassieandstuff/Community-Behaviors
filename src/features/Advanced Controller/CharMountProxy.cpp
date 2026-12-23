@@ -26,7 +26,7 @@ namespace CB::feature::controller {
 
         void FlagMountableRaces()
         {
-            if (!core::debug::FlagOn("horse_proxy_controller")) return;
+            if (!core::debug::On("horses.proxy-controller")) return;
             auto* data     = RE::TESDataHandler::GetSingleton();
             auto* horseKey = platform::game::DefaultObjectOf<RE::BGSKeyword>(platform::game::kKeywordHorse);
             auto* mountKey = platform::game::DefaultObjectOf<RE::BGSKeyword>(platform::game::kKeywordMount);
@@ -60,10 +60,9 @@ namespace CB::feature::controller {
             LOG_INFO("mount proxy: {} mountable race(s) put on the proxy controller, {} already were", flagged, already);
         }
 
-        /// @brief Puts every human race on the proxy (npc_controller): the race's own NPC keyword says who is one, so creatures stay.
+        /// @brief Puts every human race on the proxy (NPCs share her controller): the race's own NPC keyword says who is one, so creatures stay.
         void FlagNpcRaces()
         {
-            if (!core::debug::FlagOn("npc_controller")) return;
             auto* data = RE::TESDataHandler::GetSingleton();
             auto* npc  = platform::game::DefaultObjectOf<RE::BGSKeyword>(platform::game::kKeywordNPC);
             if (!data || !npc) {
