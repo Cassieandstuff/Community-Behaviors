@@ -2,31 +2,27 @@
 
 #include "CharItemReach.h"
 
-#include "CharComponents.h"
 #include "CharDebugHud.h"
 #include "CharGraph.h"
-#include "CharGround.h"
 #include "CharHands.h"
 #include "CharHeldItem.h"
 #include "CharMotionMatching.h"
-#include "CharNodes.h"
+#include "CharMovementModel.h"
 #include "CharRail.h"
-#include "CharSpeedProfile.h"
-#include "CharSprint.h"
 #include "CharThrough.h"
+
+#include "features/Path/PathWalk.h"
 
 #include <core/debug/Settings.h>
 #include <core/ui/UiInput.h>
 #include <platform/anim/FloatSlots.h>
 #include <platform/game/Player.h>
 #include <platform/hooks/hookslib.h>
-#include <platform/physics/GameWorld.h>
+#include <platform/physics/GameGraph.h>
 
 #include <hky/locomotion/Pickup.h>
 #include <hky/locomotion/Reach.h>
-#include <hky/locomotion/Spots.h>
-
-#include <Physics/Collide/Agent/Collidable/hkpCollidable.h>
+#include <hky/locomotion/WayWalk.h>
 
 #include <PluginLogger.h>
 
@@ -51,6 +47,7 @@ namespace CB::feature::controller::itemreach {
         namespace lc   = hky::locomotion;
         namespace ph   = hky::physics;
         namespace game = platform::game;
+        namespace walk = CB::feature::path::walk;
 
         using Press     = platform::hooks::Override<&game::PlayerCharacter_ActivatePickRef>;
         using Pick      = platform::hooks::Override<&game::CrosshairPickData_Pick>;
@@ -95,11 +92,7 @@ namespace CB::feature::controller::itemreach {
         /// @brief An item moved this far since its spot was found is asked about again, this many times.
         constexpr float kMoved = 15.0f;
         constexpr int   kAsks  = 3;
-        /// @brief The longest way she is led (game units along it): further round than this is no way to it.
-        constexpr float       kLongest = 1500.0f;
-        constexpr std::size_t kQueue   = 12;
-
-        platform::physics::QueryTag kStandTag{ "char.itemreach.stand" };
+        constexpr std::size_t kQueue = 12;
 
         /// @brief What the pickup clips say (Advanced Locomotion's inject/Pickups.json): how far each hand belongs to the item, and the touch.
         const platform::anim::FloatSlotId s_handSlot[2] = { platform::anim::AskFloatSlot("Interact:HandL"), platform::anim::AskFloatSlot("Interact:HandR") };
@@ -317,38 +310,15 @@ namespace CB::feature::controller::itemreach {
 
         enum class Phase : std::uint8_t {
             Idle,
-            Asks,      ///< where to stand is being worked out (Solve)
-            Goes,      ///< she is led there, and turned (Lead)
+            Asks,      ///< where to stand is being worked out (the graph's CB_InteractPath, Go)
+            Goes,      ///< she is led there, and turned
             Frees,     ///< she takes it from where she is, once the hand for it is free (Ready)
             Reaches,   ///< the hand goes out (Settle)
             Rises,     ///< taken: the clip plays out, or the next one starts
         };
 
-        /// @brief What the three threads that serve one item share: Tick (main), Solve (physics) and Lead (the movement update).
-        struct Shared {
-            std::mutex         lock;
-            Phase              phase = Phase::Idle;
-            lc::ReachBody      body;                       ///< the question: her ...
-            ph::Vec3           at;                         ///< ... and the place on the item
-            bool               fresh = true;               ///< nothing led her before this: Lead takes the stick as it is
-            lc::Hand           last = lc::Hand::None;
-            bool               answered = false;
-            const char*        why      = "";              ///< no spot: why
-            lc::Approach       walk;
-            lc::StickBreak     stick;
-            bool               broke = false, there = false, stuck = false, pushing = false;
-            double             ledAt = -1.0e9;             ///< Lead's last frame
-            float              left  = 0.0f;
-        };
-        Shared& Both()
-        {
-            static Shared s;
-            return s;
-        }
-        /// @brief Shared::phase for who only wants to know whether there is anything to do.
+        /// @brief The phase, for who only wants to know whether there is anything to do.
         std::atomic<Phase> g_phase{ Phase::Idle };
-        /// @brief Solve has a question to answer.
-        std::atomic<bool>  g_asked{ false };
 
         /// @brief The presses not taken yet, the first one in hand. Main thread only.
         struct Queue {
@@ -359,7 +329,6 @@ namespace CB::feature::controller::itemreach {
             bool                            ended = false; ///< Rises: the clip has been told to end
             std::optional<double>           waits;         ///< since when the first one has waited for her to land
             lc::Hand                        last = lc::Hand::None;   ///< the hand that took the last one: with both free it is the other's turn
-            bool                            either = false;   ///< asked for either hand already, the one whose turn it was having no place to stand
             const char*                     why  = "";     ///< Frees: why from where she is (a literal)
         };
         Queue& Q()
@@ -504,14 +473,28 @@ namespace CB::feature::controller::itemreach {
             return nullptr;
         }
 
+        /// @brief The graph's CB_InteractPath on, to walk her to IN_Target, or off.
+        /// @return False when her graph has none (an older Advanced Locomotion): then nothing answers, and she takes it from where she is.
+        bool Go(bool on)
+        {
+            static bool was = false;
+            if (!on && !was) return true;
+            was          = on;
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            const bool has = player && SetGraphBool(player, "IN_Walk", on);
+            static bool told = false;
+            if (!has && !std::exchange(told, true)) LOG_WARN("item reach: her graph has no IN_Walk, so nothing walks her to an item: is Advanced Locomotion older than this?");
+            return has;
+        }
+
         void SetPhase(Phase p, double now)
         {
             Q().since = now;
             if (p == Phase::Idle) Q().last = lc::Hand::None, Puts().reset();
-            Shared&          b = Both();
-            std::scoped_lock lock(b.lock);
-            b.phase = p;
-            if (p == Phase::Idle) b.fresh = true, b.broke = false;
+            if (p == Phase::Idle) walk::End();
+            else if (p == Phase::Rises) walk::Begin(), walk::Rest();
+            else walk::Begin();
+            if (p == Phase::Idle || p == Phase::Rises) Go(false);
             g_phase.store(p, std::memory_order_release);
         }
 
@@ -683,20 +666,16 @@ namespace CB::feature::controller::itemreach {
         /// @brief Where the thing itself is, whichever place on it is meant: that goes round a long one as she does.
         ph::Vec3 Middle(const Look& look) { return look.handle.hasBox ? look.handle.box.centre : look.at; }
 
-        /// @brief Asks the world where she would stand for `at` (Solve, on the next physics step), to take it with `hand`; None: with either.
-        void Ask(const Look& look, lc::Hand hand, double now)
+        /// @brief Sends her to it through her graph, to take it with `hand`, or with the other when that one has nowhere to stand; None: whichever suits.
+        void Ask(RE::PlayerCharacter& player, const Look& look, lc::Hand hand, double now)
         {
-            {
-                Shared&          b = Both();
-                std::scoped_lock lock(b.lock);
-                b.body = look.body, b.at = look.at, b.last = hand;
-                if (hand != lc::Hand::None && b.body.free[static_cast<std::size_t>(hand)]) b.body.free[static_cast<std::size_t>(Other(hand))] = false;
-                b.answered = b.there = b.stuck = false, b.why = "";
-            }
             ++Q().asks;
             Q().lay = Middle(look);
             SetPhase(Phase::Asks, now);
-            g_asked.store(true, std::memory_order_release);
+            /// @note In this order: the node asks again for another goal and after another Prepare, so whatever it reads between these it puts right.
+            SetGraphPoint(&player, "IN_Target", { look.at.x, look.at.y, look.at.z });
+            walk::Prepare(look.body, hand);
+            Go(true);
         }
 
         /// @brief Where the clip for `high` has its palm at the touch, from where she stands now.
@@ -745,11 +724,8 @@ namespace CB::feature::controller::itemreach {
             lc::Stand   here;
             here.feet = look.body.feet, here.hand = hand, here.here = true;
             here.facing = std::hypot(dx, dy) > 10.0f ? std::atan2(dx, dy) : look.body.facing;
-            {
-                Shared&          b = Both();
-                std::scoped_lock lock(b.lock);
-                b.walk = lc::Approach(here, {});
-            }
+            walk::Hold(here);
+            Go(false);
             if (!Ready(player, hand, now)) {
                 Q().why = why;
                 return SetPhase(Phase::Frees, now);
@@ -776,8 +752,7 @@ namespace CB::feature::controller::itemreach {
                     const char*    stays = WhyStays(player);
                     const lc::Hand turn  = NextHand(look.body);
                     q.asks               = 0;
-                    q.either             = false;
-                    if (!stays) return q.waits.reset(), Ask(look, turn != lc::Hand::None ? turn : look.pick.hand, now);
+                    if (!stays) return q.waits.reset(), Ask(player, look, turn != lc::Hand::None ? turn : look.pick.hand, now);
                     /// @note A jump or a climb is over in a moment, and she can go to it then: Rises comes back here each frame.
                     if ((through::Busy() || player.IsInMidair()) && lc::CannotReach(look.body, look.pick, look.at)) {
                         if (!q.waits) q.waits = now;
@@ -901,22 +876,14 @@ namespace CB::feature::controller::itemreach {
             const Phase phase = g_phase.load(std::memory_order_acquire);
             if (phase == Phase::Idle) return;
             Queue&      q = Q();
-            bool        broke, there, stuck, pushing, answered;
-            const char* why;
-            lc::Stand   to;
-            {
-                Shared&          b = Both();
-                std::scoped_lock lock(b.lock);
-                /// @note Not led this moment (the camera, the graph moving her): the stick it last read says nothing.
-                const bool fresh = now - b.ledAt < 0.25;
-                broke = b.broke, there = b.there, stuck = b.stuck, pushing = b.pushing && fresh, answered = b.answered, why = b.why;
-                to = b.walk.To();
-            }
+            using At = lc::WayWalk::At;
+            const walk::Now  led = walk::State();
+            const lc::Stand& to  = led.to;
             const auto* camera = RE::PlayerCamera::GetSingleton();
             const char* stop   = !TakeFlag().load(std::memory_order_relaxed) ? "switched off" :
                                  player.IsInCombat()                         ? "combat" :
                                  camera && camera->IsInFirstPerson()         ? "first person" :
-                                 broke                                       ? "the stick broke it off" :
+                                 led.broke                                   ? "the stick broke it off" :
                                                                                nullptr;
             if (stop) return Drop(player, stop);
             if (!Drawn(player)) Puts().reset();
@@ -935,17 +902,8 @@ namespace CB::feature::controller::itemreach {
             };
             switch (phase) {
             case Phase::Asks:
-                if (answered && !*why) SetPhase(Phase::Goes, now);
-                else if (answered) {
-                    /// @note Nowhere to stand for the hand whose turn it is: better the other hand again than an item that comes flying.
-                    const RE::NiPointer<RE::TESObjectREFR> ref = item.get();
-                    Look                                   look;
-                    if (!q.either && ref && LookAt(player, *ref, lc::Hand::None, look) && look.body.free[0] && look.body.free[1]) {
-                        q.either = true;
-                        return Ask(look, lc::Hand::None, now);
-                    }
-                    here(why);
-                }
+                if (led.at == At::Goes) SetPhase(Phase::Goes, now);
+                else if (led.at == At::Fails) here(led.why);
                 else if (t > kAnswerBy) here("the world did not answer");
                 break;
             case Phase::Goes: {
@@ -953,14 +911,14 @@ namespace CB::feature::controller::itemreach {
                 Look                                   look;
                 if (!ref || !LookAt(player, *ref, to.hand, look)) return at("gone before her hand came");
                 const ph::Vec3 lies = Middle(look);
-                if (std::hypot(lies.x - q.lay.x, lies.y - q.lay.y, lies.z - q.lay.z) > kMoved && q.asks < kAsks) return Ask(look, to.hand, now);
+                if (std::hypot(lies.x - q.lay.x, lies.y - q.lay.y, lies.z - q.lay.z) > kMoved && q.asks < kAsks) return Ask(player, look, to.hand, now);
                 if (!look.body.free[static_cast<std::size_t>(to.hand)]) return here("that hand is full now");
-                if (there) {
+                if (led.there) {
                     if (!Ready(player, to.hand, now)) break;
                     lc::ReachBody body = look.body;
                     const ph::Vec3 place = look.handle.fixed ? look.handle.at : lc::NearestOn(look.handle.box, body.shoulder[static_cast<std::size_t>(to.hand)]);
                     StartReach(player, item, to.hand, place, now);
-                } else if (stuck) here("something held her");
+                } else if (led.at != At::Goes) here(led.at == At::Fails ? led.why : "her graph let her go");
                 else if (t > kWalkMost) here("too long on the way");
                 break;
             }
@@ -976,7 +934,7 @@ namespace CB::feature::controller::itemreach {
                 if (q.ended) {
                     if (t >= kBetween) q.ended = false, Begin(player, now);
                 } else if (!posed) Begin(player, now);
-                else if (more ? t >= kNext : pushing) {
+                else if (more ? t >= kNext : led.pushing) {
                     EndPose(player);
                     if (more) q.ended = true, q.since = now;
                     else SetPhase(Phase::Idle, now);
@@ -1073,10 +1031,8 @@ namespace CB::feature::controller::itemreach {
             out.lastPress = Last().what;
             {
                 constexpr const char* kPhases[] = { "", "finding where to stand", "on her way", "freeing her hand", "reaching", "taken" };
-                Shared&               b         = Both();
-                std::scoped_lock      lock(b.lock);
-                out.phase  = kPhases[static_cast<std::size_t>(b.phase)];
-                out.left   = b.left;
+                out.phase  = kPhases[static_cast<std::size_t>(g_phase.load(std::memory_order_acquire))];
+                out.left   = walk::State().left;
                 out.queued = static_cast<int>(Q().items.size());
                 out.posed  = Pending().plays;
             }
@@ -1099,181 +1055,9 @@ namespace CB::feature::controller::itemreach {
 
         [[maybe_unused]] const bool s_dispatch = core::ui::AfterInputDispatch(&Tick, "Item reach");
 
-        /// @brief The navmesh of where she is: nodes::World::floor, the interior's own indoors; without that field `own`, which is only outside.
-        /// @note  A template so that this builds with and without the nav-ai topic, whose field it is. Once that has landed: `world.floor.get()`.
-        template <class World>
-        const hky::nav::NavWorld* FloorOf(const World& world)
-        {
-            if constexpr (requires { world.floor.get(); }) return world.floor.get();
-            else return world.own.get();
-        }
-
-        bool Leading(RE::Actor& actor) { return g_phase.load(std::memory_order_acquire) != Phase::Idle && actor.IsPlayerRef(); }
-
-        /// @brief The movement update's half: her own stick is read (it breaks off what leads her), then replaced by the way to the spot, by the
-        ///        turn to the item, or by nothing while her hand is out.
-        void Lead(RE::Actor& actor, component::Frame& f)
-        {
-            Shared&          b = Both();
-            std::scoped_lock lock(b.lock);
-            const double     now = Now();
-            const float      dt  = static_cast<float>(std::clamp(now - b.ledAt, 0.0, 0.1));
-            b.ledAt              = now;
-            move::Input& in      = f.input;
-            b.pushing            = in.haveStick && !in.turnInPlace;
-            if (b.broke || b.phase == Phase::Idle) return;
-            const float held = std::atan2(in.stickX, in.stickY);
-            if (std::exchange(b.fresh, false)) b.stick.Begin(b.pushing, held);
-            if (b.stick.Step(b.pushing, held, dt)) {
-                b.broke = true;
-                return;
-            }
-            if (b.phase != Phase::Goes && b.phase != Phase::Frees && b.phase != Phase::Reaches) return;
-            if (rail::Keeps() || through::Busy() || in.airborne) {
-                b.stuck = true;
-                return;
-            }
-            const auto turnTo = [&](float heading) {
-                in.haveStick = in.turnInPlace = true;
-                in.stickX = std::sin(heading), in.stickY = std::cos(heading);
-            };
-            in.mode = move::Mode::Orient, in.haveTarget = false;
-            in.carve = in.snap = in.slide = false, in.stickRate = 0.0f;
-            const float facing = actor.GetAngleZ();
-            if (b.phase != Phase::Goes || b.there || b.stuck) return turnTo(b.walk.To().facing);
-
-            /// @note Her speed as the model has it: the actor's own trails it by a frame.
-            move::Snapshot snap;
-            const float    going  = move::Current(snap) ? std::hypot(snap.state.vx, snap.state.vy) : 0.0f;
-            sprint::State  toggle;
-            const bool     hurry  = sprint::Current(toggle) && toggle.wanted;
-            const Gait     gait   = hurry || b.walk.Length() > lc::ApproachTunables{}.walkIn ? Gait::Run : Gait::Walk;
-            const RE::NiPoint3 at = actor.GetPosition();
-            const auto     step   = b.walk.Next({ at.x, at.y, at.z }, facing, going, speed::Standing(&actor, gait), dt);
-            b.left                = std::hypot(b.walk.To().feet.x - at.x, b.walk.To().feet.y - at.y);
-            switch (step.does) {
-            case lc::Approach::Does::Goes:
-                in.haveStick = true, in.turnInPlace = false, in.gait = gait;
-                in.stickX = std::sin(step.heading), in.stickY = std::cos(step.heading);
-                f.caps.forward = step.speed;
-                break;
-            case lc::Approach::Does::There: b.there = true; [[fallthrough]];
-            case lc::Approach::Does::Turns: turnTo(step.heading); break;
-            case lc::Approach::Does::Stuck: b.stuck = true; break;
-            }
-        }
-
-        /// @note After the movement rules (100): what they allow her is what she is led at.
-        [[maybe_unused]] const bool s_lead = component::Register({ "Item reach", 200, &Leading, &Lead });
-
     }  // namespace
 
-    bool Leads()
-    {
-        const Phase p = g_phase.load(std::memory_order_acquire);
-        return p == Phase::Goes || p == Phase::Frees || p == Phase::Reaches;
-    }
-
-    void Solve(const Hull& hull)
-    {
-        if (!g_asked.load(std::memory_order_acquire) || !hull.valid || !hull.world || !hull.collidable) return;
-        lc::ReachBody body;
-        ph::Vec3      at;
-        lc::Hand      last;
-        {
-            Shared&          b = Both();
-            std::scoped_lock lock(b.lock);
-            if (!g_asked.exchange(false, std::memory_order_acq_rel) || b.phase != Phase::Asks) return;
-            body = b.body, at = b.at, last = b.last;
-        }
-        constexpr float k     = ph::kHavokToGame;
-        const float     sinks = body.top - body.feet.z;
-        body.feet             = { hull.cx * k, hull.cy * k, hull.feetZ * k };
-        body.top              = body.feet.z + sinks;
-
-        const platform::physics::GameWorld world(hull.world, kStandTag);
-        const platform::physics::LiveShape live(hull.collidable);
-        const ph::ShapeRef                 shape(ph::ShapeRef{}, &live);
-        const float                        up = (hull.collidable->getTransform().getTranslation()(2) - hull.feetZ) * k;
-        const lc::SpotBody                 fit{ shape, up, ReadHullShape(hull).other };
-        /// @note Loose things (layer 4, the items themselves among them) are pushed aside and reached over: they are in no one's way.
-        ph::QueryFilter filter = SceneryFilter(*hull.collidable);
-        filter.ignoreLayers |= 1ull << 4;
-
-        /// @note Without a navmesh under her she goes straight.
-        const auto  known = nodes::Known();
-        const auto* nav   = known ? FloorOf(*known) : nullptr;
-        const auto  from  = nav ? nav->Nearest(body.feet) : std::nullopt;
-
-        std::vector<ph::Vec3> way;
-        lc::StandProbe        probe;
-        probe.floor = [&](float x, float y, float high, float low) -> std::optional<float> {
-            const auto hit = world.CastRay({ x, y, high }, { x, y, low }, filter);
-            return hit && hit->normal.z > 0.65f ? std::optional<float>(hit->point.z) : std::nullopt;
-        };
-        probe.fits = [&](const ph::Vec3& feet) {
-            /// @note A table's top is a floor to a ray, but nobody's to walk on: the navmesh is not there.
-            if (from) {
-                const auto on = nav->Nearest(feet, { 40.0f, 40.0f, 24.0f });
-                if (!on || std::fabs(on->z - feet.z) > 24.0f) return false;
-            } else if (std::fabs(feet.z - body.feet.z) > 24.0f) return false;
-            lc::Spot spot;
-            spot.at = feet;
-            lc::TrySpot(world, filter, fit, spot);
-            return spot.fit == lc::SpotFit::Fits;
-        };
-        probe.clear = [&](const ph::Vec3& a, const ph::Vec3& b) {
-            /// @brief What is this near the item (units) is the item, or what it lies on.
-            constexpr float kOn = 14.0f;
-            const auto      hit = world.CastRay(a, b, filter);
-            return !hit || std::hypot(b.x - hit->point.x, b.y - hit->point.y, b.z - hit->point.z) <= kOn;
-        };
-        probe.way = [&](const ph::Vec3& feet) {
-            if (from) {
-                /// @note Walking only: none of our jumps and climbs on the way to a cup.
-                hky::nav::PathResult path = nav->FindPath(*from, feet, { 40.0f, 40.0f, 24.0f }, 0);
-                float                long_ = 0.0f;
-                for (std::size_t i = 1; i < path.corners.size(); ++i)
-                    long_ += std::hypot(path.corners[i].x - path.corners[i - 1].x, path.corners[i].y - path.corners[i - 1].y);
-                if (path.complete && path.corners.size() >= 2 && long_ <= kLongest) {
-                    way = std::move(path.corners), way.front() = body.feet;
-                    return true;
-                }
-            }
-            /// @note Straight at it: her body gets there over what she steps up, and the floor goes with her all the way.
-            constexpr float       kStep = 18.0f, kEach = 24.0f, kDrops = 30.0f;
-            std::vector<ph::Hit>  hits;
-            ph::QueryFilter       walls = filter;
-            walls.maxNormalZ = 0.68f, walls.rejectLeaving = true, walls.startTolerance = 1.5f;
-            ph::Transform start;
-            start.position = { body.feet.x, body.feet.y, body.feet.z + up + kStep };
-            world.CastShape(shape, start, { feet.x, feet.y, feet.z + up + kStep }, walls, hits);
-            if (!hits.empty()) return false;
-            const float run = std::hypot(feet.x - body.feet.x, feet.y - body.feet.y);
-            for (float d = kEach; d < run; d += kEach) {
-                const float u = d / run, z = body.feet.z + (feet.z - body.feet.z) * u;
-                if (!probe.floor(body.feet.x + (feet.x - body.feet.x) * u, body.feet.y + (feet.y - body.feet.y) * u, z + kDrops, z - kDrops)) return false;
-            }
-            way = { body.feet, feet };
-            return true;
-        };
-
-        const char* why   = "";
-        const auto  stand = lc::FindStand(body, at, last, probe, why);
-        if (stand && stand->here) way = { body.feet, stand->feet };
-        static int lines = 0;
-        if (lines++ < 200) {
-            if (stand)
-                LOG_INFO("item reach: takes it {:.0f} up with the {} hand from ({:.0f}, {:.0f}, {:.0f}){}, {} corners{}", stand->high, lc::Name(stand->hand), stand->feet.x,
-                         stand->feet.y, stand->feet.z, stand->here ? ", where she is" : "", way.size(), from ? "" : " (no navmesh here)");
-            else LOG_INFO("item reach: nowhere to take it from: {}{}", why, from ? "" : " (no navmesh here)");
-        }
-        Shared&          b = Both();
-        std::scoped_lock lock(b.lock);
-        if (b.phase != Phase::Asks) return;
-        b.answered = true, b.why = stand ? "" : why;
-        if (stand) b.walk = lc::Approach(*stand, std::move(way));
-    }
+    bool Leads() { return walk::Leads(); }
 
     bool On() { return Flag().load(std::memory_order_relaxed); }
 

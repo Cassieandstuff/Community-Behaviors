@@ -6,7 +6,6 @@
 #include "CharRail.h"
 #include "CharWall.h"
 #include "CharHands.h"
-#include "CharItemReach.h"
 #include "CharGraph.h"
 
 #include "CharAffordance.h"
@@ -16,6 +15,7 @@
 #include "CharFacing.h"
 #include "CharGround.h"
 #include "CharLoad.h"
+#include "features/Path/PathWalk.h"
 
 #include <memory>
 #include <unordered_map>
@@ -975,7 +975,7 @@ namespace CB::feature {
                 ch::affordance::Query(hull, wish, facing);
                 if (ch::rail::On()) ch::wall::Look(hull);
                 ch::hands::Look(hull, facing);
-                ch::itemreach::Solve(hull);
+                CB::feature::path::walk::Solve(hull);
                 ch::affordance::LookAtMesh(hull);
                 ch::nodes::Look(hull, wish, facing);
             }

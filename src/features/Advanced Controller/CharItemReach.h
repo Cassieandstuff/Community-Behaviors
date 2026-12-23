@@ -2,7 +2,8 @@
 
 /// @file
 /// @brief The item the player has selected and where a hand would take it (item reach plan, stage 1), shown on the debug
-///        HUD; and the Activate press on it, which sends her to it: presses queue, and for each she walks to where a hand comes to it, turns,
+///        HUD; and the Activate press on it, which sends her to it: presses queue, and for each she walks to where a hand comes to it (her graph's
+///        CB_InteractPath, on by IN_Walk: features/Path/PathWalk.h), turns,
 ///        plays the pickup for its height (Advanced Locomotion's TR_PickUp, by pose search) and takes it as her palm touches. What she took
 ///        stays in that hand until it is behind her hip (CharHeldItem.h).
 /// @note  Whatever she could be sent to is picked up in full view: with no way to it, or out of her reach, she plays the pickup from where she is and
@@ -18,10 +19,6 @@
 #include <hky/locomotion/Hands.h>
 
 #include <array>
-
-namespace CB::feature::controller {
-    struct Hull;
-}
 
 namespace CB::feature::controller::itemreach {
 
@@ -40,11 +37,8 @@ namespace CB::feature::controller::itemreach {
     /// @note  Any thread: what it reads is a copy Tick writes under a lock.
     void Hands(std::array<hky::locomotion::HandAnswer, 2>& hand);
 
-    /// @brief One physics step of the player's: where she would stand for the item asked about, once for each. Nothing asked, it costs nothing.
-    void Solve(const Hull& hull);
-
-    /// @brief Whether she is being led to an item: the stick the movement model has is then not the player's, and nothing that goes by what the
-    ///        player means (CharIntent.h) may read it. Any thread.
+    /// @brief Whether she is being led to an item (path::walk::Leads): the stick the movement model has is then not the player's, and nothing that
+    ///        goes by what the player means (CharIntent.h) may read it. Any thread.
     bool Leads();
 
 }  // namespace CB::feature::controller::itemreach

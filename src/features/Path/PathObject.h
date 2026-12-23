@@ -58,7 +58,8 @@ namespace CB::feature::path {
     /// @brief The heading the path faces where actor `form` is held; none when nothing holds it.
     std::optional<float> Facing(std::uint32_t form);
 
-    /// @note From m_walk on (but m_runtime) the members are loaded and not read yet: the walk along a way (item reach).
+    /// @brief A body held to a path (hky::locomotion::PathHold), or with `walk` led to a goal or along one on its feet (PathWalk.h).
+    /// @note  m_goalHandle is loaded and not read yet: a goal that moves.
     class PathModifier : public ::hkbModifier {
     public:
         PathObject*   m_path;      ///< +0x50, bound to a POINTER variable
@@ -91,6 +92,9 @@ namespace CB::feature::path {
         void             update(const ::hkbContext& context, ::hkReal timestep) override;
         void             deactivate(const ::hkbContext& context) override;
         ::hkbNode*       cloneNode(::hkbBehaviorGraph& rootBehavior) const override;
+
+    private:
+        void Walk(const ::hkbContext& context, RE::Actor& actor, const PathObject* bound);
     };
     HKY_LAYOUT_CHECK(PathModifier, hky::layout::CBPathModifier);
 
