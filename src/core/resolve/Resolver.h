@@ -266,8 +266,8 @@ namespace CB {
         ///        left out whole (no participant enters it), since a failed reference fails every participant's graph.
         /// @pre   Init() done.
         const std::vector<hky::compile::SharedBehavior>& SharedBehaviors() const;
-        /// @brief The character's SERVED roster: its merged animationNames with the author roster drops folded in —
-        ///        exactly the positions the served character file carries (ResolveCharacter applies the same fold).
+        /// @brief The character's SERVED roster: its project's roster (RosterOf), empty for a character CB doesn't serve —
+        ///        exactly the positions the served character file starts with (ResolveCharacter writes the same).
         std::vector<std::string> ServedRoster(const std::string& characterKey) const;
         /// @brief Every served behavior graph (its parent folder is a `behaviors…` folder).
         std::vector<std::string> BehaviorUnitKeys() const;
@@ -319,14 +319,13 @@ namespace CB {
         // steer above-OAR cascade loads into BR's cache for owned children only.
         std::string QualifyChildRef(const std::string& graphKey, const std::string& childRef) const;
 
-        /// @brief A merged CHARACTER's compile stage: fold the author roster additions into animationNames and
-        ///        cache-qualify its behavior reference.
+        /// @brief A merged CHARACTER's compile stage: its project's roster in place of animationNames, then its dynamic
+        ///        and cluster clips, and its behavior reference cache-qualified.
         void ResolveCharacter(const std::string& key, hky::decompile::GraphEdit& edit);
         /// @brief Read one participation file into m_sharedDeclared; a file that does not parse is logged and skipped.
         void IngestParticipation(const std::string& text, const std::string& where);
-        /// @brief Fold the author roster drops (animationnames\<stem>.txt) onto `names` — an EXACT-case union.
-        /// @return how many were added.
-        std::size_t FoldAuthorRoster(const std::string& characterStem, std::vector<std::string>& names) const;
+        /// @return the roster of the project that lists `characterKey` (m_projectRosters); null when no project does.
+        const std::vector<std::string>* RosterOf(const std::string& characterKey) const;
         /// @brief The clips directly in `folder` of project `projectRoot`'s animation folder, over the merged load order:
         ///        the bundle-authored animation units (m_nativeAnims), the last bundle's copy of a path winning.
         /// @note  Under a folder is path identity, matched through PathKey as the engine's own lookup folds; each clip's
@@ -380,12 +379,11 @@ namespace CB {
         // (into m_sources) that reference back into it, so it must outlive them. Empty
         // when every bundle is an unpacked directory. Immutable after Init().
         std::vector<std::shared_ptr<hky::codec::HkyArchive>> m_archives;
-        // character-file stem (lowercase, e.g. "defaultmale") -> animationNames additions,
-        // ingested from bundles' animationnames\<stem>.txt. The AUTHOR-FACING roster drop:
-        // folded into the character's compiled animationNames at Resolve() (deduped). The
-        // converter emits the same files, so authored + converted bundles share one path.
-        // Immutable after Init().
-        std::unordered_map<std::string, std::vector<std::string>> m_characterAnimNames;
+        /// @brief Project unit key -> its roster from folders (HKY BuildProjectRoster), entries relative to the project
+        ///        folder as the engine reads them. Immutable after Init().
+        std::unordered_map<std::string, std::vector<std::string>> m_projectRosters;
+        /// @brief Character unit key -> the project unit whose roster it is served. Immutable after Init().
+        std::unordered_map<std::string, std::string> m_rosterProjectOf;
         /// @brief Bone-name tables keyed by RIG unit (normalized serve path, e.g.
         ///        "meshes/actors/character/character assets/skeleton.hkx"), read from the load-order winner of
         ///        that unit. Feeds data.boneNames so name-keyed bone fields resolve. Immutable after Init().
