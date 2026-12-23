@@ -1750,14 +1750,6 @@ namespace CB::feature {
                     LOG_INFO("hands: no sheathe to cut short");
                 }
             }
-            if (step.phaseEnded && step.clip >= 0) {
-                const ps::PoseDatabase& ended = db.databases[static_cast<std::size_t>(db.clips[static_cast<std::size_t>(step.clip)].database)];
-                const bool              heard = !ended.endEvent.empty() && Raise(context, ended.endEvent.c_str());
-                static std::atomic<int> said{ 0 };
-                if ((isPlayer || !heard) && said.fetch_add(1, std::memory_order_relaxed) < 100)
-                    LOG_INFO("motion matching: '{}' is through with clip {} at {:.2f} s - {} {}", ended.name, step.clip, step.time, ended.endEvent,
-                             ended.endEvent.empty() ? "nothing to raise" : heard ? "raised" : "is no event of the root graph");
-            }
             const bool inPhase = step.nextClip >= 0 && db.clips[static_cast<std::size_t>(step.nextClip)].database >= 0 &&
                                  !db.databases[static_cast<std::size_t>(db.clips[static_cast<std::size_t>(step.nextClip)].database)].phase.empty();
             if (inPhase) s.keep = {}, request.rate = 1.0f;
@@ -1768,6 +1760,15 @@ namespace CB::feature {
                 q.currentClip = step.nextClip, q.currentTime = step.nextTime;
                 request.rate  = s.keep.Step(db, q, step.nextClip, step.nextTime, timestep);
             }
+        }
+        /// @note Every node's, not a part's alone: a whole-body clip done once (a pickup) held its last pose, its end never said.
+        if (step.phaseEnded && step.clip >= 0) {
+            const ps::PoseDatabase& ended = db.databases[static_cast<std::size_t>(db.clips[static_cast<std::size_t>(step.clip)].database)];
+            const bool              heard = !ended.endEvent.empty() && Raise(context, ended.endEvent.c_str());
+            static std::atomic<int> said{ 0 };
+            if ((isPlayer || !heard) && said.fetch_add(1, std::memory_order_relaxed) < 100)
+                LOG_INFO("motion matching: '{}' is through with clip {} at {:.2f} s - {} {}", ended.name, step.clip, step.time, ended.endEvent,
+                         ended.endEvent.empty() ? "nothing to raise" : heard ? "raised" : "is no event of the root graph");
         }
         if (isPlayer && !s.part && ::CB::platform::profile::On()) {
             CB_PLOT("MM index", step.nextClip);

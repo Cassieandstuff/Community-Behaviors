@@ -390,6 +390,14 @@ namespace CB::feature::controller::itemreach {
         }
         void Note(const char* what) { Last() = { what, Now() }; }
 
+        /// @brief Note, and in the log too: how a pickup or the queue ended.
+        void Say(const char* what)
+        {
+            static int lines = 0;
+            if (lines++ < 120) LOG_INFO("item reach: {}", what);
+            Note(what);
+        }
+
         /// @brief True while Finish calls the press itself, so OnPress lets it through.
         bool g_passing = false;
 
@@ -453,7 +461,7 @@ namespace CB::feature::controller::itemreach {
         void Take(RE::PlayerCharacter& player, RE::ObjectRefHandle handle, const char* how)
         {
             const RE::NiPointer<RE::TESObjectREFR> ref = handle.get();
-            if (!ref || ref->IsDeleted() || ref->IsDisabled() || !ref->GetParentCell()) return Note("gone before her hand came");
+            if (!ref || ref->IsDeleted() || ref->IsDisabled() || !ref->GetParentCell()) return Say("gone before her hand came");
             const auto* pick = RE::CrosshairPickData::GetSingleton();
             if (pick && pick->GetActiveTarget() == handle) {
                 g_passing = true;
@@ -462,7 +470,17 @@ namespace CB::feature::controller::itemreach {
             } else {
                 ref->ActivateRef(&player, 0, nullptr, ref->extraList.GetCount(), false);
             }
-            Note(how);
+            Say(how);
+        }
+
+        /// @brief The pickup clip stands still while the game is paused (a book taken opens to be read), so what is timed against it waits too.
+        void SkipPause(double now)
+        {
+            constexpr double kPause = 0.25;   ///< seconds between two frames that are no slow frame
+            static double    last   = now;
+            const double     gone   = now - std::exchange(last, now);
+            if (gone <= kPause) return;
+            for (double* at : { &Q().since, &Pending().startedAt, &Back().at0 }) *at = (std::min)(*at + gone, now);
         }
 
         /// @brief The pickup clip's own track for the reaching hand; with no clip, out in kHandOut.
@@ -496,7 +514,7 @@ namespace CB::feature::controller::itemreach {
             Q().items.clear();
             EndPose(player);
             SetPhase(Phase::Idle, Now());
-            Note(why);
+            Say(why);
         }
 
         /// @brief Where the thing itself is, whichever place on it is meant: that goes round a long one as she does.
@@ -630,8 +648,9 @@ namespace CB::feature::controller::itemreach {
             if (r.posed && !r.plays) {
                 /// @note Its own hand's track on the way up, not Interact:Take: that one a pickup just ended may still be easing out.
                 if (platform::anim::PlayerFloat(s_handSlot[static_cast<std::size_t>(r.hand)]).value_or(0.0f) > 0.02f) r.plays = true;
-                /// @note An older Advanced Locomotion, or a graph busy with something else: the hand goes alone, from now.
-                else if (t > kPoseIn) r.posed = false, r.startedAt = now;
+                /// @note An older Advanced Locomotion, or a graph busy with something else: the hand goes alone, from now. The end is sent all the same,
+                ///       or a graph that did enter would be left in the pose.
+                else if (t > kPoseIn) EndPose(player), r.startedAt = now;
             }
             if (std::hypot(feet.x - r.feet.x, feet.y - r.feet.y) > kWalkedOff) Finish(player, "she moved off");
             else if (r.plays) {
@@ -702,7 +721,7 @@ namespace CB::feature::controller::itemreach {
                     EndPose(player);
                     if (more) q.ended = true, q.since = now;
                     else SetPhase(Phase::Idle, now);
-                } else if (t >= kRises) Pending().posed = false, SetPhase(Phase::Idle, now);
+                } else if (t >= kRises) EndPose(player), SetPhase(Phase::Idle, now);
                 break;
             }
             default: break;
@@ -733,6 +752,7 @@ namespace CB::feature::controller::itemreach {
             auto* pick   = RE::CrosshairPickData::GetSingleton();
             if (!player || !ui || !pick || ui->GameIsPaused()) return;
             const double now = Now();
+            SkipPause(now);
             Drive(*player, now);
             PublishHand(now);
             if (!On() || !hud::On()) return;
