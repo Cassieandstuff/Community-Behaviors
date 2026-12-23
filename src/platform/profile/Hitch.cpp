@@ -137,7 +137,7 @@ namespace CB::platform::profile::hitch {
 
     bool On() noexcept
     {
-        static const bool on = core::debug::FlagOn("hitch_watch");
+        static const bool on = core::debug::On("logs.hitches");
         return on;
     }
 

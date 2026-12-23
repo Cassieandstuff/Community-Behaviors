@@ -1,7 +1,7 @@
 {
   "round": "2",
   "set": {
-    "hitch_watch": true,
+    "logs.hitches": true,
 
     "adv_input": true,
     "char_ground_states": true,
@@ -18,7 +18,7 @@
 
 
     "char_item_reach": true,
-    "float_slots": true,
+    "logs.float-slots": true,
     "feet.foot-ik-tilt": false
   }
 }

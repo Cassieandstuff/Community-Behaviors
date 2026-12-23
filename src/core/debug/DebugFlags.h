@@ -94,16 +94,6 @@ namespace CB::core::debug {
           "Serial animation compile",
           "Compile native animations one at a time instead of across a worker pool — an escape hatch for "
           "a machine that shows trouble with the parallel compile (its output is byte-identical)." },
-        { "havok_runtime", FlagKind::IniBool, "HavokRuntime", "bEnable", true, true,
-          "Havok runtime takeover",
-          "Run CB's reimplemented Havok behavior runtime in place of vanilla's (per class: [HavokRuntime] "
-          "<Class>=off, or sOnly=<Class>,...): the CB SDK compiled into the plugin." },
-        { "havok_type_registry", FlagKind::IniBool, "HavokRuntime", "bTypeRegistry", true, true,
-          "Havok type registries",
-          "Put CB's type-info, vtable-class and class-name registries in place of Havok's before the game starts it. "
-          "They forward every call to vanilla's code, log each registration and count the loaded objects each class "
-          "finishes (reported at kDataLoaded and after each game loads). Classes in sOwnTypes (default hkbClipGenerator) "
-          "get CB's copy of their vtable on every loaded and cloned object. AE only." },
         { "animation64_readers", FlagKind::IniBool, "Animation64", "bReaders", false, false,
           "Animation 64 readers",
           "Run CB's own readers of the clip's binding index (clip activate/deactivate/isValid/rebind, the offset "
@@ -118,10 +108,6 @@ namespace CB::core::debug {
           "Animation 64 reader watch",
           "Hardware watchpoints on the 16-bit binding index of the newest activated clips, logging each instruction that "
           "touches it (exe = not yet converted). A debug probe: it overwrites every thread's debug registers." },
-        { "havok_activate_counter", FlagKind::IniBool, "Debug", "bHavokActivateCounter", true, true,
-          "Clip activate counter",
-          "Count hkbClipGenerator::activate calls through the Havok runtime's cell table, logging at every power "
-          "of two — the proof that features can override reimplemented Havok functions. Observes only." },
         { "char_contact_probe", FlagKind::IniBool, "Debug", "bCharContactProbe", false, false,
           "Player contact probe",
           "Log the player's character-controller contacts (contact normal, hit triangle face normal, welding, and "
@@ -374,19 +360,6 @@ namespace CB::core::debug {
           "matches on (the feature channels' bone sets: the feet and the pelvis) and every bone up their parent chains in "
           "0.3 of the time, the rest in all of it. A pick's stretch of motion stays banned for MM_ReselectTime seconds (default 0.3). Without "
           "the add-on it does nothing. Prototype." },
-        { "float_slots", FlagKind::IniBool, "Debug", "bFloatSlots", false, false,
-          "Animation float slots",
-          "Log every float slot of the player's skeleton (its name and value, - when no clip writes it) when one changes, "
-          "at most four times a second. Third person only." },
-        { "hitch_watch", FlagKind::IniBool, "Debug", "bHitchWatch", true, true,
-          "Hitch watch",
-          "Times every hook subscriber and the background workers. Once a second in which a frame took over 50 ms, the log names "
-          "what the plugin spent and by whom; once a minute, what it spent in all. Off = nothing timed." },
-        { "tracy", FlagKind::IniBool, "Debug", "bTracy", false, false,
-          "Tracy profiler",
-          "Start the Tracy profiler client built into the plugin: zones on every hook subscriber, the warm-up and motion "
-          "matching, plots, and a frame mark per present. It records only while a Tracy 0.13.1 viewer on this machine is "
-          "connected. Off = no profiler thread and no socket." },
         { "ui_test_modal", FlagKind::IniBool, "Debug", "bUiTestModal", false, false,
           "UI test prompt",
           "Show a Yes/No prompt over the game at start-up (AE only): the game gets no input and a cursor is drawn until it "
