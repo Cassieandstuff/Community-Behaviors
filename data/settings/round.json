@@ -16,7 +16,6 @@
     "npc_controller": true,
     "char_item_take": true,
     "hand_ik": true,
-    "shout_movement": true,
 
 
     "char_item_reach": true,

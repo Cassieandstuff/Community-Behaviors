@@ -163,7 +163,7 @@ namespace CB::core::ui {
         if (Installed()) return;
         Installed() = true;
         std::erase_if(Afters(), [](const After& a) {
-            if (a.flag.empty() || core::debug::FlagOn(a.flag)) return false;
+            if (a.flag.empty() || core::debug::On(a.flag)) return false;
             LOG_INFO("input: '{}' is off by its flag {}", a.who, a.flag);
             return true;
         });

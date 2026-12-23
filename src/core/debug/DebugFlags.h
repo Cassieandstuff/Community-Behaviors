@@ -245,10 +245,6 @@ namespace CB::core::debug {
           "AD_Dodge with AD_Direction (int, 0 = N, 1-8 = F, FR, R, BR, B, BL, L, FL) and AD_Angle (degrees clockwise "
           "from the facing); it waits while the graph's AD_IsDodging is true. Nothing plays until a graph answers "
           "AD_Dodge. Needs bAdvancedInput; the sprint tap needs bMovementModel. AE only. Unproven in game." },
-        { "shout_movement", FlagKind::IniBool, "Shouts", "bShoutMovement", false, false,
-          "Shouts in movement",
-          "The switch for every shout use in CB's movement (the charge jump today); each use has its own switch too. "
-          "Unproven in game." },
         { "shout_charge_jump", FlagKind::IniBool, "Shouts", "bChargeJump", true, true,
           "Whirlwind Sprint charge jump",
           "For the player under bGroundStates and bShoutMovement: landing with Jump held, and holding it "
