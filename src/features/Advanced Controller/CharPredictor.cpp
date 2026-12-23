@@ -1120,7 +1120,7 @@ namespace CB::feature {
     namespace {
 
         [[maybe_unused]] const bool s_predictor =
-            CheckSupport::Subscribe(&OnCheckSupport, platform::hooks::Priority::First, "CharPredictor", "char_predictor");
+            CheckSupport::Subscribe(&OnCheckSupport, platform::hooks::Priority::First, "CharPredictor");
 
     }  // namespace
 

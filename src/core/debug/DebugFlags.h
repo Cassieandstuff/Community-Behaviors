@@ -205,12 +205,6 @@ namespace CB::core::debug {
           "bMotionMatching on, those whose graph has the add-on also motion match, and the AI's canned turns at the start "
           "and end of a path stay out of their way. Creatures stay vanilla. Read once as the "
           "game starts: changing it needs a restart. An experiment: costly, and unproven in game." },
-        { "char_predictor", FlagKind::IniBool, "Character", "bPredictorObserve", false, false,
-          "Trajectory predictor (observe)",
-          "Step 8 of the character controller spec: predict the player's trajectory (1 s ahead) every step and log "
-          "its error against where the player actually went. Under bMovementModel it runs the movement model itself "
-          "from the player's current velocity and facing, the stick held; walking off a ledge or jumping predicts the fall and where it "
-          "lands. Observes only. Unproven in game." },
         { "char_motion_matching", FlagKind::IniBool, "Character", "bMotionMatching", false, false,
           "Motion matching (prototype)",
           "Needs the Motion Matching add-on (Motion Matching.hky, the clips, and Motion Matching Wiring.hky, which switches "
