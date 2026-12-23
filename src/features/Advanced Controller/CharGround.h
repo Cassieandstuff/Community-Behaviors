@@ -4,6 +4,7 @@
 #include <BSHavok/bhkCharProxyController.h>
 
 #include <hky/runtime/Physics.h>
+#include <hky/locomotion/Floor.h>
 #include <hky/locomotion/Movement.h>
 #include <hky/locomotion/Pogo.h>
 #include <hky/locomotion/Slope.h>
@@ -220,6 +221,9 @@ namespace CB::feature::controller {
     {
         return { v.ground == Ground::Grounded, v.support, v.groundNx, v.groundNy, v.groundNz };
     }
+
+    /// @brief `v` as HKY's own verdict, for the laws that take one (locomotion::StepWalk).
+    hky::locomotion::FloorVerdict SdkVerdict(const FloorVerdict& v);
 
     /// @brief locomotion::SlopeRise on the ground of `v`.
     inline float SlopeRise(const FloorVerdict& v, float dx, float dy) { return hky::locomotion::SlopeRise(SurfaceOf(v), dx, dy); }
