@@ -141,24 +141,35 @@ namespace CB::feature::drain {
         std::atomic<int> g_logs{ 0 };
         bool LogBudget() { return g_logs.fetch_add(1, std::memory_order_relaxed) < 50; }
 
-        /// @brief Spends what `actor`'s nodes owe, and says whether one that spends Stamina is active on it.
+        /// @brief What `actor`'s Stamina nodes ask of the game's own sprint drain this frame.
+        struct BySprint {
+            bool  active  = false;   ///< a Stamina node is active on the actor: the game's drain goes by the track
+            float seconds = 0.0f;    ///< the track's seconds owed: the game's cost is reckoned over these, not the frame
+        };
+
+        /// @brief Spends what `actor`'s nodes owe at their own rates, and returns what the Stamina nodes ask of the game's
+        ///        sprint drain.
         /// @note  Per attribute the largest owed over the actor's graphs, not the sum: the player runs a first- and a
         ///        third-person graph, and both may hold the node.
-        bool Spend(RE::Actor* actor)
+        /// @note  A sprint's Stamina goes through the game's own drain (Actor_UpdateSprint, 0x1406a2970 on 1.6.1170), which
+        ///        also starts the regeneration delay, flashes the HUD meter and tells the AI when it runs out. Every other
+        ///        cost is damage to the value, without those.
+        BySprint Spend(RE::Actor* actor)
         {
-            Table& t = All();
-            if (!actor || t.count.load(std::memory_order_relaxed) == 0) return false;
+            BySprint out;
+            Table&   t = All();
+            if (!actor || t.count.load(std::memory_order_relaxed) == 0) return out;
 
             std::array<const void*, 4>                       characters{};
             std::size_t                                      n = 0;
             RE::BSTSmartPointer<RE::BSAnimationGraphManager> manager;
-            if (!actor->GetAnimationGraphManager(manager) || !manager) return false;
+            if (!actor->GetAnimationGraphManager(manager) || !manager) return out;
             for (const auto& graph : manager->graphs)
                 if (graph && n < characters.size()) characters[n++] = &graph->characterInstance;
 
-            std::array<std::array<float, 4>, kAttributes> owed{};   ///< per attribute, per character
-            bool                                          stamina = false;
-            const float                                   weight  = actor->GetEquippedWeight();
+            std::array<std::array<float, 4>, kAttributes> owed{};
+            std::array<float, 4>                          sprint{};
+            const float                                   weight = actor->GetEquippedWeight();
             {
                 std::scoped_lock lock(t.lock);
                 for (auto it = t.entries.begin(); it != t.entries.end();) {
@@ -168,14 +179,17 @@ namespace CB::feature::drain {
                         ++it;
                         continue;
                     }
-                    owed[static_cast<std::size_t>(e.attribute)][c] += e.points + SprintCost(weight, e.sprint);
+                    const bool stamina = e.attribute == AttributeDrainModifier::kStamina;
+                    owed[static_cast<std::size_t>(e.attribute)][c] += e.points + (stamina ? 0.0f : SprintCost(weight, e.sprint));
+                    if (stamina) sprint[c] += e.sprint;
+                    out.active = out.active || (e.active && stamina);
                     e.points = e.sprint = 0.0f;
-                    stamina  = stamina || (e.active && e.attribute == AttributeDrainModifier::kStamina);
                     if (!e.active) it = t.entries.erase(it);
                     else ++it;
                 }
                 t.count.store(t.entries.size(), std::memory_order_relaxed);
             }
+            out.seconds = *std::max_element(sprint.begin(), sprint.end());
 
             constexpr std::array<RE::ActorValue, kAttributes> kValues = { RE::ActorValue::kStamina, RE::ActorValue::kMagicka, RE::ActorValue::kHealth };
             for (std::size_t a = 0; a < kValues.size(); ++a) {
@@ -184,26 +198,30 @@ namespace CB::feature::drain {
                 actor->AsActorValueOwner()->DamageActorValue(kValues[a], most);
                 if (actor->IsPlayerRef() && LogBudget()) LOG_INFO("attribute drain: the player spends {:.3f} of attribute {}", most, a);
             }
-            return stamina;
+            return out;
         }
 
         using Update = hooks::Override<&game::Actor_UpdateSprint>;
         using Drain  = hooks::Override<&game::Actor_SprintStaminaDrain>;
 
-        /// @brief Set while Actor_UpdateSprint runs for an actor a Stamina node is active on: the game's own drain is off.
-        thread_local bool t_byTrack = false;
+        /// @brief Set while Actor_UpdateSprint runs for an actor a Stamina node is active on.
+        thread_local BySprint t_bySprint;
 
         void OnUpdate(Update::Next next, RE::Actor* actor)
         {
-            const bool byTrack = Spend(actor);
             struct Mark {
-                explicit Mark(bool on) { t_byTrack = on; }
-                ~Mark() { t_byTrack = false; }
-            } mark(byTrack);
+                explicit Mark(const BySprint& b) { t_bySprint = b; }
+                ~Mark() { t_bySprint = {}; }
+            } mark(Spend(actor));
             next(actor);
         }
 
-        float OnDrain(Drain::Next next, float equippedWeight, float deltaTime) { return t_byTrack ? 0.0f : next(equippedWeight, deltaTime); }
+        /// @note The game reckons the cost over the track's seconds instead of the frame's: a track of 1 for the whole frame is
+        ///       the game's own drain, 0 or no track is none.
+        float OnDrain(Drain::Next next, float equippedWeight, float deltaTime)
+        {
+            return next(equippedWeight, t_bySprint.active ? t_bySprint.seconds : deltaTime);
+        }
 
         [[maybe_unused]] const bool s_update = Update::Subscribe(&OnUpdate, hooks::Priority::Normal, "CBAttributeDrainModifier");
         [[maybe_unused]] const bool s_drain  = Drain::Subscribe(&OnDrain, hooks::Priority::Normal, "CBAttributeDrainModifier");
