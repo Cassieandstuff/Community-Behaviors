@@ -155,15 +155,6 @@ namespace CB::core::debug {
           "Parkour: leaps on by herself",
           "For the player under bParkour: hanging from a hold with the stick held on where no hand gets any further, she leaps to the "
           "next hold that way as if Jump were pressed. Off, each leap takes a press. Unproven in game." },
-        { "char_affordances", FlagKind::IniBool, "Character", "bAffordances", false, false,
-          "Affordance ring",
-          "For the player: what the world offers near the predicted path (fences and tops, each a ledge's whole front "
-          "edge), found by one traversal check a physics step along the path's legs in turn, kept while it is confirmed "
-          "and near. On with bSolvedLaunch too, whose probe adds to it. Nothing reads it yet but the HUD." },
-        { "char_debug_affordances", FlagKind::IniBool, "Character", "bDebugAffordances", false, false,
-          "Paint affordances",
-          "With bDebugHud: every record in the affordance ring painted orange (its front edge, rails back across its "
-          "top, a fence's back edge), fading as it goes unconfirmed." },
         { "char_planes", FlagKind::IniBool, "Character", "bPlanes", false, false,
           "Constraint planes",
           "Step 4 of the character controller spec: for the player, the proxy's constraint planes follow the spec's "

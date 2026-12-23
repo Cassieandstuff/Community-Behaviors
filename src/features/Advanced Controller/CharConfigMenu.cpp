@@ -271,12 +271,6 @@ namespace CB::feature::controller::config {
             ImGuiMCP::TextDisabled("Puts them round her and has them come after her. Send them home before saving: a save keeps them.");
             ImGuiMCP::TextDisabled("%s", travel::Words().c_str());
             ImGuiMCP::TextDisabled("By the same nodes as hers, up and over things. Needs Parkour and [Character] bNpcController. Off again with every launch.");
-            bool ring = affordance::OwnOn();
-            if (ImGuiMCP::Checkbox("Affordance ring", &ring)) affordance::SetOn(ring);
-            ImGuiMCP::TextDisabled("Runs anyway while solved launches are on. Saved to [Character] bAffordances.");
-            bool paint = affordance::PaintOn();
-            if (ImGuiMCP::Checkbox("Paint affordances", &paint)) affordance::SetPaint(paint);
-            ImGuiMCP::TextDisabled("Draws the ring's edges in orange on the debug HUD. Saved to [Character] bDebugAffordances.");
 
             bool meshEdges = mesh::On();
             if (ImGuiMCP::Checkbox("Show the mesh's own edges (test)", &meshEdges)) mesh::SetOn(meshEdges);
