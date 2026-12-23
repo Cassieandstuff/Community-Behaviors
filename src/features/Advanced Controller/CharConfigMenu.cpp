@@ -243,10 +243,6 @@ namespace CB::feature::controller::config {
             /// @note Parkour's heading in the HUD's parkour orange (CharDebugHud's kParkour).
             ImGuiMCP::Separator();
             ImGuiMCP::TextColored(ImGuiMCP::ImVec4{ 1.0f, 0.47f, 0.0f, 1.0f }, "Parkour");
-            bool launches = launch::On();
-            if (ImGuiMCP::Checkbox("Solved launches", &launches)) launch::SetOn(launches);
-            ImGuiMCP::TextDisabled("Jumps at a fence or low wall leave where their arc clears it; the stick held straight at one a moment goes over with no press, at any gait.");
-            ImGuiMCP::TextDisabled("Needs Ground States. Saved to settings.ini [Character] bSolvedLaunch.");
             bool parkour = rail::On();
             if (ImGuiMCP::Checkbox("Parkour (beams and ledges)", &parkour)) rail::SetOn(parkour);
             ImGuiMCP::TextDisabled("On a ledge: the stick goes along it, or by hand to another in reach; at the wall it climbs, away from it goes down. Jump goes up to what is over her, or leaps on; Sneak, or the left trigger with the stick away from the wall, lets go.");
@@ -277,8 +273,7 @@ namespace CB::feature::controller::config {
             ImGuiMCP::TextDisabled("By the same nodes as hers, up and over things. Needs Parkour and [Character] bNpcController. Off again with every launch.");
             bool ring = affordance::OwnOn();
             if (ImGuiMCP::Checkbox("Affordance ring", &ring)) affordance::SetOn(ring);
-            ImGuiMCP::TextDisabled(launches ? "Runs anyway while solved launches are on. Saved to [Character] bAffordances."
-                                            : "Finds fences and tops along the predicted path. Saved to [Character] bAffordances.");
+            ImGuiMCP::TextDisabled("Runs anyway while solved launches are on. Saved to [Character] bAffordances.");
             bool paint = affordance::PaintOn();
             if (ImGuiMCP::Checkbox("Paint affordances", &paint)) affordance::SetPaint(paint);
             ImGuiMCP::TextDisabled("Draws the ring's edges in orange on the debug HUD. Saved to [Character] bDebugAffordances.");

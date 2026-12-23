@@ -6,7 +6,6 @@
     "adv_input": true,
     "char_ground_states": true,
     "char_state_wrapper": true,
-    "char_solved_launch": true,
     "char_planes": true,
     "char_step_query": true,
     "char_pogo": true,

@@ -124,13 +124,6 @@ namespace CB::core::debug {
           "momentum kept) plus a full-height push off the ground: straight up running uphill, along the ground's "
           "normal running downhill (as Sonic jumps); walking off meanwhile launches at once. Requires bStateWrapper. "
           "Unproven in game." },
-        { "char_solved_launch", FlagKind::IniBool, "Character", "bSolvedLaunch", false, false,
-          "Solved launches",
-          "For the player under bGroundStates: running at a fence or a low wall the jump can clear, the jump leaves at the "
-          "spot and speed whose arc clears the top by fLaunchClearance (default 6 units): a press up to fJumpWindup early "
-          "is held for that spot. With the stick held straight at one for a moment, at any gait, she vaults it with no press, up to "
-          "100 units high (fLaunchAutoSpeed=0 = never); what her step height walks up is never vaulted. Nothing taller is touched. "
-          "Unproven in game." },
         { "char_parkour", FlagKind::IniBool, "Character", "bParkour", true, true,
           "Parkour (beams)",
           "For the player under bGroundStates: on a top too thin to walk about on (a fence, a beam, a post) she moves along "
