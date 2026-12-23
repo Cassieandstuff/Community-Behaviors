@@ -127,12 +127,6 @@ namespace CB::core::debug {
           "momentum kept) plus a full-height push off the ground: straight up running uphill, along the ground's "
           "normal running downhill (as Sonic jumps); walking off meanwhile launches at once. Requires bStateWrapper. "
           "Unproven in game." },
-        { "char_turn_solve", FlagKind::IniBool, "Character", "bTurnSolve", false, false,
-          "Turn solve",
-          "Moving, the velocity turns toward the stick by one unwrapped error (stick and camera together) instead of the "
-          "carve's way-round latch and cone: a spin still circles, a camera turned against a held thumb turns the "
-          "character the camera's way. It pivots when braking through beats arcing round by 0.05 s, once the "
-          "stick has settled. Unproven in game." },
         { "char_solved_launch", FlagKind::IniBool, "Character", "bSolvedLaunch", false, false,
           "Solved launches",
           "For the player under bGroundStates: running at a fence or a low wall the jump can clear, the jump leaves at the "
