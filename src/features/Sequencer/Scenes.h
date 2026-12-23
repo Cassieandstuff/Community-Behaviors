@@ -36,13 +36,16 @@ namespace CB::feature::sequencer {
         RE::TESObjectREFR* ref  = nullptr;
         std::string        role;           ///< the cluster rows it plays, byte-exact
         bool               lead = false;   ///< stays where it stands; exactly one per scene
+        /// @brief Set for a member with no graph (a physical door): its world transform, which is also its mark's place.
+        ///        It is in the scene from the start, already on its mark (identity), and gets no route variable or event.
+        std::optional<hky::locomotion::Bone> placed;
     };
 
-    /// @brief Start a scene: every member's route variable is set to `route`, the actors that are not the lead are put
-    ///        under animation (graph bIsSynced, controller kNoSim, as the engine's paired start), and each gets
-    ///        `shared.enterEvent`, the lead first.
-    /// @return false, with nothing left changed, when a member is already in a scene; false when a member's graph refuses
-    ///         the enter event, after the scene was ended for the others (they get the abort event).
+    /// @brief Start a scene: every member with a graph has its route variable set to `route` and gets `shared.enterEvent`,
+    ///        the lead first, and the actors that are not the lead are put under animation (graph bIsSynced, controller
+    ///        kNoSim, as the engine's paired start).
+    /// @return false, with nothing left changed, when a member is already in a scene or no member has a graph; false when
+    ///         a member's graph refuses the enter event, after the scene was ended for the others (they get the abort event).
     /// @pre    The game thread; `shared.routeVariable` set.
     bool StartScene(const std::vector<SceneMember>& members, const hky::compile::SharedBehavior& shared, std::int32_t route);
 
