@@ -139,12 +139,6 @@ namespace CB::core::debug {
           "any gait, but never onto what her step height walks up. Holding Left Attack (bCarefulTrigger) and pushing off a side or "
           "an end takes her down it; on a ledge, with the stick away from the wall, it lets go. Runs the affordance ring. "
           "Unproven in game." },
-        { "char_careful", FlagKind::IniBool, "Character", "bCarefulTrigger", true, false,
-          "Left trigger: careful",
-          "For the player with her weapons away: holding Left Attack she walks, and a press of Jump off a top or a ledge takes the next "
-          "thing there is, not the leap that carries her on fastest. Pushing into an edge with it held takes her down it (to a hang "
-          "where the fall is long); on a ledge, with the stick away from the wall, she lets go. Left Attack no longer draws the "
-          "weapons then; Ready Weapon does." },
         { "char_free_foot", FlagKind::IniBool, "Character", "bFreeFoot", true, false,
           "Parkour: lands on the free foot",
           "A jump comes down on the other foot than it pushed off with, as a stride does: the pose search is told when a foot is to come down, and "

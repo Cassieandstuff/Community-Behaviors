@@ -267,9 +267,6 @@ namespace CB::feature::controller::config {
             float flow = rail::FlowSet();
             if (ImGuiMCP::SliderFloat("Flow", &flow, 0.0f, 1.0f, "%.2f")) rail::SetFlow(flow);
             ImGuiMCP::TextDisabled("What Jump goes for off a top or a ledge. 1: what takes her on fastest the way the stick points. 0: the next thing there is.");
-            bool trigger = careful::On();
-            if (ImGuiMCP::Checkbox("Left trigger: careful", &trigger)) careful::SetOn(trigger);
-            ImGuiMCP::TextDisabled("Left Attack held with weapons away: she walks, Jump takes the next thing there is, and pushing into an edge takes her down it. It no longer draws them. Saved to [Character] bCarefulTrigger.");
             bool chase = travel::Chase() == travel::Chasers::Everyone;
             if (ImGuiMCP::Checkbox("Everyone near comes after her (test)", &chase)) travel::SetChase(chase ? travel::Chasers::Everyone : travel::Chasers::Nobody);
             if (ImGuiMCP::Button("Everyone near to where she stands now")) travel::CallHere();
