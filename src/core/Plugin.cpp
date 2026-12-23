@@ -41,7 +41,7 @@
 #include <cstdlib>       // std::getenv — schema-dir env fallback
 #include <filesystem>
 #include <mutex>         // EnsureCompiledAndArmed one-shot latch
-#include <optional>      // AnimParallel — pool held unless the sequencer.disable marker is present
+#include <optional>      // AnimParallel: the pool it holds
 #include <process.h>   // _beginthreadex — large-stack warm-up thread
 
 #include "features/Dynamic Generators/Bindings.h"   // ListenForBindings — cb::bindings messages from other plugins
@@ -89,19 +89,6 @@ namespace CB {
     // Data\community_behaviors\plugins\ (a stale offline pre-merged bundle overlaying the
     // per-mod deltas), which fed the compile a corrupt merged 0_master. That is a
     // load-order/data fix (drop the stale bundle), not a code fix.
-    // Multithreaded native-animation compile toggle. DEFAULT ON in every build — the per-unit native-anim
-    // compile fans across a worker pool (proven massively faster in-game, and each unit is a pure function
-    // of its own def + the immutable served skeleton, so the parallel output is byte-identical to serial).
-    // The escape hatch is an opt-OUT FILE marker (Data\community_behaviors\sequencer.disable), not an .ini
-    // key — so it can be dropped in to force the old serial path without editing config (and can't be
-    // toggled by accident through .ini merges), for a machine that ever shows trouble. (Increment A of the
-    // compile sequencer: only the embarrassingly-parallel animation phase is parallelized; behaviors stay
-    // serial for now.)
-    static bool ParallelAnimCompileEnabled()
-    {
-        return !CB::core::debug::FlagOn("sequencer_disable");
-    }
-
     /// @brief settings.ini `[Performance] iMaxThreads`: the most threads CB's warm-up uses. Absent or 0 = half the machine's.
     static void ApplyThreadSetting()
     {
@@ -112,7 +99,7 @@ namespace CB {
     }
 
     // Holds the worker pool ALIVE for the duration of a parallel phase (the native-anim compile, the adsf
-    // projection's animation parse) and hands out an executor bound to it. Empty (serial) only when the opt-out marker forces it off. Workers get a
+    // projection's animation parse) and hands out an executor bound to it. Workers get a
     // 64MB reserved stack — the same guard WarmUpThread uses — so a native-anim compile can never overflow a
     // default worker stack. Non-copyable (the optional<ThreadPool> makes it so); use it as a local only.
     struct AnimParallel
@@ -123,13 +110,13 @@ namespace CB {
         /// @param what The work the pool runs, for the log line.
         explicit AnimParallel(const char* what = "native animations compile")
         {
-            if (!ParallelAnimCompileEnabled()) return;
+            /// @note Always parallel: each unit is a pure function of its own def and the immutable served skeleton, so the
+            ///       output is byte-identical to a serial compile (the sequencer.disable escape hatch was never needed).
             // 0 => exec::MaxWorkers; 64MB reserved stack/worker; BELOW_NORMAL so the anim compile
             // never out-competes the game's render/main threads while the window is coming up (minimize).
             pool.emplace(0u, 64u * 1024u * 1024u, THREAD_PRIORITY_BELOW_NORMAL);
             exec = [this](std::vector<std::function<void()>> tasks) { pool->parallel_for(std::move(tasks)); };
-            LOG_INFO("Community Behaviors: {} in PARALLEL on {} pool thread(s) "
-                     "(drop Data\\community_behaviors\\sequencer.disable to force serial).", what, pool->size());
+            LOG_INFO("Community Behaviors: {} in PARALLEL on {} pool thread(s).", what, pool->size());
         }
 
         // nullptr when disabled (empty std::function) => Resolver takes the serial path.
@@ -175,7 +162,7 @@ namespace CB {
             CB::core::bootstrap::SetProgress(graphCount + animDone.fetch_add(1, std::memory_order_relaxed) + 1,
                                          grandTotal, true);
         };
-        AnimParallel animPar;   // parallel native-anim compile unless sequencer.disable; serial otherwise
+        AnimParallel animPar;   // parallel native-anim compile
         std::size_t  wrote = 0;
         CB::core::bootstrap::SetPhase("compiling animations");
         {
@@ -526,16 +513,14 @@ namespace CB {
         const bool warmReuse    = !CB::core::debug::FlagOn("force_regenerate") && cachePresent;
         g_resolver.SetERGateEnabled(CB::core::debug::FlagOn("er_gate"));
 
-        // Parallel skeleton compile (stage 2) — same opt-out marker as the anim compile. A pool of
+        // Parallel skeleton compile (stage 2), like the anim compile. A pool of
         // 64MB-reserved-stack workers (skeleton compile recurses through Havok graph assembly, like the
         // anim path) at BELOW_NORMAL so it never starves the window's render/main threads during bring-up.
         // Fans the per-actor skeleton SERVE compile + bone-name table build inside Init; nullptr => serial.
         std::optional<CB::core::bootstrap::ThreadPool> skelPool;
         Resolver::AnimExecutor         skelExec;
-        if (ParallelAnimCompileEnabled()) {
-            skelPool.emplace(0u, 64u * 1024u * 1024u, THREAD_PRIORITY_BELOW_NORMAL);
-            skelExec = [&skelPool](std::vector<std::function<void()>> tasks) { skelPool->parallel_for(std::move(tasks)); };
-        }
+        skelPool.emplace(0u, 64u * 1024u * 1024u, THREAD_PRIORITY_BELOW_NORMAL);
+        skelExec = [&skelPool](std::vector<std::function<void()>> tasks) { skelPool->parallel_for(std::move(tasks)); };
         g_resolver.Init("Data", "Data/community_behaviors/loadorder.txt", warmReuse,
                         skelExec ? &skelExec : nullptr);   // ready-store at end
         CB::platform::shared::Publish([]() -> const std::vector<hky::compile::SharedBehavior>& { return g_resolver.SharedBehaviors(); });

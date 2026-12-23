@@ -86,10 +86,6 @@ namespace CB::core::debug {
           "Install the conditional-setdata producer/matcher "
           "engine hooks. Unproven in a shipped build and inert until conditional replacements exist; "
           "off = no engine hooks installed." },
-        { "sequencer_disable", FlagKind::MarkerFile, "", "sequencer.disable", false, false,
-          "Serial animation compile",
-          "Compile native animations one at a time instead of across a worker pool — an escape hatch for "
-          "a machine that shows trouble with the parallel compile (its output is byte-identical)." },
         { "char_support_strict", FlagKind::IniBool, "Character", "bStrictSupport", false, false,
           "Strict ground support",
           "Only a real supporting contact (a walkable one, or a step the controller accepted) marks a proxy character "
