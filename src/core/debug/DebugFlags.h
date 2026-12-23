@@ -236,7 +236,7 @@ namespace CB::core::debug {
           "CB reads every input event before the game does (the dispatch in PollInputDevices) into its own buffer: "
           "each button's press/release times and the sticks and mouse over the last frames, for CB's controller to "
           "query. Passes every event on to the game unchanged. AE only. Unproven in game." },
-        { "adv_dodge", FlagKind::IniBool, "Dodge", "bAdvancedDodge", false, false,
+        { "adv_dodge", FlagKind::IniBool, "Dodge", "bAdvancedDodge", true, true,
           "Advanced Dodge",
           "The player dodges on CB's input: a tap of Sprint (hold to sprint), a key of its own, or a double tap of a "
           "direction ([Dodge] iTrigger 0/1/2, set in SKSE Menu Framework > Community Behaviors > Advanced Dodge). The "
@@ -249,7 +249,7 @@ namespace CB::core::debug {
           "Shouts in movement",
           "The switch for every shout use in CB's movement (the charge jump today); each use has its own switch too. "
           "Unproven in game." },
-        { "shout_charge_jump", FlagKind::IniBool, "Shouts", "bChargeJump", false, false,
+        { "shout_charge_jump", FlagKind::IniBool, "Shouts", "bChargeJump", true, true,
           "Whirlwind Sprint charge jump",
           "For the player under bGroundStates and bShoutMovement: landing with Jump held, and holding it "
           "fChargeJumpDelay seconds more (default 3), charges a launch straight up, "
@@ -263,7 +263,7 @@ namespace CB::core::debug {
           "fJumpTimeToApex, fJumpVelocityZ and the events JumpChargeStart / Lock / Launch / Cancel / Apex; the charge "
           "plays on the shout layer (iCBShout 1, fShoutUpper and fShoutLegs eased over fShoutBlendTime). The player "
           "says vanilla's own lines: Wuld as the charge starts, Nah or Nah Kest at the launch. Unproven in game." },
-        { "thuum_pool", FlagKind::IniBool, "Shouts", "bThuumPool", false, false,
+        { "thuum_pool", FlagKind::IniBool, "Shouts", "bThuumPool", true, true,
           "Thu'um pool",
           "Under bShoutMovement: vanilla's shout cooldown becomes a pool. Each shout adds its cooldown to a debt "
           "instead of replacing the timer, and you may shout while the debt is under the pool's capacity: "
@@ -287,7 +287,7 @@ namespace CB::core::debug {
           "Camera: no soft probes",
           "Turns off the four probes that push the camera away from nearby surfaces and slow the boom before contact, "
           "leaving only the hard sweep. Needs bCamera. Unproven in game." },
-        { "camera", FlagKind::IniBool, "Camera", "bEnable", false, false,
+        { "camera", FlagKind::IniBool, "Camera", "bEnable", true, true,
           "CB camera",
           "CB drives the third-person camera: it keeps its own world yaw and pitch, so the body never snaps to the "
           "camera and turning the body never swings the camera; it follows a damped anchor (the player plus the "

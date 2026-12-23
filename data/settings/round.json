@@ -18,10 +18,6 @@
     "hand_ik": true,
     "shout_movement": true,
 
-    "camera": true,
-    "adv_dodge": true,
-    "shout_charge_jump": true,
-    "thuum_pool": true,
 
     "char_item_reach": true,
     "float_slots": true,

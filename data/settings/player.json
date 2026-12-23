@@ -1,10 +1,10 @@
 {
   "note": "The player's own keys: the menu saves them to player.ini, which no deploy touches. default is the code's default today; player.ini keeps only values that differ from it, so a later round's better default still reaches the player.",
   "keys": [
-    { "section": "Camera", "key": "bEnable", "default": "false" },
-    { "section": "Dodge", "key": "bAdvancedDodge", "default": "false" },
-    { "section": "Shouts", "key": "bChargeJump", "default": "false" },
-    { "section": "Shouts", "key": "bThuumPool", "default": "false" },
+    { "section": "Camera", "key": "bEnable", "default": "true" },
+    { "section": "Dodge", "key": "bAdvancedDodge", "default": "true" },
+    { "section": "Shouts", "key": "bChargeJump", "default": "true" },
+    { "section": "Shouts", "key": "bThuumPool", "default": "true" },
 
     { "section": "Camera", "key": "iLockMode", "default": "1" },
     { "section": "Camera", "key": "iMaxTargetsToBlend", "default": "3" },
