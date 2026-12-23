@@ -8,8 +8,8 @@
 // the "a graph variable flips at the wrong moment" class (CB-2: bAnimationDriven dropping to 0 mid-
 // attack -> the ice-skate) becomes a log line with a timestamp instead of an eyeballed HUD.
 //
-// Opt-in via [Debug] bRuntimeTrace in settings.ini (renders in the converter's Debug tab, see
-// CB::core::debug::kFlags). ZERO COST WHEN OFF: Sample() is a single atomic load, then returns
+// Opt-in via the debug list entry logs.runtime-trace (the Debug page; debug.json in this folder).
+// ZERO COST WHEN OFF: Sample() is a single atomic load, then returns
 // immediately. Sampling piggybacks the SMF present hook (DebugOverlay), so it needs SKSE Menu
 // Framework present — the same dependency the locomotion HUD already carries.
 //
@@ -23,7 +23,7 @@
 
 namespace CB::core::debug {
 
-    // Read [Debug] bRuntimeTrace; if on, load the watch list from the deployed debug/ probes and open
+    // Read logs.runtime-trace; if on, load the watch list from the deployed debug/ probes and open
     // the log. Call once at kDataLoaded (before CB::core::debug::Install, order-independent). No-op when off.
     void InstallTrace();
 

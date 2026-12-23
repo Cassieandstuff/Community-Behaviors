@@ -358,16 +358,6 @@ namespace CB::core::debug {
           "Free sprinting out of combat",
           "The player's sprint costs no stamina while out of combat; in combat it drains as vanilla's. Followers are "
           "unaffected. AE only. Unproven in game." },
-        { "char_debug_hud", FlagKind::IniBool, "Character", "bDebugHud", false, false,
-          "Character debug HUD",
-          "Draws the player's controller state over the game: the collision shape's capsules (cyan; its box when part of "
-          "it is no capsule), the floor-query rays (green walkable, red steep or "
-          "wall, grey miss), under bPogo the pogo spring from the floating hull down to the floor it stands on (green "
-          "pushing up, blue pulling down, grey at rest; a white cross at the feet), the output, desired and slide (orange) velocity arrows, the stick's direction (yellow arrowhead) and the "
-          "body's facing (white tick) on the ring (needs bMovementModel), the ring and predicted path shaded by support (green "
-          "holds, orange slides, blue airborne), falls "
-          "and jumps included (needs bPredictorObserve), and a text panel (mode, verdict, timers, the movement model's "
-          "speed and cap, the sprint state, iState). Hidden while the game is paused." },
         { "char_predictor", FlagKind::IniBool, "Character", "bPredictorObserve", false, false,
           "Trajectory predictor (observe)",
           "Step 8 of the character controller spec: predict the player's trajectory (1 s ahead) every step and log "
@@ -429,10 +419,6 @@ namespace CB::core::debug {
           "dockWeight the root also travels over dockDuration so the hands land, while the graph drives the actor "
           "(bAnimationDriven / bIsSynced). Characters without foot IK data get no arm solve yet. Logs each character's "
           "arms once. Off = the modifier does nothing. Unproven in game." },
-        { "runtime_trace", FlagKind::IniBool, "Debug", "bRuntimeTrace", false, false,
-          "Runtime graph-variable trace",
-          "Log live behavior-graph variable values (the classes/vars a debug/*.yaml probe names via its "
-          "watch: list) per-frame ON CHANGE to a greppable file." },
         { "float_slots", FlagKind::IniBool, "Debug", "bFloatSlots", false, false,
           "Animation float slots",
           "Log every float slot of the player's skeleton (its name and value, - when no clip writes it) when one changes, "

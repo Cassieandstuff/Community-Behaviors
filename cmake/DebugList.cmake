@@ -19,7 +19,6 @@
 #     each with its label and help.
 # Checks (each fails the build):
 #   - an id twice, across kFlags and every debug.json;
-#   - a round.json id that is not in the list;
 #   - a FlagOn("<id>") or On("<id>") in src/ naming no flag or entry (it would read as off, with only a log line).
 # Tool-free on purpose (no build-time Python), like EmbedEngineRegistry.cmake.
 
@@ -136,8 +135,10 @@ if(_setCount GREATER 0)
     foreach(_i RANGE ${_last})
         string(JSON _id MEMBER "${_round}" set ${_i})
         string(JSON _on GET "${_round}" set "${_id}")
+        # A warning, not a failure: round.json is written for the merged build, where another topic's branch may add the id.
         if(NOT _id IN_LIST _ids)
-            message(FATAL_ERROR "DebugList.cmake: ${ROUND_JSON} sets '${_id}', which is no flag or entry")
+            message(WARNING "DebugList.cmake: ${ROUND_JSON} sets '${_id}', which is no flag or entry in this tree - left out")
+            continue()
         endif()
         if(_on STREQUAL "ON" OR _on STREQUAL "1")
             set(_on true)
