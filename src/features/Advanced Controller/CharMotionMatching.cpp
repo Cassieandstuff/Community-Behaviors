@@ -825,7 +825,7 @@ namespace CB::feature {
                 const_cast<::bhkCharacterController*>(reinterpret_cast<const ::bhkCharacterController*>(cc))->GetLinearVelocityImpl(v);
                 bodyVx = v(0) * kGameUnitsPerHavok, bodyVy = v(1) * kGameUnitsPerHavok;
             }
-            ps::SteadyInputs(m.steady, s, in, std::hypot(bodyVx, bodyVy), dt, io, snap.profile.reverseAngle <= 0.0f);
+            ps::SteadyInputs(m.steady, s, in, std::hypot(bodyVx, bodyVy), dt, io);
             {
                 const ch::motion::Distances d{ ps::PredictStopDistance(s, in, snap.caps, snap.profile, snap.px, snap.py, bodyVx, bodyVy),
                                                ps::PredictPivotDistance(s, in, snap.caps, snap.profile, snap.px, snap.py, bodyVx, bodyVy),

@@ -599,7 +599,7 @@ namespace CB::feature::controller::rail {
             constexpr float kSquare = 0.5f;
             s.was = 0, s.outSince = -1.0;
             if (!s.pushing || next) return;
-            const auto steady = [&] { in.carve = false, in.carveDir = 0, in.stickRate = 0.0f, in.snap = false; };
+            const auto steady = [&] { in.carve = false, in.stickRate = 0.0f, in.snap = false; };
             const lc::RailWish wish = lc::ReadRail(rail, at, true, s.stick, 0, {}, Reach(s.speed));
             if (wish.kind == lc::RailWish::Kind::Along && wish.early) {
                 steady();
@@ -623,7 +623,7 @@ namespace CB::feature::controller::rail {
         else if (s.outSince < 0.0) s.outSince = Now();
         if (wish.kind == lc::RailWish::Kind::None) return;
         /// @note The rail turns the stick, not her: none of what reads how the stick itself moves applies.
-        in.carve = false, in.carveDir = 0, in.stickRate = 0.0f, in.snap = false;
+        in.carve = false, in.stickRate = 0.0f, in.snap = false;
         if (wish.kind == lc::RailWish::Kind::Out) {
             in.turnInPlace = true;
             return;

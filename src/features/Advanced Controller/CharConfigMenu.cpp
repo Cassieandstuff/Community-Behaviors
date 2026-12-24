@@ -24,6 +24,7 @@
 
 #include <features/Advanced Dodge/Dodge.h>
 #include <features/Advanced Input/Input.h>
+#include <features/Advanced Input/History.h>
 #include <features/Advanced Input/Timeline.h>
 #include "features/Hand IK/HandIk.h"
 #include <features/Camera/CameraLock.h>
@@ -179,6 +180,8 @@ namespace CB::feature::controller::config {
                                   "at once; Save keeps them in player.ini, which no update replaces. Advanced Dodge is on the Settings page.");
             ImGuiMCP::Text("Last: %s", dodge::Status().c_str());
             ImGuiMCP::Text("Timeline: %s", input::TimelineStatus().c_str());
+            ImGuiMCP::TextWrapped("History: %s", input::HistoryStatus().c_str());
+            ImGuiMCP::Text("Every actor: %s", input::ActorHistoryStatus().c_str());
             ImGuiMCP::Separator();
 
             dodge::Settings s       = dodge::Current();
