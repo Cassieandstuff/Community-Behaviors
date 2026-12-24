@@ -62,8 +62,18 @@ namespace CB::platform::world {
         hky::physics::Transform root;
         Motion                  motion = Motion::Fixed;
         std::uint8_t            layer  = 0;    ///< the collision layer
+        /// @brief The hkpWorld. Inside BodyAdded it is alive, and so is the bhkWorld that owns it, so bhkWorldLock(world) works; outside it,
+        ///        only a key.
         WorldKey                world  = nullptr;
-        const void*             entity = nullptr;   ///< the hkpEntity; valid only until this body's BodyRemoved
+        /// @brief The hkpEntity. Inside BodyAdded it is alive: the hook holds a Havok reference on it, its world and the world's bhkWorld from
+        ///        the copy until every listener's BodyAdded has returned, and drops them on the main thread (a last release frees through the
+        ///        thread's hkMemoryRouter, which the delivery thread has none of).
+        /// @note  BodyAdded comes only while the body is still in its world as the hook knows it; one removed before it is never delivered,
+        ///        nor its later events. It can still be removed during BodyAdded: read it under the world's lock, and its BodyRemoved comes
+        ///        next. An entity or world read in from packfile data isn't reference counted, so the hook can't hold it, and that body is
+        ///        never delivered.
+        /// @warning Valid only inside BodyAdded. Never keep it, or add or remove a reference on it.
+        const void*             entity = nullptr;
     };
 
     /// @brief What a consumer hears. Every method has an empty default.

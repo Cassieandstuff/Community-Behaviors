@@ -92,6 +92,27 @@ namespace CB::platform::world {
             return { { t.translate.x, t.translate.y, t.translate.z }, q, t.scale };
         }
 
+        /// @brief What keeps an added body's entity and world alive until every listener's BodyAdded has returned: a Havok reference on the
+        ///        entity and on its hkpWorld, and one on the bhkWorld that owns that world (bhkWorldLock reads it through the hkpWorld).
+        /// @note  Raw pointers on purpose, never NiPointer or a destructor: the last release frees through the calling thread's
+        ///        hkMemoryRouter (the delivery thread has none: TlsGetValue of its index is null there), so every hold is dropped by Let, on
+        ///        the main thread. Taken in Snap, under the world's lock. A hold with no entity holds nothing.
+        struct Hold {
+            const ::hkpEntity* entity = nullptr;
+            const ::hkpWorld*  world  = nullptr;
+            RE::NiRefObject*   owner  = nullptr;
+        };
+
+        /// @brief Drops a hold on the main thread: the entity first, then its world, then the world's owner, so nothing outlives what it
+        ///        points into.
+        void Let(Hold& h)
+        {
+            if (h.entity) h.entity->removeReference();
+            if (h.world) h.world->removeReference();
+            if (h.owner) h.owner->DecRefCount();
+            h = {};
+        }
+
         Motion MotionOf(const ::hkpEntity& e)
         {
             switch (static_cast<const ::hkpRigidBody&>(e).getMotionType()) {
@@ -113,6 +134,7 @@ namespace CB::platform::world {
             Body                          body;
             RE::NiPointer<RE::NiAVObject> node;
             WorldKey                      world = nullptr;
+            Hold                          hold;
         };
 
         /// @brief What the delivery thread hands the listeners.
@@ -124,6 +146,7 @@ namespace CB::platform::world {
             bool                awake  = false;
             std::vector<BodyId> ids;
             CellInfo            cell;
+            Hold                hold;   ///< an Added event's, dropped on the main thread once every listener has heard it
         };
 
         /// @brief The bodies the callbacks have reported, and what they left for the main thread.
@@ -166,6 +189,7 @@ namespace CB::platform::world {
             std::mutex              lock;
             std::condition_variable wake;
             std::deque<Event>       events;
+            std::vector<Hold>       heard;   ///< the holds of the Added events every listener has heard, for the main thread to drop
         };
 
         /// @brief The main thread's own state.
@@ -183,6 +207,7 @@ namespace CB::platform::world {
                 bool                          held  = false;   ///< waiting for its cell's CellAttached
                 double                        since = 0.0;
                 std::vector<Raw>              later;           ///< its events while held, in order
+                Hold                          hold;            ///< until it goes out, when its Added event takes it
             };
             bool                                                         started = false, inert = false;
             std::unordered_map<const ::hkpWorld*, ::bhkWorld*>          worlds;     ///< the worlds our listeners are on
@@ -245,6 +270,19 @@ namespace CB::platform::world {
             if (!fresh) return;
             it->second = { ++s.serial, w, b.motion };
             b.id = r.id = it->second.id;
+            /// @note addReference and removeReference take Havok's own reference lock (a critical section) while its lock mode is 1, which
+            ///       hkCpuJobThreadPool's constructor sets (AE 1.6.1170: addReference 0x140a882e0, removeReference 0x140a883a0, the pool
+            ///       0x140f1ef10; 1.7.104's addReference 0x140aa26b0 is the same code), so they are safe on any thread. The world's lock keeps
+            ///       the entity in the world while the hold is taken.
+            ///       An entity or world read in from packfile data (m_memSizeAndFlags 0) is not reference counted (addReference returns at
+            ///       once for it): its life is its data's, which the hook cannot hold, so its hold stays empty and the body is never delivered.
+            auto* const owner = reinterpret_cast<RE::NiRefObject*>(static_cast<::ahkpWorld*>(w)->m_bhkWorld);
+            if (e->m_memSizeAndFlags != 0 && w->m_memSizeAndFlags != 0 && owner) {
+                e->addReference();
+                w->addReference();
+                owner->IncRefCount();
+                r.hold = { e, w, owner };
+            }
             s.inbox.push_back(std::move(r));
         }
 
@@ -381,10 +419,22 @@ namespace CB::platform::world {
             q.events.push_back(std::move(e));
         }
 
+        /// @brief Whether a body is still in its world as the hook knows it: not removed, its world not deleted, its interior not let go.
+        /// @note  A body still known when BodyAdded starts can be removed during it: its hold keeps the entity and world readable, and its
+        ///        BodyRemoved comes next.
+        bool Known(const Body& b)
+        {
+            Entities&        s = E();
+            std::scoped_lock lock(s.lock);
+            const auto       it = s.known.find(static_cast<const ::hkpEntity*>(b.entity));
+            return it != s.known.end() && it->second.id == b.id;
+        }
+
         void Deliver()
         {
             ::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-            Queue& q = Q();
+            Queue&                     q = Q();
+            std::unordered_set<BodyId> skipped;   ///< bodies whose BodyAdded was skipped: their later events are dropped, their Removed too
             for (;;) {
                 std::deque<Event> batch;
                 {
@@ -392,7 +442,19 @@ namespace CB::platform::world {
                     q.wake.wait(lock, [&] { return !q.events.empty(); });
                     batch.swap(q.events);
                 }
-                for (const Event& e : batch)
+                std::vector<Hold> heard;
+                for (Event& e : batch) {
+                    if (e.kind == Event::Kind::Added && (!e.hold.entity || !Known(e.body))) {
+                        if (e.hold.entity) heard.push_back(std::exchange(e.hold, {}));
+                        skipped.insert(e.body.id);
+                        continue;
+                    }
+                    if (e.kind == Event::Kind::Removed && skipped.erase(e.id)) continue;
+                    if (e.kind == Event::Kind::MotionChanged && skipped.contains(e.id)) continue;
+                    if (e.kind == Event::Kind::Awake && !skipped.empty()) {
+                        std::erase_if(e.ids, [&](BodyId id) { return skipped.contains(id); });
+                        if (e.ids.empty()) continue;
+                    }
                     for (Listener* l : Listeners()) {
                         switch (e.kind) {
                         case Event::Kind::Added:         l->BodyAdded(e.body); break;
@@ -403,7 +465,24 @@ namespace CB::platform::world {
                         case Event::Kind::Detaching:     l->CellDetaching(e.cell); break;
                         }
                     }
+                    if (e.kind == Event::Kind::Added) heard.push_back(std::exchange(e.hold, {}));
+                }
+                if (heard.empty()) continue;
+                std::scoped_lock lock(q.lock);
+                q.heard.insert(q.heard.end(), heard.begin(), heard.end());
             }
+        }
+
+        /// @brief Drops the holds the listeners are done with, on the main thread.
+        void LetHeard()
+        {
+            std::vector<Hold> heard;
+            {
+                Queue&           q = Q();
+                std::scoped_lock lock(q.lock);
+                heard.swap(q.heard);
+            }
+            for (Hold& h : heard) Let(h);
         }
 
         /// @brief Joins `bw`'s world: our listeners on, under its write lock (Bethesda's own pattern for its listeners), and every body already
@@ -528,6 +607,7 @@ namespace CB::platform::world {
             Event e;
             e.kind = Event::Kind::Added;
             e.body = rec.body;
+            e.hold = std::exchange(rec.hold, {});
             Push(std::move(e));
             std::vector<Raw> later = std::exchange(rec.later, {});
             for (Raw& raw : later) Handle(m, std::move(raw), now);
@@ -578,6 +658,7 @@ namespace CB::platform::world {
                 rec.body      = std::move(r.body);
                 rec.node      = std::move(r.node);
                 rec.awake     = r.awake;
+                rec.hold      = r.hold;
                 rec.since     = now;
                 rec.body.cell = CellFor(m, rec.body);
                 Main::Rec& slot = m.recs[r.id] = std::move(rec);
@@ -595,6 +676,7 @@ namespace CB::platform::world {
                     e.id   = r.id;
                     Push(std::move(e));
                 }
+                Let(it->second.hold);
                 m.recs.erase(it);
                 break;
             }
@@ -760,7 +842,7 @@ namespace CB::platform::world {
             if (m.inert) return;
             if (!m.started) {
                 Closed().store(true);
-                if (core::debug::FlagOn("tests.world")) {
+                if (core::debug::On("tests.world")) {
                     Test() = new TestLog;
                     Listeners().push_back(Test());
                 }
@@ -819,6 +901,7 @@ namespace CB::platform::world {
 
             ReadChains(m);
             LogChains(m, now);
+            LetHeard();
             Q().wake.notify_one();
         }
 
