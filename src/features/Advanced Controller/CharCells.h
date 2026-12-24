@@ -12,7 +12,8 @@
 /// @note  `[Performance] iNavWorkers` (the Settings page; default 2, at most iMaxThreads): the builder's workers, at BELOW_NORMAL.
 /// @note  Bodies count at rest only: a reference's fixed bodies are one copy, placed by its root; a keyframed or dynamic body is a copy of
 ///        its own, read where it comes to rest. What moves without resting is round 4's.
-/// @note  Until D1c, our own tiles go into a navmesh of their own (Tiles), beside the height field's, so one run can compare the two.
+/// @note  Until D1c, our own tiles go into a navmesh of their own (Tiles), with the game's floor under them, beside the height field's,
+///        so one run can compare the two.
 
 namespace CB::feature::controller::cells {
 
@@ -26,5 +27,12 @@ namespace CB::feature::controller::cells {
     std::shared_ptr<const hky::nav::NavWorld> Tiles();
     /// @brief What answered later (a bake read, a cell's land) is in: the cells waiting are asked again now, not after their retry.
     void SourcesChanged();
+
+    /// @brief The navmesh a way from `from` to `to` is asked of: ours (Tiles) when both ends lie in cells built with something placed in
+    ///        them, else `old` (the height field's, until D1c). Any thread.
+    std::shared_ptr<const hky::nav::NavWorld> RouteWorld(const hky::physics::Vec3& from, const hky::physics::Vec3& to, std::shared_ptr<const hky::nav::NavWorld> old);
+
+    /// @brief The cell's navmeshes as they are now, copied (the game's own floor, for NavWorld::AddCell). Main thread only.
+    hky::nav::CellSource NavmeshesOf(RE::TESObjectCELL& cell);
 
 }  // namespace CB::feature::controller::cells

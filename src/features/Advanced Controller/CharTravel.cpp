@@ -2,6 +2,8 @@
 
 #include "CharTravel.h"
 
+#include "CharCells.h"
+
 #include "CharGraph.h"
 #include "CharHands.h"
 #include "CharHang.h"
@@ -227,8 +229,10 @@ namespace CB::feature::controller::travel {
         /// @brief A way over our own tiles, as parts; none when they have no tile, no way all the way, or a link that cannot be made into parts.
         std::optional<lc::PathParts> OurWay(const nodes::World& world, const lc::WayAsk& ask)
         {
-            if (!g_ours.load(std::memory_order_relaxed) || !world.own || !ask.spot) return std::nullopt;
-            const hky::nav::PathResult path = world.own->FindPath(ask.feet, *ask.spot);
+            if (!g_ours.load(std::memory_order_relaxed) || !ask.spot) return std::nullopt;
+            const auto own = cells::RouteWorld(ask.feet, *ask.spot, world.own);
+            if (!own) return std::nullopt;
+            const hky::nav::PathResult path = own->FindPath(ask.feet, *ask.spot);
             if (!path.complete || path.corners.size() < 2) return std::nullopt;
             /// @note Complete is to the polygon the spot was put on, which may be a floor under it (a roof's foot, for a climb by holds
             ///       asked here): a way counts only as far as it ends where a landing would.

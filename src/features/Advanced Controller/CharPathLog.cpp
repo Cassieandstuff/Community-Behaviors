@@ -1,5 +1,6 @@
 #include "PCH.h"
 
+#include "CharCells.h"
 #include "CharNodes.h"
 #include "CharTravel.h"
 #include "features/Sequence/SequenceModifier.h"
@@ -191,9 +192,10 @@ namespace CB::feature::controller::pathlog {
             /// @note A "nearest point" request leaves its goal at FLT_MAX: there is no place to ask ours for.
             if (!std::isfinite(b.x) || std::fabs(b.x) > 1.0e7f || std::fabs(b.y) > 1.0e7f) return;
             const auto world = nodes::Known();
-            if (!world || !world->own) return;
+            const auto own   = cells::RouteWorld({ a.x, a.y, a.z }, { b.x, b.y, b.z }, world ? world->own : nullptr);
+            if (!own) return;
             constexpr float kCell = 4096.0f;
-            const auto      has   = [&](const RE::NiPoint3& p) { return world->own->HasCell(static_cast<int>(std::floor(p.x / kCell)), static_cast<int>(std::floor(p.y / kCell))); };
+            const auto      has   = [&](const RE::NiPoint3& p) { return own->HasCell(static_cast<int>(std::floor(p.x / kCell)), static_cast<int>(std::floor(p.y / kCell))); };
             if (!has(a) || !has(b)) return;
 
             std::vector<hky::nav::Vec3> theirs;
@@ -205,7 +207,7 @@ namespace CB::feature::controller::pathlog {
             /// @note Its own costs and rooms, so the comparison is of the ways ours would give it; every link kind, to see where links lead.
             hky::nav::NavQuery any = who.query;
             any.links              = hky::nav::kAllLinkKinds;
-            const hky::nav::PathResult ours = world->own->FindPath({ a.x, a.y, a.z }, { b.x, b.y, b.z }, { 64.0f, 64.0f, 128.0f }, any);
+            const hky::nav::PathResult ours = own->FindPath({ a.x, a.y, a.z }, { b.x, b.y, b.z }, { 64.0f, 64.0f, 128.0f }, any);
             const double             ms   = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 
             const bool  theirsWhole = built && !path.bIncompletePath && !theirs.empty();
@@ -333,14 +335,16 @@ namespace CB::feature::controller::pathlog {
             const RE::NiPoint3 a     = who->stood ? RE::NiPoint3{ who->stood->x, who->stood->y, who->stood->z } : virt[from].location.location;
             const RE::NiPoint3 b     = who->goal ? RE::NiPoint3{ who->goal->x, who->goal->y, who->goal->z } : virt[to].location.location;
             const auto          world = nodes::Known();
+            /// @note Our cells' navmesh where both ends are in cells built (master plan round 3), else the height field's, until D1c.
+            const auto          own   = cells::RouteWorld({ a.x, a.y, a.z }, { b.x, b.y, b.z }, world ? world->own : nullptr);
             RE::NavMeshInfoMap* map   = InfoMap();
-            if (!world || !world->own) return g_passes.Count(&Passes::offTiles), next(builder, from, to);
+            if (!own) return g_passes.Count(&Passes::offTiles), next(builder, from, to);
             if (!map) return g_passes.Count(&Passes::noMap), next(builder, from, to);
             constexpr float kCell = 4096.0f;
-            const auto      has   = [&](const RE::NiPoint3& p) { return world->own->HasCell(static_cast<int>(std::floor(p.x / kCell)), static_cast<int>(std::floor(p.y / kCell))); };
+            const auto      has   = [&](const RE::NiPoint3& p) { return own->HasCell(static_cast<int>(std::floor(p.x / kCell)), static_cast<int>(std::floor(p.y / kCell))); };
             if (!has(a) || !has(b)) return g_passes.Count(&Passes::offTiles), next(builder, from, to);
             /// @note Its body's own ask (QueryOf): the links its graph listens for and no others (8c-3, stage c), its costs, its rooms.
-            const hky::nav::PathResult ours = world->own->FindPath({ a.x, a.y, a.z }, { b.x, b.y, b.z }, { 64.0f, 64.0f, 128.0f }, who->query);
+            const hky::nav::PathResult ours = own->FindPath({ a.x, a.y, a.z }, { b.x, b.y, b.z }, { 64.0f, 64.0f, 128.0f }, who->query);
             if (!ours.complete || ours.corners.size() < 2 || ours.on.size() != ours.corners.size())
                 return g_passes.Count(&Passes::oursNotWhole), next(builder, from, to);
             for (const auto& v : ours.via)
@@ -516,11 +520,12 @@ namespace CB::feature::controller::pathlog {
             const RE::NiPoint3 a = asked->start.location.location, b = asked->goal.location.location;
             if (!std::isfinite(b.x) || std::fabs(b.x) > 1.0e7f || std::fabs(b.y) > 1.0e7f) return std::nullopt;
             const auto          world = nodes::Known();
+            const auto          own   = cells::RouteWorld({ a.x, a.y, a.z }, { b.x, b.y, b.z }, world ? world->own : nullptr);
             RE::NavMeshInfoMap* map   = InfoMap();
-            if (!world || !world->own || !map) return std::nullopt;
+            if (!own || !map) return std::nullopt;
             constexpr float kCell = 4096.0f;
-            if (!world->own->HasCell(static_cast<int>(std::floor(a.x / kCell)), static_cast<int>(std::floor(a.y / kCell)))) return std::nullopt;
-            const hky::nav::PathResult ours = world->own->FindPath({ a.x, a.y, a.z }, { b.x, b.y, b.z }, { 64.0f, 64.0f, 128.0f }, query);
+            if (!own->HasCell(static_cast<int>(std::floor(a.x / kCell)), static_cast<int>(std::floor(a.y / kCell)))) return std::nullopt;
+            const hky::nav::PathResult ours = own->FindPath({ a.x, a.y, a.z }, { b.x, b.y, b.z }, { 64.0f, 64.0f, 128.0f }, query);
             /// @note Only a whole way: ours then writes the path from where it stands. A part way would have the engine plan from a floor
             ///       ours cannot lead to (Lydia 2026-12-19: asked from 1000 below and 750 away, the end of a way that went nowhere).
             /// @note The decision is HKY's (nav::PlanRequest), so the follower sim offline makes the same one; here it is applied.
@@ -663,11 +668,12 @@ namespace CB::feature::controller::pathlog {
         {
             FloorCheck check{ std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(), at, to };
             const auto world = nodes::Known();
-            if (!world || !world->own) return check;
+            const auto own   = cells::RouteWorld({ at.x, at.y, at.z }, { to.x, to.y, to.z }, world ? world->own : nullptr);
+            if (!own) return check;
             constexpr float kCell = 4096.0f;
-            const auto      has   = [&](const RE::NiPoint3& p) { return world->own->HasCell(static_cast<int>(std::floor(p.x / kCell)), static_cast<int>(std::floor(p.y / kCell))); };
+            const auto      has   = [&](const RE::NiPoint3& p) { return own->HasCell(static_cast<int>(std::floor(p.x / kCell)), static_cast<int>(std::floor(p.y / kCell))); };
             if (!has(at) || !has(to)) return check;
-            const hky::nav::PathResult  ours = world->own->FindPath({ at.x, at.y, at.z }, { to.x, to.y, to.z }, { 64.0f, 64.0f, 128.0f }, QueryOf(actor));
+            const hky::nav::PathResult  ours = own->FindPath({ at.x, at.y, at.z }, { to.x, to.y, to.z }, { 64.0f, 64.0f, 128.0f }, QueryOf(actor));
             const hky::nav::RequestPlan plan = hky::nav::PlanRequest(ours);
             /// @note Off her floor: our whole way takes a link, or ends on our layer from a start on the game's floor. Both on our layer
             ///       with no link between (beside him on the roof) is her floor.

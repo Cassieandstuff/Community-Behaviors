@@ -67,6 +67,15 @@ namespace CB::feature::controller::cells {
                 for (auto& t : threads) t.join();
             }
             hky::exec::Loop loop;
+            /// @brief One job on a worker, not waited for.
+            void Submit(std::function<void()> job)
+            {
+                {
+                    std::lock_guard lock(m);
+                    jobs.push_back(std::move(job));
+                }
+                cv.notify_one();
+            }
 
         private:
             /// @note One job a worker, each its worker index for the call, taking ranges from one counter; the caller waits for all.
@@ -213,6 +222,16 @@ namespace CB::feature::controller::cells {
                 const lc::NavCellKey key = KeyOfInfo(cell);
                 s.keyOf[cell.cell]       = key;
                 s.cells->Attach(key);
+                /// @note The game's own floor first, copied here (the main thread's), added on a worker: our tile joins it by seams.
+                if (!cell.interior)
+                    if (auto* form = RE::TESForm::LookupByID<RE::TESObjectCELL>(cell.cell)) {
+                        hn::CellSource source = NavmeshesOf(*form);
+                        source.x = cell.x, source.y = cell.y;
+                        s.pool->Submit([tiles = s.tiles, source = std::move(source)] {
+                            hn::TileReport r;
+                            tiles->AddCell(source, &r);
+                        });
+                    }
                 if (const auto* player = RE::PlayerCharacter::GetSingleton()) {
                     const RE::NiPoint3 p = player->GetPosition();
                     s.cells->Focus({ p.x, p.y, p.z });
@@ -336,6 +355,37 @@ namespace CB::feature::controller::cells {
         State& s = S();
         std::lock_guard lock(s.lock);
         return s.tiles;
+    }
+
+    std::shared_ptr<const hn::NavWorld> RouteWorld(const ph::Vec3& from, const ph::Vec3& to, std::shared_ptr<const hn::NavWorld> old)
+    {
+        /// @note Built with nothing placed (its sources answered none) is no graph of ours yet: the old one answers there.
+        const auto built = [](const ph::Vec3& p) {
+            const auto b = Built(world::CellAt(p));
+            return b && b->place && !b->place->Placed().empty();
+        };
+        const auto ours = Tiles();
+        return ours && built(from) && built(to) ? ours : std::move(old);
+    }
+
+    hn::CellSource NavmeshesOf(RE::TESObjectCELL& cell)
+    {
+        hn::CellSource          out;
+        const RE::NavMeshArray* array = cell.GetRuntimeData().navMeshes;
+        if (!array) return out;
+        for (const auto& ptr : array->navMeshes) {
+            const RE::NavMesh* nav = ptr.get();
+            if (!nav) continue;
+            hn::SourceMesh m;
+            m.id      = nav->GetFormID();
+            m.deleted = nav->IsDeleted();
+            m.vertices.reserve(nav->vertices.size());
+            for (const RE::BSNavmeshVertex& v : nav->vertices) m.vertices.push_back({ v.location.x, v.location.y, v.location.z });
+            m.triangles.reserve(nav->triangles.size());
+            for (const RE::BSNavmeshTriangle& t : nav->triangles) m.triangles.push_back({ { t.vertices[0], t.vertices[1], t.vertices[2] }, t.triangleFlags.underlying() });
+            out.meshes.push_back(std::move(m));
+        }
+        return out;
     }
 
     void SourcesChanged()

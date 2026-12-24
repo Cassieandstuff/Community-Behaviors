@@ -2,6 +2,8 @@
 
 #include "CharClimbRules.h"
 #include "CharNodes.h"
+
+#include "CharCells.h"
 #include "CharTravel.h"
 #include "CharDebugHud.h"
 #include "CharHang.h"
@@ -155,20 +157,9 @@ namespace CB::feature::controller::nodes {
         /// @brief The cell's navmeshes, copied as they are now, and the box they span.
         void CopyNavmeshes(RE::TESObjectCELL& cell, Seen& out)
         {
-            const RE::NavMeshArray* array = cell.GetRuntimeData().navMeshes;
-            if (!array) return;
-            bool any = false;
-            for (const auto& ptr : array->navMeshes) {
-                const RE::NavMesh* nav = ptr.get();
-                if (!nav) continue;
-                hn::SourceMesh m;
-                m.id      = nav->GetFormID();
-                m.deleted = nav->IsDeleted();
-                m.vertices.reserve(nav->vertices.size());
-                for (const RE::BSNavmeshVertex& v : nav->vertices) m.vertices.push_back({ v.location.x, v.location.y, v.location.z });
-                m.triangles.reserve(nav->triangles.size());
-                for (const RE::BSNavmeshTriangle& t : nav->triangles)
-                    m.triangles.push_back({ { t.vertices[0], t.vertices[1], t.vertices[2] }, t.triangleFlags.underlying() });
+            hn::CellSource copied = cells::NavmeshesOf(cell);
+            bool           any    = false;
+            for (hn::SourceMesh& m : copied.meshes) {
                 if (!m.deleted)
                     for (const auto& v : m.vertices) {
                         if (v.z < -30000.0f) continue;
