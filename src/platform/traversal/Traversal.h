@@ -48,6 +48,13 @@ namespace CB::platform::traversal {
     /// @brief Said, from a worker, whenever something answered `later` is in (a model read or made, a field's land read).
     void OnSourcesChanged(std::function<void()> fn);
 
+    /// @brief Lets go of the models nobody holds past settings.ini [Traversal] iModelCacheMB, the least recently asked first
+    ///        (ModelProvider::Trim). Call it after letting go of many at once (a build done): a model's arrival trims too, but no
+    ///        other let-go does. Thread-safe.
+    void TrimModels();
+    /// @brief The bytes the models nobody else holds take, kept for a later ask (ModelProvider::KeptBytes). Thread-safe.
+    std::size_t ModelsKeptBytes();
+
     namespace detail {
         /// @brief Calls OnSourcesChanged's function: the models' and the fields' halves both say so.
         void SourcesChangedNow();

@@ -219,6 +219,10 @@ namespace CB::platform::traversal {
         [[maybe_unused]] const bool g_subscribed = wd::Subscribe(&g_listener);
     }  // namespace
 
+    void TrimModels() { S().provider.Trim(); }
+
+    std::size_t ModelsKeptBytes() { return S().provider.KeptBytes(); }
+
     ModelAnswer ModelFor(std::string_view model, std::string_view part, float weight)
     {
         Start();
