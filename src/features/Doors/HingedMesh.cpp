@@ -162,27 +162,42 @@ namespace CB::feature::doors {
             return body && body->getStoredDynamicMotion();
         }
 
-        /// @brief Add the two guessed handles under `panel`, unless the mesh brought its own.
-        void AddHandles(RE::NiNode& panel, const Box& box, const loc::DoorHinge& hinge)
+        /// @return a mesh's own handle at `at` as a grip: facing along the panel's thinnest axis, away from its middle.
+        loc::DoorGrip OwnGrip(const RE::NiPoint3& at, const std::array<float, 3>& lo, const std::array<float, 3>& hi)
         {
-            for (const auto& child : panel.GetChildren())
-                if (child && std::string_view(child->name.c_str()).starts_with(kHandlePrefix)) return;
+            int thin = 0;
+            for (int i = 1; i < 3; ++i)
+                if (hi[i] - lo[i] < hi[thin] - lo[thin]) thin = i;
+            loc::DoorGrip grip{ { at.x, at.y, at.z }, {} };
+            grip.out[thin] = grip.at[thin] >= (lo[thin] + hi[thin]) * 0.5f ? 1.0f : -1.0f;
+            return grip;
+        }
 
+        /// @brief Add the two guessed handles under `panel`, unless the mesh brought its own.
+        /// @return the handles as grips, the mesh's own or the guessed ones; empty when there are none.
+        std::vector<loc::DoorGrip> AddHandles(RE::NiNode& panel, const Box& box, const loc::DoorHinge& hinge)
+        {
             const float                toGame = RE::bhkWorld::GetWorldScaleInverse();
             std::array<float, 3>       lo, hi;
             for (int i = 0; i < 3; ++i) lo[i] = box.min[i] * toGame, hi[i] = box.max[i] * toGame;
+            std::vector<loc::DoorGrip> own;
+            for (const auto& child : panel.GetChildren())
+                if (child && std::string_view(child->name.c_str()).starts_with(kHandlePrefix)) own.push_back(OwnGrip(child->local.translate, lo, hi));
+            if (!own.empty()) return own;
+
             /// @note The test mesh's panel and its parent share an upright axis, so the parent's axis serves in the panel's space.
             const auto grips = loc::GuessGrips(lo, hi, hinge.axis);
-            if (!grips) return;
+            if (!grips) return {};
             constexpr std::array<std::string_view, 2> kNames{ "Front", "Back" };
             for (std::size_t i = 0; i < grips->size(); ++i) {
                 RE::NiNode* handle = RE::NiNode::Create(0);
-                if (!handle) return;
+                if (!handle) return { grips->begin(), grips->begin() + static_cast<std::ptrdiff_t>(i) };
                 const auto& at          = (*grips)[i].at;
                 handle->name            = RE::BSFixedString(std::string(kHandlePrefix) + std::string(kNames[i]));
                 handle->local.translate = { at[0], at[1], at[2] };
                 panel.AttachChild(handle, true);
             }
+            return { grips->begin(), grips->end() };
         }
 
         /// @brief Make the model a hinged door, or leave it exactly as it loaded.
@@ -218,7 +233,7 @@ namespace CB::feature::doors {
                 LOG_ERROR("[doors] {}: panel '{}' took no mass; left as it is", key, mesh->panel);
                 return;
             }
-            AddHandles(*panel, *box, mesh->hinge);
+            mesh->grips = AddHandles(*panel, *box, mesh->hinge);
             /// @note With no controller manager the engine's toggle only flips the open state (Door.h), and nothing else turns
             ///       the panel.
             root.controllers = nullptr;

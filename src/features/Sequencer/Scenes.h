@@ -4,6 +4,7 @@
 
 #include <hky/compile/SharedBehaviors.h>
 #include <hky/locomotion/SceneMarks.h>
+#include <hky/locomotion/Sequence.h>
 
 #include <cstdint>
 #include <optional>
@@ -39,15 +40,23 @@ namespace CB::feature::sequencer {
         /// @brief Set for a member with no graph (a physical door): its world transform, which is also its mark's place.
         ///        It is in the scene from the start, already on its mark (identity), and gets no route variable or event.
         std::optional<hky::locomotion::Bone> placed;
+        /// @brief An actor's fields beyond the route, sent in its packet (`side`, `handle`), named as the listener's fields.
+        std::vector<std::pair<std::string, hky::locomotion::SeqValue>> fields;
     };
 
-    /// @brief Start a scene: every member with a graph has its route variable set to `route` and gets `shared.enterEvent`,
-    ///        the lead first, and the actors that are not the lead are put under animation (graph bIsSynced, controller
-    ///        kNoSim, as the engine's paired start).
-    /// @return false, with nothing left changed, when a member is already in a scene or no member has a graph; false when
-    ///         a member's graph refuses the enter event, after the scene was ended for the others (they get the abort event).
-    /// @pre    The game thread; `shared.routeVariable` set.
-    bool StartScene(const std::vector<SceneMember>& members, const hky::compile::SharedBehavior& shared, std::int32_t route);
+    /// @brief The field every actor's packet carries: the category's route value. The listener maps it to the route variable.
+    inline constexpr std::string_view kRouteField = "route";
+
+    /// @brief Start a scene of `category`, the lead first; the actors that are not the lead are put under animation (graph
+    ///        bIsSynced, controller kNoSim, as the engine's paired start). With a listener (`shared.listener`), an actor is
+    ///        posted a one-step packet on its channel: kind `category`, the route (kRouteField) and its own fields; a reply
+    ///        that it failed ends the scene for all. A graph member without one (an object's graph) has its route variable
+    ///        set and gets `shared.enterEvent`.
+    /// @return false, with nothing left changed, when `category` has no route, a member is already in a scene or no member
+    ///         has a graph; false when an actor does not listen for `category` or a graph refuses the enter event, after the
+    ///         scene was ended for the others (they get the abort event).
+    /// @pre    The game thread.
+    bool StartScene(const std::vector<SceneMember>& members, const hky::compile::SharedBehavior& shared, std::string_view category);
 
     /// @brief `ref`'s cluster activated, standing at `worldNow`.
     /// @return whether `ref` is in a scene that has not ended (false: it plays alone).

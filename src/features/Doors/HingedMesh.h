@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 /// @file
 /// @brief Door meshes turned into hinged ones as the game loads them (physics_doors). Once per mesh file, on the shared
@@ -24,6 +25,8 @@ namespace CB::feature::doors {
     struct HingedMesh {
         std::string               panel;   ///< the node that turns
         hky::locomotion::DoorHinge hinge;
+        /// @brief Its handles in the panel's space, game units: the mesh's own, or the two guessed ones.
+        std::vector<hky::locomotion::DoorGrip> grips;
     };
 
     /// @return the hinge of the mesh at `modelPath` (a form's model, with or without Meshes), null when it was not made one.
