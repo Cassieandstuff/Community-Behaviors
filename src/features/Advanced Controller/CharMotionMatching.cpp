@@ -264,6 +264,7 @@ namespace CB::feature {
         /// @brief When the last switch was chosen (steady_clock ticks; 0 = none yet), for Describe.
         std::atomic<Clock::rep> g_lastSwitch{ 0 };
         std::atomic<int>   g_logs{ 0 };
+        std::atomic<std::uint32_t> g_plays{ 0 };   ///< Playing::play
         bool LogBudget() { return g_logs.fetch_add(1, std::memory_order_relaxed) < 400; }
 
         /// @brief The searches' biased costs since the last report: the best candidate's and the playing row's.
@@ -625,6 +626,7 @@ namespace CB::feature {
             float              liveFor = 0.0f;
             int                pushed = -1;     ///< the foot she last stood on alone, as LastDown has it: the one that pushed her off
             std::uint32_t      windupClipGen = 0;   ///< the jump wind-up (ch::takeoff::Generation) the playing clip was switched to for
+            std::uint32_t      play = 0;            ///< Playing::play of the last pick, which shows an update later
             bool               airbornePick  = false;   ///< the pick was made with the chooser airborne, as it still is
         };
         constexpr float  kDatabaseRetry = 1.0f;   ///< seconds between asking for a database not built yet
@@ -657,6 +659,7 @@ namespace CB::feature {
             to.before        = from.before;
             to.windupClipGen = from.windupClipGen;
             to.airbornePick  = from.airbornePick;
+            to.play          = from.play;
             to.pushed        = from.pushed;
             to.fromClip = from.fromClip, to.fromTime = from.fromTime, to.fromFor = from.fromFor;
         }
@@ -748,6 +751,7 @@ namespace CB::feature {
             ///        entered last owns what she shows, the other's writes are passed over (Owns).
             Clock::time_point shownSince{};
             bool              shownTraversal = false;
+            std::uint32_t     shownPlay = 0;   ///< Playing::play
             /// @brief What the graph shows, the frame's own (MatchStep::nextClip, nextTime), and how its root went to get there.
             Playback          drawn;
             const Database*   drawnDb = nullptr;
@@ -1963,6 +1967,12 @@ namespace CB::feature {
             ch::hud::Publish(h);
         };
         if (step.searched && isPlayer) report();
+        /// @note A move that begins in the clip she is in already shows at once: nothing is switched.
+        if (step.taken.id && !step.switched) s.play = ++g_plays;
+        const std::uint32_t showing = s.play;
+        if (step.switched) s.play = ++g_plays;
+        /// @brief Whether `clip` carries her body, as a step's does: its travel is hers, and nothing is made good or held against it.
+        const auto carries = [&](int clip) { return s.traversal || (s.matcher.Move().id != 0 && s.matcher.Move().clip == clip); };
         if (isPlayer && !s.traversal && !s.part) ch::feet::Played(catchUp, step.switched);
 
         std::vector<ps::BoneDown> steps;
@@ -1970,7 +1980,7 @@ namespace CB::feature {
             CharacterMatch&  match = MatchOf(actor->GetFormID());
             std::scoped_lock lock(match.shownLock);
             const bool owns = Owns(match, s);
-            if (owns) match.shown = { step.clip, step.time }, match.shownDb = &db, match.shownSince = s.activatedAt, match.shownTraversal = s.traversal;
+            if (owns) match.shown = { step.clip, step.time }, match.shownDb = &db, match.shownSince = s.activatedAt, match.shownTraversal = carries(step.clip), match.shownPlay = showing;
             /// @note The traversal's step states (traversal-hfw.md P1.4): which state's search picks what, for whom, each time it changes.
             if (const char* name = node.m_name.cString(); owns && name && (std::strncmp(name, "TR_Step", 7) == 0 || std::strcmp(name, "TR_OnCatch") == 0) && step.clip >= 0 &&
                                                           (match.stepNode != name || match.stepClip != step.clip)) {
@@ -1981,7 +1991,7 @@ namespace CB::feature {
             }
             if (owns) match.shownAt = Clock::now(), match.shownRate = request.rate;
             match.ask = { std::nullopt, catchUp, false };
-            if (step.nextClip >= 0 && !s.traversal) {
+            if (step.nextClip >= 0 && !carries(step.nextClip)) {
                 const Clip&  c    = db.clips[static_cast<std::size_t>(step.nextClip)];
                 const double to   = step.nextTime;
                 /// @note From where it was drawn last when the same clip plays on; else by the clock: a cut to another frame is no travel.
@@ -1999,7 +2009,7 @@ namespace CB::feature {
             match.drawnDb = &db;
             match.body.reset();
             match.slope.reset();
-            if (asking && !s.traversal) {
+            if (asking && !carries(step.nextClip)) {
                 if (in[kMovementMode] == 0 && in[kStance] == 0) {
                     const auto& now = asking->path[static_cast<std::size_t>(hky::anim::features::kNow)];
                     match.slope     = ps::SlopeAsk{ ps::GradeOf(asking->path), std::hypot(now.vx, now.vy), ps::StrideAt(db.clips[static_cast<std::size_t>(step.nextClip)], step.nextTime) };
@@ -2008,7 +2018,7 @@ namespace CB::feature {
                 ch::move::Snapshot moves;
                 match.body->aims = ch::move::Current(actor->GetFormID(), moves) && moves.input.mode == ch::move::Mode::Strafe;
             }
-            if (s.traversal) match.contacts.clear();
+            if (carries(step.nextClip)) match.contacts.clear();
             else if (s.fromFor > 0.0f && s.fromClip >= 0) ps::BonesDown(db, s.contacts, s.fromClip, s.fromTime, match.contacts);
             else ps::BonesDown(db, s.contacts, step.nextClip, step.nextTime, match.contacts);
             steps = match.contacts;
@@ -2110,7 +2120,7 @@ namespace CB::feature {
         const double ago = std::chrono::duration<double>(Clock::now() - match.shownAt).count();
         if (ago > within) return false;
         out.clip = match.shownDb->clips[static_cast<std::size_t>(match.shown.clip)].name;
-        out.time = match.shown.time + ago * match.shownRate, out.rate = match.shownRate, out.ago = ago, out.traversal = match.shownTraversal;
+        out.time = match.shown.time + ago * match.shownRate, out.rate = match.shownRate, out.ago = ago, out.traversal = match.shownTraversal, out.play = match.shownPlay;
         return true;
     }
 
