@@ -2,6 +2,7 @@
 
 #include "platform/physics/Triangles.h"
 
+#include <Common/Base/Memory/Router/hkMemoryRouter.h>
 #include <Physics/Collide/Agent/Collidable/hkpCollidable.h>
 #include <Physics/Collide/Shape/Convex/Triangle/hkpTriangleShape.h>
 #include <Physics/Collide/Shape/hkpShape.h>
@@ -59,13 +60,15 @@ namespace CB::platform::physics {
 
         /// @brief Walks one body's shape tree.
         /// @note  Offsets and slots from the exe (AE 1.6.1170), each read off a function that uses it: the mesh tree's query (slot 0x0C,
-        ///        0x140b24550: the box in, at most that many keys out, how many there are back), a placed child and its placement (the ray
-        ///        casts 0x140b24f70, 0x140b25680 and 0x140b29a90), and the broad phase's box query below.
+        ///        0x140b24550, see Tree), a placed child and its placement (the ray casts 0x140b24f70, 0x140b25680 and 0x140b29a90), and the
+        ///        broad phase's box query below.
         class Reader {
         public:
-            Reader(const TriangleBox& box, std::vector<lc::MeshTriangle>& out, TriangleReport& report) :
+            /// @param whole every mesh walked key by key, never asked by box: one body read whole
+            Reader(const TriangleBox& box, std::vector<lc::MeshTriangle>& out, TriangleReport& report, int most = kMostTriangles, bool whole = false) :
                 m_min{ box.min.x * kToHavok, box.min.y * kToHavok, box.min.z * kToHavok },
-                m_max{ box.max.x * kToHavok, box.max.y * kToHavok, box.max.z * kToHavok }, m_out(out), m_report(report)
+                m_max{ box.max.x * kToHavok, box.max.y * kToHavok, box.max.z * kToHavok }, m_out(out), m_report(report), m_most(most),
+                m_whole(whole), m_landOnly(box.landOnly)
             {}
 
             void Read(const ::hkpShape* shape, const Frame& frame, int depth = 0)
@@ -73,7 +76,10 @@ namespace CB::platform::physics {
                 if (!shape || depth > 6 || m_report.full) return;
                 const auto at    = [&](std::ptrdiff_t offset) { return reinterpret_cast<const std::byte*>(shape) + offset; };
                 const auto child = [&](std::ptrdiff_t offset) { return *reinterpret_cast<const ::hkpShape* const*>(at(offset)); };
-                switch (shape->getType()) {
+                const auto type  = shape->getType();
+                /// @note Land only: what can hold the land is gone through, every other shape is passed by, unread and uncounted.
+                if (m_landOnly && !m_inLand && type != ::HK_SHAPE_TRANSFORM && type != ::HK_SHAPE_LIST && type != ::HK_SHAPE_BV_TREE) return;
+                switch (type) {
                 case ::HK_SHAPE_TRIANGLE: {
                     m_open          = true;
                     const auto* tri = static_cast<const ::hkpTriangleShape*>(shape);
@@ -92,12 +98,20 @@ namespace CB::platform::physics {
                 case ::HK_SHAPE_MOPP: return Tree(shape, frame, depth);
                 /// @note The land: four pieces to a cell, 17 by 17 heights each (hkpTriSampledHeightFieldBvTreeShape, its type set at 0x140b2cc30,
                 ///       made for the land at 0x1403f3570). Its container gives each half square of it as a triangle.
-                case ::HK_SHAPE_BV_TREE: m_land = true; return Tree(shape, frame, depth);
+                case ::HK_SHAPE_BV_TREE: {
+                    m_land          = true;
+                    const bool was  = std::exchange(m_inLand, true);
+                    Tree(shape, frame, depth);
+                    m_inLand = was;
+                    return;
+                }
                 case ::HK_SHAPE_LIST:
                 case ::HK_SHAPE_COLLECTION:
                 case ::HK_SHAPE_COMPRESSED_MESH:
                 case ::HK_SHAPE_EXTENDED_MESH:
-                case ::HK_SHAPE_TRIANGLE_COLLECTION: return All(shape, frame, depth);
+                case ::HK_SHAPE_TRIANGLE_COLLECTION:
+                    if (const ::hkpShapeContainer* container = shape->getContainer()) All(*container, frame, depth);
+                    return;
                 default: ++m_report.round, m_open = true; return;
                 }
             }
@@ -112,7 +126,7 @@ namespace CB::platform::physics {
             {
                 const auto apart = [](float p, float q, float r, float lo, float hi) { return (std::max)({ p, q, r }) < lo || (std::min)({ p, q, r }) > hi; };
                 if (apart(a.x, b.x, c.x, m_min.x, m_max.x) || apart(a.y, b.y, c.y, m_min.y, m_max.y) || apart(a.z, b.z, c.z, m_min.z, m_max.z)) return;
-                if (static_cast<int>(m_out.size()) >= kMostTriangles) {
+                if (static_cast<int>(m_out.size()) >= m_most) {
                     m_report.full = true;
                     return;
                 }
@@ -132,26 +146,47 @@ namespace CB::platform::physics {
                 return box;
             }
 
+            /// @note The query (slot 0x0C, 0x140b24550) wraps `keys` as an hkArray it does not own (capacity | 0x80000000) and, once the box
+            ///       holds more keys than that, grows it through the thread's Havok memory router (0x140a89880: TlsGetValue, then +0x58):
+            ///       on a thread with no router, CB's own, that reads through null. It returns how many keys there are, not how many it
+            ///       wrote, and frees what it grew; so with too many it is asked again with room for them all. With no router, or a
+            ///       whole read, the tree's container is walked instead: the same container and keys, so the same triangles (a scaled
+            ///       mopp's, hkScaledMoppBvTreeShape, come scaled from its hkpCompressedMeshShapeShared container, 0x140f1fbd0).
             void Tree(const ::hkpShape* shape, const Frame& frame, int depth)
             {
                 const ::hkpShapeContainer* container = shape->getContainer();
                 if (!container) return;
+                if (m_whole || !::hkMemoryRouter::getInstancePtr()) return All(*container, frame, depth);
+                constexpr std::uint32_t kFirstKeys = 8192, kMostKeys = 1u << 20;
+                const auto*             tree       = reinterpret_cast<const RE::hkpBvTreeShape*>(shape);
+                const RE::hkAabb        box        = Local(frame);
                 /// @note Its own at each depth: a tree under a tree must not write over the keys being walked.
-                constexpr int                kMostKeys = 8192;
-                std::vector<RE::hkpShapeKey> keys(kMostKeys);
-                const RE::hkAabb             box   = Local(frame);
-                const std::uint32_t          there = reinterpret_cast<const RE::hkpBvTreeShape*>(shape)->QueryAabbImpl(box, keys.data(), kMostKeys);
-                if (there > static_cast<std::uint32_t>(kMostKeys)) m_report.full = true;
-                for (std::uint32_t i = 0; i < there && i < static_cast<std::uint32_t>(kMostKeys); ++i) Child(*container, keys[i], frame, depth);
+                std::vector<RE::hkpShapeKey> keys(kFirstKeys);
+                std::uint32_t                there = tree->QueryAabbImpl(box, keys.data(), static_cast<std::int32_t>(kFirstKeys));
+                if (there > kFirstKeys) {
+                    if (there > kMostKeys) return All(*container, frame, depth);
+                    keys.resize(there);
+                    there = (std::min)(tree->QueryAabbImpl(box, keys.data(), static_cast<std::int32_t>(there)), there);
+                }
+                for (std::uint32_t i = 0; i < there && !m_report.full; ++i) Child(*container, keys[i], frame, depth);
             }
-            void All(const ::hkpShape* shape, const Frame& frame, int depth)
+            /// @note getFirstKey and getNextKey allocate nothing (a compressed mesh's, 0x140f1f990 and 0x140f1f9a0, skip its degenerate
+            ///       triangles by building each in a buffer on the stack). The bound is for a container that never ends: reaching it
+            ///       cuts what is read.
+            void All(const ::hkpShapeContainer& container, const Frame& frame, int depth)
             {
-                const ::hkpShapeContainer* container = shape->getContainer();
-                if (!container) return;
-                int left = kMostTriangles;
-                for (auto key = container->getFirstKey(); key != HK_INVALID_SHAPE_KEY && left-- > 0 && !m_report.full; key = container->getNextKey(key))
-                    Child(*container, key, frame, depth);
+                constexpr int kMostWalked = 1 << 22;
+                int           left        = kMostWalked;
+                for (auto key = container.getFirstKey(); key != HK_INVALID_SHAPE_KEY && !m_report.full; key = container.getNextKey(key)) {
+                    if (left-- == 0) {
+                        m_report.full = true;
+                        return;
+                    }
+                    Child(container, key, frame, depth);
+                }
             }
+            /// @warning A compressed mesh's convex piece is built in a scratch buffer picked by a thread index in TLS (0x140f1fbd0, slot
+            ///          0x1431c6828), unset on CB's threads, so there two threads may share one. Vanilla's meshes have none.
             void Child(const ::hkpShapeContainer& container, ::hkpShapeKey key, const Frame& frame, int depth)
             {
                 /// @note A triangle is built in the buffer: one a level, so a child's own child does not overwrite it.
@@ -225,7 +260,9 @@ namespace CB::platform::physics {
             V3                             m_min, m_max;
             std::vector<lc::MeshTriangle>& m_out;
             TriangleReport&                m_report;
-            bool                           m_land = false, m_open = false;
+            int                            m_most;
+            bool                           m_whole, m_landOnly;
+            bool                           m_land = false, m_open = false, m_inLand = false;
         };
 
         bool Fixed(const ::hkpCollidable& body)
@@ -285,7 +322,7 @@ namespace CB::platform::physics {
                 reader.Read(body->getShape(), Frame::At(&body->getTransform()));
                 if (out.size() > was) ++report.bodies;
                 const bool land = reader.TookLand();
-                if (sources) {
+                if (sources && out.size() > was) {
                     const RE::TESObjectREFR* ref = RE::TESHavokUtilities::FindCollidableRef(*reinterpret_cast<const RE::hkpCollidable*>(body));
                     sources->resize(out.size(), { static_cast<std::uint8_t>(body->getCollisionFilterInfo() & 0x7f), land, ref ? ref->GetFormID() : 0u });
                 }
@@ -335,7 +372,7 @@ namespace CB::platform::physics {
             /// @note The whole body: a box round everything.
             TriangleBox all;
             all.min = { -1.0e9f, -1.0e9f, -1.0e9f }, all.max = { 1.0e9f, 1.0e9f, 1.0e9f };
-            Reader reader(all, out, report);
+            Reader reader(all, out, report, kMostBodyTriangles, true);
             reader.Read(body->getShape(), Frame::At(&body->getTransform()));
             closed = !out.empty() && !reader.Open() && !report.full;
         }

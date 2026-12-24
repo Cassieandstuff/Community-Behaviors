@@ -26,6 +26,7 @@ namespace CB::platform::physics {
         hky::physics::Vec3 min, max;   ///< game units, world
         std::uint64_t      layers = ~0ull;   ///< bit n set: bodies on collision layer n are read
         bool               fixedOnly = false;   ///< only bodies that never move
+        bool               landOnly  = false;   ///< only the land's own shape is read: no mesh in the box is walked (a cell's land)
     };
     /// @brief What a triangle came from.
     struct TriangleSource {
@@ -36,14 +37,18 @@ namespace CB::platform::physics {
     struct TriangleReport {
         int   bodies = 0, triangles = 0;
         int   round  = 0;       ///< shapes left out: round, or of a kind not known here
-        bool  full   = false;   ///< stopped at kMostTriangles
+        bool  full   = false;   ///< stopped at its most (kMostTriangles, kMostBodyTriangles): what is read is cut
         float ms     = 0.0f;
     };
-    inline constexpr int kMostTriangles = 24000;
+    inline constexpr int kMostTriangles     = 24000;
+    inline constexpr int kMostBodyTriangles = 1 << 18;   ///< one body read whole: a model is made of it once
 
     /// @brief Reads the triangles in `box` into `out` (world, game units, counter-clockwise from their front), under the world's read lock.
     /// @param sources what each triangle came from, when asked for
     /// @pre   Called where GameWorld may be: inside a character's update, outside the physics step.
+    /// @note  Safe on a thread of CB's own: a mesh's tree is asked only on a thread with a Havok memory router (its query grows its key
+    ///        array through the thread's router once the box holds more keys than it was given), else the mesh is walked whole and cut
+    ///        to the box.
     TriangleReport ReadTriangles(::bhkWorld* world, QueryTag& tag, const TriangleBox& box, std::vector<hky::locomotion::MeshTriangle>& out,
                                  std::vector<TriangleSource>* sources = nullptr);
 
@@ -52,6 +57,8 @@ namespace CB::platform::physics {
     /// @param entity the hkpEntity (world::Body::entity, valid until its BodyRemoved); world its hkpWorld (world::Body::world)
     /// @param closed set when every leaf was a closed solid (a box or a hull); a mesh, a round or an unread leaf leaves it false
     /// @pre   Not inside the physics step: the hook's delivery thread, or a character's update.
+    /// @note  Every mesh is walked key by key through its container, never asked by box, so nothing here allocates through Havok: safe on a
+    ///        thread with no Havok memory router. At most kMostBodyTriangles, `full` set past them.
     TriangleReport ReadBodyTriangles(const ::hkpEntity* entity, const ::hkpWorld* world, std::vector<hky::locomotion::MeshTriangle>& out, bool& closed);
     /// @brief One body's shape box in its own frame (game units) and that frame in the world, under its world's read lock.
     /// @return false when it has no shape

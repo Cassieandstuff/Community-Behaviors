@@ -69,7 +69,8 @@ namespace CB::platform::traversal {
             CB::platform::physics::TriangleBox      box;
             const float                             x0 = float(info.x) * kCell, y0 = float(info.y) * kCell;
             box.min = { x0 - 1.0f, y0 - 1.0f, -1.0e6f }, box.max = { x0 + kCell + 1.0f, y0 + kCell + 1.0f, 1.0e6f };
-            box.fixedOnly = true;
+            /// @note The land alone: the cell's meshes are what a whole cell's box would read most of, and none of them is kept here.
+            box.fixedOnly = true, box.landOnly = true;
             std::vector<lc::MeshTriangle>                       tris;
             std::vector<CB::platform::physics::TriangleSource> sources;
             CB::platform::physics::ReadTriangles(world, tag, box, tris, &sources);
