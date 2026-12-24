@@ -214,25 +214,32 @@ namespace CB::feature::input {
         using NpcSend    = hooks::VirtualSlot<NpcSendSlot, SendSig>;
         using PlayerSend = hooks::VirtualSlot<PlayerSendSlot, SendSig>;
 
-        /// @note Recorded only when her graph took the event: one it refused reaches no node, and a sender that tries again each frame
-        ///       (CharThrough) would fill the history with asks nothing heard. After the send: the graph handles it at its next update.
+        /// @note Recorded whatever the send returns: it says whether a transition fired (hkbContext::m_eventTriggeredTransition), not whether
+        ///       the graph heard it, and the pose search node hears through this history, not through a transition.
+        /// @note An ask still waiting for the same actor is not recorded again: a sender that tries each frame (CharThrough) asks once, and
+        ///       keeps the first ask's time, so it still expires after kAskWindow. The node reads the place live from its variable.
         template <class Hook>
         bool OnSend(typename Hook::Next next, RE::IAnimationGraphManagerHolder* holder, const RE::BSFixedString& name)
         {
-            const bool heard = next(holder, name);
-            if (!heard || !holder) return heard;
-            const MomentId id = MoveMomentOf(name);
+            const bool     heard = next(holder, name);
+            const MomentId id    = holder ? MoveMomentOf(name) : kNoMoment;
             if (id == kNoMoment) return heard;
             const auto* ref   = reinterpret_cast<const RE::TESObjectREFR*>(reinterpret_cast<const char*>(holder) - 0x38);
             const auto* actor = ref->As<RE::Actor>();
             if (!actor) return heard;
+            const RE::FormID    who   = actor->GetFormID();
+            const std::uint64_t frame = GameFrame();
+            {
+                std::scoped_lock lock(g_waitLock);
+                const bool       waits = std::any_of(g_waiting.begin(), g_waiting.end(), [&](const Waiting& w) {
+                    return w.actor == who && std::find(w.kinds.begin(), w.kinds.end(), id) != w.kinds.end();
+                });
+                if (waits) return heard;
+                const auto same = std::find_if(g_waiting.begin(), g_waiting.end(), [&](const Waiting& w) { return w.actor == who && w.frame == frame; });
+                if (same == g_waiting.end()) g_waiting.push_back({ who, GameClock(), frame, { id } });
+                else same->kinds.push_back(id);
+            }
             RecordFor(actor, id, loco::HistoryPhase::Asked);
-            const RE::FormID      who   = actor->GetFormID();
-            const std::uint64_t   frame = GameFrame();
-            std::scoped_lock      lock(g_waitLock);
-            const auto            same  = std::find_if(g_waiting.begin(), g_waiting.end(), [&](const Waiting& w) { return w.actor == who && w.frame == frame; });
-            if (same == g_waiting.end()) g_waiting.push_back({ who, GameClock(), frame, { id } });
-            else if (std::find(same->kinds.begin(), same->kinds.end(), id) == same->kinds.end()) same->kinds.push_back(id);
             return heard;
         }
 

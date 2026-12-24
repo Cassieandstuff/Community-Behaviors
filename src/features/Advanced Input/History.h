@@ -17,7 +17,7 @@ namespace RE { class Actor; }
 /// @note  What is recorded, for every actor: the timeline's moments on their edges (Land, Jump, AttackStart, AttackEnd,
 ///        Block, Stagger), Hit and HitConfirm (the detail is the hit's TESHitEvent flags: power, sneak, bash, blocked),
 ///        and the graph events in kGraphEvents as moments of their own name. The move events sent to an actor's graph
-///        (reach, leap, catch, grab, climb, vault, letGo, through) are recorded as Asked when the graph takes them, and as
+///        (reach, leap, catch, grab, climb, vault, letGo, through) are recorded as Asked when sent (once while the same ask still waits), and as
 ///        Expired 0.2 s later unless the node that answers recorded Taken for one of that frame's asks. The player's asks and outcomes come from
 ///        the actions list (Actions.h), the stick's gestures from the controller.
 /// @note  Thread-safe: graph events arrive on the graphs' update threads. Each actor records under its own lock; the
