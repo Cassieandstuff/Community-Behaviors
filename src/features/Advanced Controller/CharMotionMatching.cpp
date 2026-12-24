@@ -2150,7 +2150,8 @@ namespace CB::feature {
         if (!match.shownDb || match.shown.clip < 0) return false;
         const double ago = std::chrono::duration<double>(Clock::now() - match.shownAt).count();
         if (ago > within) return false;
-        out.clip = match.shownDb->clips[static_cast<std::size_t>(match.shown.clip)].name;
+        const Clip& clip = match.shownDb->clips[static_cast<std::size_t>(match.shown.clip)];
+        out.clip = clip.name, out.hands = clip.hands, out.pointing = clip.pointing;
         out.time = match.shown.time + ago * match.shownRate, out.rate = match.shownRate, out.ago = ago, out.traversal = match.shownTraversal, out.play = match.shownPlay;
         return true;
     }
