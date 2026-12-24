@@ -1,14 +1,18 @@
 #include "PCH.h"
 
 #include "features/Path/PathObject.h"
+#include "features/Path/PathWalk.h"
 
 #include "features/Advanced Controller/CharGraph.h"
 #include "features/Advanced Controller/CharMotionMatching.h"
 #include "features/Advanced Controller/CharPoseSearchSchema.h"
+#include "features/Attach/AttachModifier.h"
 #include "features/Warp/WarpModifier.h"
 
 #include <platform/classes/ClassRegistry.h>
 #include <platform/game/Character.h>
+#include <hky/locomotion/PathHold.h>
+
 #include <Behavior/Behavior/BehaviorGraph/hkbBehaviorGraph.h>
 #include <Behavior/Behavior/BehaviorGraph/hkbBehaviorGraphData.h>
 #include <Behavior/Behavior/BehaviorGraph/hkbBehaviorGraphStringData.h>
@@ -17,17 +21,16 @@
 #include <Behavior/Behavior/Variables/hkbVariableInfo.h>
 #include <Behavior/Behavior/Variables/hkbVariableValueSet.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
-#include <limits>
 #include <mutex>
 #include <new>
 #include <string>
 #include <format>
 #include <optional>
-#include <unordered_map>
 #include <vector>
 
 namespace CB::feature::path {
@@ -133,56 +136,49 @@ namespace CB::feature::path {
             return out;
         }
 
-        /// @brief One path modifier's: what it last said, so the log tells only what changed.
         std::atomic<int> g_holds{ 0 };
 
+        /// @brief One path modifier's.
         struct Runtime {
-            const PathObject* seen = nullptr;
-            bool              told = false;
-            std::uint32_t     form = 0;            ///< whom it holds, 0 none
-            const PathObject* holding = nullptr;   ///< ... to which path
-            bool              raised = false;      ///< its end event, once
+            const PathObject* seen  = nullptr;   ///< the path it last saw: the log tells only what changed
+            bool              told  = false;
+            bool              quiet = false;     ///< the last update moved nobody, and its variables say so
+            lc::PathHold      hold;
+            /// @name The walk it asked for
+            /// @{
+            bool               walks    = false;
+            std::uint32_t      turn     = 0;     ///< the question's number, 0 none
+            std::uint32_t      prepared = 0;     ///< walk::Prepared then
+            hky::physics::Vec3 goal;
+            const PathObject*  along = nullptr;  ///< with no goal: the path it goes
+            bool               wrote = false;    ///< the way found is in its path variable
+            /// @}
         };
 
         /// @brief The bodies held to paths, by actor: begun and ended by the graph's thread, carried by the physics step.
-        struct Riding {
-            lc::PathRide ride;
-            std::string  clip;           ///< what it played at the last step
-            double       time = -1.0;    ///< ... and how far into it
-        };
-        struct Rides {
-            std::mutex                                lock;
-            std::unordered_map<std::uint32_t, Riding> of;
-        };
-        Rides& Q()
+        lc::PathRides& Rides()
         {
-            static Rides* r = new Rides;
+            static auto* r = new lc::PathRides;
             return *r;
         }
-        void Mount(std::uint32_t form, std::shared_ptr<const lc::Path> path, const hky::physics::Vec3& feet, const hky::physics::Vec3& offset)
+
+        /// @brief What `form` plays now, for what follows a clip.
+        lc::ClipNow Plays(std::uint32_t form)
         {
-            Riding r;
-            r.ride.Begin(std::move(path), feet, offset);
-            Rides&           q = Q();
-            std::scoped_lock held(q.lock);
-            q.of[form] = std::move(r);
+            namespace mo = CB::feature::controller::motion;
+            lc::ClipNow out;
+            mo::Playing p;
+            if (!mo::PlayingOf(form, p)) return out;
+            out.motion = mo::ClipMotionOf(p.clip);
+            out.clip = std::move(p.clip), out.time = p.time, out.rate = p.rate, out.traversal = p.traversal;
+            return out;
         }
-        void Dismount(std::uint32_t form)
+
+        bool IsPath(const ::hkReferencedObject* object)
         {
-            Rides&           q = Q();
-            std::scoped_lock held(q.lock);
-            q.of.erase(form);
+            return object && object->getClassType() == static_cast<const ::hkClass*>(platform::classes::ClassOf(kPathClassName));
         }
-        /// @brief Where `form` is along its path and how far it has to go.
-        bool Where(std::uint32_t form, float& along, float& left)
-        {
-            Rides&           q = Q();
-            std::scoped_lock held(q.lock);
-            const auto       it = q.of.find(form);
-            if (it == q.of.end()) return false;
-            along = it->second.ride.Along(), left = it->second.ride.Left();
-            return true;
-        }
+        const char* Text(const ::hkStringPtr& s) { return s.cString() ? s.cString() : ""; }
 
     }  // namespace
 
@@ -205,10 +201,7 @@ namespace CB::feature::path {
         points.reserve(static_cast<std::size_t>(m_points.getSize()));
         for (int i = 0; i < m_points.getSize(); ++i) {
             const ::hkVector4& v = m_points[i];
-            lc::PathPoint      p;
-            p.at = { v(0), v(1), v(2) };
-            if (std::isfinite(v(3))) p.facing = v(3);
-            points.push_back(p);
+            points.push_back(lc::PointOfRow({ v(0), v(1), v(2), v(3) }));
         }
         auto made = std::make_shared<const lc::Path>(std::move(points), static_cast<bool>(m_closed));
         const_cast<PathObject*>(this)->m_runtime = new std::shared_ptr<const lc::Path>(made);
@@ -227,8 +220,8 @@ namespace CB::feature::path {
         p->m_closed          = path->Closed();
         p->m_points.setSize(static_cast<int>(path->Points().size()));
         for (std::size_t i = 0; i < path->Points().size(); ++i) {
-            const lc::PathPoint& pt = path->Points()[i];
-            p->m_points[static_cast<int>(i)].set(pt.at.x, pt.at.y, pt.at.z, pt.facing.value_or(std::numeric_limits<float>::quiet_NaN()));
+            const lc::PathRow row = lc::RowOfPoint(path->Points()[i]);
+            p->m_points[static_cast<int>(i)].set(row[0], row[1], row[2], row[3]);
         }
         p->m_runtime = new std::shared_ptr<const lc::Path>(std::move(path));
         Owned&           o = O();
@@ -258,12 +251,12 @@ namespace CB::feature::path {
         const Slot slot = SlotOf(context, variable);
         if (!slot.values) return nullptr;
         const ::hkReferencedObject* value = slot.values->m_variantVariableValues[slot.variant].val();
-        return value && value->getClassType() == static_cast<const ::hkClass*>(platform::classes::ClassOf(kPathClassName)) ? static_cast<const PathObject*>(value) : nullptr;
+        return IsPath(value) ? static_cast<const PathObject*>(value) : nullptr;
     }
 
     /// @note Bit 2 of m_userData: it has no modify of its own, and is passed over there.
-    /// @warning The string member is finish-constructed too: default-constructed, it would zero what the graph just loaded.
-    PathModifier::PathModifier(::hkFinishLoadedObjectFlag flag) : hkbModifier(flag), m_endEvent(flag)
+    /// @warning The string members are finish-constructed too: default-constructed, they would zero what the graph just loaded.
+    PathModifier::PathModifier(::hkFinishLoadedObjectFlag flag) : hkbModifier(flag), m_endEvent(flag), m_failEvent(flag), m_brokeEvent(flag)
     {
         m_userData |= 2;
         m_runtime = nullptr;
@@ -280,6 +273,17 @@ namespace CB::feature::path {
         m_left(0.0f),
         m_active(false),
         m_hold(other.m_hold),
+        m_walk(other.m_walk),
+        m_breaks(other.m_breaks),
+        m_goalHandle(other.m_goalHandle),
+        m_goal(other.m_goal),
+        m_offsetIn(other.m_offsetIn),
+        m_failEvent(other.m_failEvent),
+        m_brokeEvent(other.m_brokeEvent),
+        m_goalFacing(other.m_goalFacing),
+        m_longest(other.m_longest),
+        m_hand(0),
+        m_useGoal(other.m_useGoal),
         m_runtime(nullptr)
     {
         m_userData |= 2;
@@ -287,49 +291,19 @@ namespace CB::feature::path {
 
     PathModifier::~PathModifier()
     {
-        if (auto* rt = static_cast<Runtime*>(m_runtime); rt && rt->form) Dismount(rt->form);
-        delete static_cast<Runtime*>(m_runtime);
+        auto* rt = static_cast<Runtime*>(m_runtime);
+        if (!rt) return;
+        rt->hold.Leave(Rides());
+        if (rt->walks) walk::Let(rt->turn);
+        delete rt;
     }
 
     std::optional<hky::physics::Vec3> Hold(std::uint32_t form, const hky::physics::Vec3& feet, float dt)
     {
-        namespace mo = CB::feature::controller::motion;
-        if (!(dt > 0.0f)) return std::nullopt;
-        mo::Playing playing;
-        const bool  plays  = mo::PlayingOf(form, playing);
-        const auto  motion = plays ? mo::ClipMotionOf(playing.clip) : nullptr;
-        Rides&           q = Q();
-        std::scoped_lock held(q.lock);
-        const auto       it = q.of.find(form);
-        if (it == q.of.end() || !it->second.ride.Active()) return std::nullopt;
-        Riding&       r = it->second;
-        hky::physics::Vec3 travel{};
-        /// @note The clip's root from the last step to now, in the world: its own frame turned to the path's facing. A loop that came
-        ///       round goes on from its start; another clip than the last moves nothing this step.
-        if (motion && r.clip == playing.clip && r.time >= 0.0) {
-            const double   length = static_cast<double>(motion->rootPositions.size() / 3 - 1) * motion->dt;
-            lc::WarpPoint  d{};
-            const auto     add = [&](double a, double b) {
-                const lc::WarpPoint p0 = lc::ClipRootAt(*motion, a), p1 = lc::ClipRootAt(*motion, b);
-                d.x += p1.x - p0.x, d.y += p1.y - p0.y, d.z += p1.z - p0.z;
-            };
-            if (playing.time >= r.time) add(r.time, playing.time);
-            else add(r.time, length), add(0.0, playing.time);
-            const float yaw = r.ride.Facing() - lc::ClipYawAt(*motion, r.time), c = std::cos(yaw), s = std::sin(yaw);
-            travel = { d.x * c + d.y * s, -d.x * s + d.y * c, d.z };
-        }
-        if (plays) r.clip = playing.clip, r.time = playing.time;
-        const hky::physics::Vec3 at = r.ride.Step(travel);
-        return hky::physics::Vec3{ (at.x - feet.x) / dt, (at.y - feet.y) / dt, (at.z - feet.z) / dt };
+        return Rides().Holds(form) ? Rides().Step(form, feet, dt, Plays(form)) : std::nullopt;
     }
 
-    std::optional<float> Facing(std::uint32_t form)
-    {
-        Rides&           q = Q();
-        std::scoped_lock held(q.lock);
-        const auto       it = q.of.find(form);
-        return it == q.of.end() || !it->second.ride.Active() ? std::nullopt : std::optional<float>(it->second.ride.Facing());
-    }
+    std::optional<float> Facing(std::uint32_t form) { return Rides().Facing(form); }
 
     const ::hkClass* PathModifier::getClassType() const
     {
@@ -346,59 +320,125 @@ namespace CB::feature::path {
         }
     }
 
-    /// @note Step 1 (warp-and-path.md): it only reads the path its binding gives it, and the one the variable holds, and says so when
-    ///       either changes; holding the body to it comes with step 3.
     void PathModifier::update(const ::hkbContext& context, ::hkReal)
     {
+        namespace ch = CB::feature::controller;
         if (!m_runtime) m_runtime = new Runtime;
         auto*      rt    = static_cast<Runtime*>(m_runtime);
         RE::Actor* actor = platform::game::ActorOf(context.m_character);
-        if (g_updates.fetch_add(1) < 3) LOG_INFO("path: '{}' updates for {}", m_name.cString() ? m_name.cString() : "", actor ? actor->GetName() : "no actor");
+        if (g_updates.fetch_add(1) < 3) LOG_INFO("path: '{}' updates for {}", Text(m_name), actor ? actor->GetName() : "no actor");
         if (!actor) return;
-        namespace ch               = CB::feature::controller;
-        const std::string variable = ch::motion::BoundVariable(context, *this, "path");
-        const PathObject* held     = variable.empty() ? nullptr : Read(context, variable);
         /// @note What the binding copied in, if it is a path at all: a member is only as good as Havok's copy of the variable.
-        const bool        isPath = m_path && m_path->getClassType() == static_cast<const ::hkClass*>(platform::classes::ClassOf(kPathClassName));
-        const PathObject* bound  = isPath ? m_path : nullptr;
-        const auto        p      = bound ? bound->Path() : nullptr;
-        m_length                 = p ? p->Length() : 0.0f;
+        const PathObject* bound = IsPath(m_path) ? m_path : nullptr;
+        /// @note Every character's graph has these nodes, and nearly all of them move nobody: nothing new to say, then.
+        if (rt->quiet && !m_hold && !m_walk && bound == rt->seen) return;
+        const auto p = bound ? bound->Path() : nullptr;
         if (actor->IsPlayerRef() && (!rt->told || bound != rt->seen)) {
-            rt->told = true, rt->seen = bound;
-            LOG_INFO("path: '{}' in her graph: bound to '{}'; the binding gives {}; the variable holds {}", m_name.cString() ? m_name.cString() : "",
-                     variable.empty() ? std::string("nothing") : variable,
-                     bound ? std::format("a path of {} point(s), {:.0f} long", p ? p->Points().size() : 0, m_length) : std::string(m_path ? "something not a path" : "none"),
+            rt->told                   = true;
+            const std::string variable = ch::motion::BoundVariable(context, *this, "path");
+            const PathObject* held     = variable.empty() ? nullptr : Read(context, variable);
+            LOG_INFO("path: '{}' in her graph: bound to '{}'; the binding gives {}; the variable holds {}", Text(m_name), variable.empty() ? std::string("nothing") : variable,
+                     bound ? std::format("a path of {} point(s), {:.0f} long", p ? p->Points().size() : 0, p ? p->Length() : 0.0f) : std::string(m_path ? "something not a path" : "none"),
                      held ? std::format("a path of {} point(s)", held->m_points.getSize()) : std::string("none"));
         }
-        if (const std::string out = ch::motion::BoundVariable(context, *this, "length"); !out.empty()) ch::SetGraphFloat(actor, out, m_length);
-        /// @note Held from where the body is, to the path bound now: another path, and it is held to that one from there.
-        const std::uint32_t form = actor->GetFormID();
-        if (m_hold && p && !p->Empty()) {
-            if (rt->form != form || rt->holding != bound) {
-                const RE::NiPoint3 at = actor->GetPosition();
-                Mount(form, p, { at.x, at.y, at.z }, { m_offset(0), m_offset(1), m_offset(2) });
-                rt->form = form, rt->holding = bound, rt->raised = false;
-                if (g_holds.fetch_add(1) < 200) LOG_INFO("path: '{}' holds {} to a path of {} point(s), {:.0f} long", m_name.cString() ? m_name.cString() : "", actor->GetName(), p->Points().size(), m_length);
-            }
-        } else if (rt->form) Dismount(rt->form), rt->form = 0, rt->holding = nullptr;
-        float along = 0.0f, left = 0.0f;
-        m_active = rt->form != 0 && Where(form, along, left);
-        m_along = along, m_left = std::isfinite(left) ? left : 0.0f;
-        if (m_active && !rt->raised && std::isfinite(left) && left <= m_nearEnd) {
-            rt->raised = true;
-            CB::feature::warp::RaiseEvent(context, m_endEvent.cString() ? m_endEvent.cString() : "");
-        }
+        rt->seen = bound;
+
+        const RE::NiPoint3 at = actor->GetPosition();
+        lc::PathHold::In   in;
+        in.body = actor->GetFormID(), in.path = p, in.hold = m_hold, in.nearEnd = m_nearEnd;
+        in.feet = { at.x, at.y, at.z }, in.offset = { m_offset(0), m_offset(1), m_offset(2) };
+        const auto said = rt->hold.Update(Rides(), in);
+        m_length = said.length, m_active = said.active, m_along = said.along, m_left = said.left;
+        if (said.took && g_holds.fetch_add(1) < 200)
+            LOG_INFO("path: '{}' holds {} to a path of {} point(s), {:.0f} long", Text(m_name), actor->GetName(), p->Points().size(), m_length);
+        if (said.ended) CB::feature::warp::RaiseEvent(context, Text(m_endEvent));
+        Walk(context, *actor, bound);
+        rt->quiet = !m_hold && !m_walk;
+
         /// @note CB's class registration states no output role, so Havok copies no member back.
-        if (const std::string v = ch::motion::BoundVariable(context, *this, "along"); !v.empty()) ch::SetGraphFloat(actor, v, m_along);
-        if (const std::string v = ch::motion::BoundVariable(context, *this, "left"); !v.empty()) ch::SetGraphFloat(actor, v, m_left);
-        if (const std::string v = ch::motion::BoundVariable(context, *this, "active"); !v.empty()) ch::SetGraphBool(actor, v, m_active);
+        const auto out = [&](std::string_view member, auto&& set) {
+            if (const std::string v = ch::motion::BoundVariable(context, *this, member); !v.empty()) set(v);
+        };
+        out("length", [&](const std::string& v) { ch::SetGraphFloat(actor, v, m_length); });
+        out("along", [&](const std::string& v) { ch::SetGraphFloat(actor, v, m_along); });
+        out("left", [&](const std::string& v) { ch::SetGraphFloat(actor, v, m_left); });
+        out("active", [&](const std::string& v) { ch::SetGraphBool(actor, v, m_active); });
+        out("hand", [&](const std::string& v) { ch::SetGraphInt(actor, v, m_hand); });
+    }
+
+    /// @brief `walk`: asks for the way when the goal is another than the last, puts the way found into its path variable, and raises what came of it.
+    /// @note  Hers only: an NPC's walk is nav-ai's, and fails here.
+    void PathModifier::Walk(const ::hkbContext& context, RE::Actor& actor, const PathObject* bound)
+    {
+        auto*      rt    = static_cast<Runtime*>(m_runtime);
+        const auto raise = [&](const ::hkStringPtr& event, const char* what) {
+            static std::atomic<int> lines{ 0 };
+            if (lines.fetch_add(1) < 200) LOG_INFO("path: '{}' {}, raises '{}'", Text(m_name), what, Text(event));
+            CB::feature::warp::RaiseEvent(context, Text(event));
+        };
+        if (rt->walks && rt->turn) {
+            const auto told = walk::Tell(rt->turn);
+            if (told.arrived) raise(m_endEvent, "has walked her there");
+            if (told.failed) raise(m_failEvent, "can't get her there");
+            if (told.broke) raise(m_brokeEvent, "is broken off by her stick");
+        }
+        if (!m_walk) {
+            if (std::exchange(rt->walks, false)) walk::Let(std::exchange(rt->turn, 0u)), m_hand = 0;
+            return;
+        }
+        if (!actor.IsPlayerRef()) {
+            if (!std::exchange(rt->walks, true)) raise(m_failEvent, "walks only the player");
+            return;
+        }
+        const hky::physics::Vec3 goal{ m_goal(0), m_goal(1), m_goal(2) };
+        const std::uint32_t      prepared = walk::Prepared();
+        /// @note With no goal, the path it is given is the way; with one, that variable is where the way found goes.
+        const bool other = m_useGoal ? goal.x != rt->goal.x || goal.y != rt->goal.y || goal.z != rt->goal.z : bound != rt->along;
+        if (!rt->walks || other || prepared != rt->prepared) {
+            rt->walks = true, rt->goal = goal, rt->along = bound, rt->prepared = prepared, rt->wrote = false;
+            if (m_useGoal) {
+                walk::Wish wish;
+                wish.goal = { goal, m_goalFacing }, wish.longest = m_longest, wish.breaks = m_breaks;
+                if (m_offsetIn) wish.offset = m_offsetIn->Offset();
+                else wish.offset.hand = lc::OffsetHand::None;
+                rt->turn = walk::Ask(actor, wish);
+            } else {
+                const auto   p = bound ? bound->Path() : nullptr;
+                lc::StandWay way;
+                way.why = "it has no path";
+                if (p && !p->Empty()) {
+                    const RE::NiPoint3 at = actor.GetPosition();
+                    way.corners.push_back({ at.x, at.y, at.z });
+                    for (const lc::PathPoint& point : p->Points()) way.corners.push_back(point.at);
+                    const lc::PathPlace end = p->At(p->Length());
+                    way.stand               = lc::Stand{ end.at, end.facing };
+                }
+                rt->turn = walk::Go(std::move(way), m_breaks);
+            }
+        }
+        const walk::Now now = walk::State();
+        const auto      way = walk::Corners(rt->turn);
+        if (!way) return;
+        m_active = true, m_left = now.left, m_hand = static_cast<::hkInt8>(now.to.hand == lc::Hand::Left ? lc::OffsetHand::Left : now.to.hand == lc::Hand::Right ? lc::OffsetHand::Right : lc::OffsetHand::None);
+        m_along  = (std::max)(0.0f, m_length - m_left);
+        if (rt->wrote || !m_useGoal) return;
+        rt->wrote = true;
+        std::vector<lc::PathPoint> points;
+        points.reserve(way->size());
+        for (const hky::physics::Vec3& c : *way) points.push_back({ c });
+        if (!points.empty()) points.back().facing = now.to.facing;
+        if (const std::string v = CB::feature::controller::motion::BoundVariable(context, *this, "path"); !v.empty())
+            Write(context, v, std::make_shared<const lc::Path>(std::move(points)));
     }
 
     void PathModifier::deactivate(const ::hkbContext&)
     {
-        auto* rt = static_cast<Runtime*>(m_runtime);
-        if (rt && rt->form) Dismount(rt->form), rt->form = 0, rt->holding = nullptr;
         m_active = false;
+        auto* rt = static_cast<Runtime*>(m_runtime);
+        if (!rt) return;
+        rt->hold.Leave(Rides());
+        if (std::exchange(rt->walks, false)) walk::Let(std::exchange(rt->turn, 0u));
+        rt->quiet = false;
     }
 
     ::hkbNode* PathModifier::cloneNode(::hkbBehaviorGraph&) const { return new PathModifier(*this); }

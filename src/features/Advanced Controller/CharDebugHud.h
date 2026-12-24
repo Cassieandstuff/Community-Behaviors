@@ -339,6 +339,30 @@ namespace CB::feature::controller::hud {
         float depthL = -99, depthR = -99;   ///< how far each arm's bone is inside her body; below 0 it is out
     };
 
+    /// @brief The selected item and where a hand would take it (CharItemReach.h).
+    struct ItemReach {
+        char        name[48] = {};
+        const char* source   = "";          ///< what the place on it was read from (a literal)
+        const char* hand     = "none";      ///< a literal, as `why`
+        const char* why      = "";          ///< with no hand: what stands against it
+        bool        hasHand  = false;
+        Point       at;                     ///< where the palm would go
+        Point       shoulder;               ///< of the hand that would go there (with none, the nearer)
+        float       height = 0, ahead = 0;  ///< game units, over and from her feet
+        float       armShort = 0;           ///< game units the place is past the straight arm; 0 or less: it reaches
+        bool        hasBox = false;
+        std::array<Point, 8> box{};         ///< the item's box: bit 0 x, bit 1 y, bit 2 z of its own axes
+        const char* reach = "";             ///< "in reach", or what stands against it (a literal)
+        float       reaching = -1.0f;       ///< seconds since a held press; below 0: none held
+        float       palmMiss = -1.0f;       ///< how far the reaching palm is from the place; below 0: unknown
+        const char* lastPress = "";         ///< what the last press did (a literal)
+        float       lastPressAgo = 0.0f;    ///< seconds since it
+        const char* phase  = "";            ///< what she is doing about the queue's first; "" with none
+        float       left   = 0.0f;          ///< on her way: game units to where she takes it from
+        int         queued = 0;
+        bool        posed  = false;         ///< the last reach had a pickup clip
+    };
+
     /// @brief The room her body takes up as she is drawn (CharBody, hky BodyShape), beside the one box she collides with.
     struct Body {
         std::array<Capsule, 4> parts{};
@@ -366,5 +390,6 @@ namespace CB::feature::controller::hud {
     void Publish(const Feet& f);
     void Publish(const RootOffset& r);
     void Publish(const Places& p);
+    void Publish(const ItemReach& i);
 
 }  // namespace CB::feature::controller::hud

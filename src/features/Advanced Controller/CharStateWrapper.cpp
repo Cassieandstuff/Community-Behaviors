@@ -7,6 +7,7 @@
 #include "CharGround.h"
 #include "CharHang.h"
 #include "CharIntent.h"
+#include "CharItemReach.h"
 #include "CharStride.h"
 #include "CharThrough.h"
 #include "CharJumpTakeoff.h"
@@ -1783,6 +1784,8 @@ namespace CB::feature {
                 if (ch::rail::On()) ch::rail::Stick(pushing, stick);
                 else if (ch::move::Snapshot snap; ch::move::Current(ch::move::kPlayerId, snap) && snap.input.haveStick)
                     pushing = true, stick = std::atan2(snap.input.stickX, snap.input.stickY);
+                /// @note Led to an item, the stick is not hers: nothing is vaulted or leapt on the way for having been pointed at.
+                if (ch::itemreach::Leads()) pushing = false;
                 ch::intent::Note(pushing, stick, gx, gy);
                 if (ch::rail::On()) ch::stride::Going(hull, gx, gy, pushing, stick, c.m_stepHeight * kGameUnitsPerHavok);
             }

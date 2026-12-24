@@ -83,4 +83,21 @@ namespace CB::platform::game {
     /// @note Its only caller is Actor_UpdateSprint.
     float Actor_SprintStaminaDrain(float equippedWeight, float deltaTime);
 
+    /// @brief Activates what the player has selected: the short press of Activate, run on its release
+    ///        (ActivateHandler::ProcessButton, its only caller; held 0.2 s or longer, the game carries the object instead).
+    /// @note Reads CrosshairPickData's target when it runs (with none, what is grabbed or ridden), so a delayed call takes
+    ///       whatever is selected by then. Then the perk entry point that may offer a choice menu (harvest, steal), else
+    ///       TESObjectREFR::ActivateRef(player, 0, nullptr, its count, false); a menu sound when nothing was activated.
+    void PlayerCharacter_ActivatePickRef(RE::PlayerCharacter* player);
+
+    /// @brief What the crosshair is on: clears `pick`, casts from `from` along `along`, and writes its target, grabPickRef and collisionPoint.
+    /// @note  Once a frame in the player's update; PickCrosshairReference is its only caller. Better Third Person Selection patches the place where it
+    ///        writes the target and does its own scan there, so both are inside this call.
+    /// @note  It does not look at a reference's activation block; ActivateRef does.
+    void CrosshairPickData_Pick(RE::CrosshairPickData* pick, RE::bhkWorld* world, const RE::NiPoint3* from, const RE::NiPoint3* along);
+
+    /// @brief Whether what the pick hit can be the target: it has a name, and is not one of the base types that never are.
+    /// @note  Asked only by CrosshairPickData_Pick, of the best its rays and its cast each found; a no leaves the other one, or nothing.
+    bool CrosshairPickData_CanTarget(RE::CrosshairPickData* pick, RE::TESObjectREFR* ref);
+
 }  // namespace CB::platform::game
