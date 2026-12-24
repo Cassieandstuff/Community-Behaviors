@@ -100,7 +100,7 @@ namespace CB::feature::path::walk {
             namespace move = ch::move;
             move::Input&       in = f.input;
             const RE::NiPoint3 at = actor.GetPosition();
-            /// @note Her speed as the model has it: the actor's own trails it by a frame.
+            /// @note Her speed as the model has it, and her body's own velocity, which trails it by the ground spring: she is braked for the second.
             move::Snapshot    snap;
             ch::sprint::State toggle;
             lc::WayWalk::In   now;
@@ -108,6 +108,11 @@ namespace CB::feature::path::walk {
             now.footed  = !ch::rail::Keeps() && !ch::through::Busy() && !in.airborne;
             now.feet    = { at.x, at.y, at.z }, now.facing = actor.GetAngleZ();
             now.speed   = move::Current(snap) ? std::hypot(snap.state.vx, snap.state.vy) : 0.0f;
+            if (auto* const cc = actor.GetCharController()) {
+                ::hkVector4 v;
+                reinterpret_cast<::bhkCharacterController*>(cc)->GetLinearVelocityImpl(v);
+                now.going = { v(0) * ph::kHavokToGame, v(1) * ph::kHavokToGame, 0.0f };
+            }
             now.walk = ch::speed::Standing(&actor, lc::Gait::Walk), now.run = ch::speed::Standing(&actor, lc::Gait::Run);
             now.hurry      = ch::sprint::Current(toggle) && toggle.wanted;
             const auto out = With([&](Hers& w) {
