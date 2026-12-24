@@ -1449,7 +1449,9 @@ namespace CB {
         {
             const fs::path           tsv = dataRoot / CB::core::discover::kConsolidatedCacheDir / "components.tsv";
             std::vector<std::string> rows;
-            if (const auto old = disk::ReadFile(tsv))
+            /// @note The first line is the format's version; rows from another version are dropped, not merged.
+            constexpr std::string_view kVersion = "# components v1";
+            if (const auto old = disk::ReadFile(tsv); old && old->rfind(kVersion, 0) == 0)
                 for (std::size_t from = 0; from < old->size();) {
                     const std::size_t end  = std::min(old->find('\n', from), old->size());
                     const std::string line = old->substr(from, end - from);
@@ -1463,7 +1465,7 @@ namespace CB {
                 m_componentReport.rows.clear();
             }
             std::sort(rows.begin(), rows.end());
-            std::string text = "# graph\tkind\tname\ttype\tvalue\tsource\toutcome\n";
+            std::string text = std::string(kVersion) + "\n# graph\tkind\tname\ttype\tvalue\tsource\toutcome\tother\tdetail\n";
             for (const auto& r : rows) text += r + '\n';
             if (std::string err; !disk::WriteFile(tsv, text, { .atomic = true }, &err))
                 LOG_WARN("Community Behaviors: could not write components.tsv ({})", err);
