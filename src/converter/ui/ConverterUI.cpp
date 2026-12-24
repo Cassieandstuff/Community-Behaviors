@@ -317,7 +317,8 @@ static void DrawCompatibility(const CB::converter::LoadOrderPlan& plan) {
     namespace reg = CB::config::compat;
     if (!plan.ok || plan.compat.empty()) return;
     bool incompatible = false;
-    for (const auto& c : plan.compat) incompatible = incompatible || c.finding.entry->severity == reg::Severity::Incompatible;
+    for (const auto& c : plan.compat)
+        incompatible = incompatible || c.finding.entry->severity == reg::Severity::Incompatible || c.finding.entry->severity == reg::Severity::Banned;
     const std::string header = "Compatibility: " + std::to_string(plan.compat.size()) + " mod(s) CB does not coexist with";
     ImGui::SetNextItemOpen(incompatible, ImGuiCond_Once);
     if (!ImGui::CollapsingHeader(header.c_str())) return;
@@ -327,7 +328,8 @@ static void DrawCompatibility(const CB::converter::LoadOrderPlan& plan) {
     ImGui::BeginChild("compat", ImVec2(0, h), true);
     for (const auto& c : plan.compat) {
         const reg::Entry& e = *c.finding.entry;
-        const ImVec4 colour = e.severity == reg::Severity::Incompatible ? ImVec4(0.95f, 0.5f, 0.45f, 1.0f)
+        const ImVec4 colour = e.severity == reg::Severity::Banned       ? ImVec4(1.0f, 0.3f, 0.3f, 1.0f)
+                            : e.severity == reg::Severity::Incompatible ? ImVec4(0.95f, 0.5f, 0.45f, 1.0f)
                             : e.severity == reg::Severity::Warn         ? ImVec4(0.95f, 0.8f, 0.45f, 1.0f)
                                                                         : ImVec4(0.7f, 0.7f, 0.7f, 1.0f);
         ImGui::TextColored(colour, "[%.*s] %.*s", static_cast<int>(reg::SeverityName(e.severity).size()), reg::SeverityName(e.severity).data(),
@@ -340,6 +342,8 @@ static void DrawCompatibility(const CB::converter::LoadOrderPlan& plan) {
             else ImGui::TextWrapped("    %.*s", static_cast<int>(a.text.size()), a.text.data());
         }
         if (!off.empty()) ImGui::TextDisabled("    CB switches off: %s", off.c_str());
+        if (!e.instead.empty()) ImGui::TextWrapped("    Banned: the converter builds nothing while it is enabled. Instead: %.*s",
+                                                   static_cast<int>(e.instead.size()), e.instead.data());
     }
     ImGui::EndChild();
 }

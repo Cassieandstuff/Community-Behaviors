@@ -6,6 +6,7 @@
 #include "core/serve/ByteServe.h"
 #include "core/serve/conditions/Conditions.h"
 #include "core/bootstrap/Compat.h"
+#include "platform/hooks/StandDown.h"
 #include "core/bootstrap/CompileGate.h"
 #include "core/bootstrap/LoadGate.h"
 #include "core/debug/DebugOverlay.h"
@@ -545,6 +546,10 @@ namespace CB {
     static void OnMessage(SKSE::MessagingInterface::Message* a_msg)
     {
         if (!a_msg) return;
+        /// @note Every plugin's load-time hooks are in by now, and nothing of the game has loaded: the last moment CB can
+        ///       still stand down whole (core/bootstrap/Compat.h).
+        if (a_msg->type == SKSE::MessagingInterface::kPostPostLoad) CB::core::bootstrap::compat::CheckInjectionSites();
+        if (CB::platform::hooks::StoodDown()) return;
 
         if (a_msg->type == SKSE::MessagingInterface::kPostLoad) {
             CB::core::bootstrap::compat::Postflight();
@@ -568,6 +573,7 @@ namespace CB {
             CB::core::debug::InstallTrace();   // arm [Debug] bRuntimeTrace before the present hook is live
             CB::core::debug::Install();         // DebugOverlay SMF HUD element + menu toggle
             CB::platform::hooks::RecheckTakeover(); // every plugin has hooked by now: hand back what they patched
+            CB::core::bootstrap::compat::CheckInjectionSites(true);   // a mod that hooked after kPostPostLoad
             /// @note CB's own Havok classes, before any behavior loads (the first actor graph loads after the menu).
             if (const auto* schema = hky::schema::SharedRegistry())
                 CB::platform::classes::RegisterAll(*schema);
@@ -591,8 +597,9 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
     PluginLogger::Init("CommunityBehaviors", "Community Behaviors");
     /// @note Settings may already have been read during static initialization, with no log to say so.
     CB::core::debug::LogPending();
-    /// @note Before the first FlagOn of any hook or feature: a mod found here switches the flags it clashes with off.
-    CB::core::bootstrap::compat::Preflight();
+    /// @note Before the first FlagOn of any hook or feature: a mod found here switches the flags it clashes with off. A
+    ///       banned one stands CB down: nothing below is installed, and SKSE carries on without CB.
+    if (CB::core::bootstrap::compat::Preflight() == CB::core::bootstrap::compat::Verdict::StandDown) return true;
     CB::g_mainThreadId = ::GetCurrentThreadId();   // main thread — for the compile-gate thread diagnostic
     LOG_INFO("Community Behaviors v{} loading — runtime behavior compiler.",
              SKSE::PluginDeclaration::GetSingleton()->GetVersion().string("."));

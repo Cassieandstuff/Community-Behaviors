@@ -77,6 +77,7 @@ symbols:
   # --- Clip binding: LoadClips, roster indices, the animation resource DB, file manager ---
   - { name: BShkbAnimationGraph_LoadGraph, kind: func, se: 62923, ae: 63846, vr: 0 }  # graph load: NullAssetLoader + LoadClips + BSSync scene slots
   - { name: LoadClips_CallSite, kind: call, se: 63028+0x8d, ae: 63846+0x101, vr: 0 }  # OAR's write_call seam; in SE it lives in a separate helper (0x140b06670)
+  - { name: SymbolIdMap_CallSite, kind: call, se: 62640+0x22a, ae: 63585+0x237, vr: 0 }  # the graph setup's symbol-map build (0x140bb0a37 -> 0x140bc1d70 on 1.6.1170; E8 there and at +0x237 on 1.7.104, +0x22a on 1.5.97): OAR, BDI and Animation Injector write_call it; compat's injection check reads it
   - { name: LoadClips, kind: func, se: 63032, ae: 63950, vr: 0 }  # roster -> clip index stamp (truncated int16)
   - { name: LoadClips_RosterKeyLowercaseFilename, kind: func, se: 59442, ae: 60117, vr: 0 }  # lowercases the roster filename IN PLACE
   - { name: LoadClips_KeyToIndexMap_Insert, kind: func, se: 0, ae: 63885, vr: 0 }  # inlined into SE LoadClips — no SE id
