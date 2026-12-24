@@ -2,12 +2,14 @@
 
 #include "CharGround.h"
 
+#include <hky/locomotion/LinkStops.h>
 #include <hky/locomotion/Travel.h>
 #include <hky/nav/NavMesh.h>
 #include <memory>
 #include <hky/locomotion/Path.h>
 
 #include <optional>
+#include <span>
 #include <vector>
 
 /// @file
@@ -40,7 +42,7 @@ namespace CB::feature::controller::travel {
         std::optional<float> facing;
     };
     /// @brief Whether a traveller can make `link` into parts, as its ways are made (PartsOfPath with its own rules). On any thread.
-    bool Follows(const hky::nav::Link& link);
+    bool Follows(const hky::nav::Link& link, std::span<const hky::locomotion::LinkStop> stops);
     /// @brief An NPC's frame. @return false when it is the AI's
     bool Steer(RE::Actor& npc, float dt, Drive& out);
     /// @brief An NPC's physics step. @return false when it is not on a way, or walks: the ground states go on as ever

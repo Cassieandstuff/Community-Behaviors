@@ -31,7 +31,7 @@
 
 /// @note Declared here, not by CharTravel.h: that brings Travel.h's Hold, which cannot meet Hop.h's (NavCells.h) in one source.
 namespace CB::feature::controller::travel {
-    bool Follows(const hky::nav::Link& link);
+    bool Follows(const hky::nav::Link& link, std::span<const hky::locomotion::LinkStop> stops);
 }
 
 namespace CB::feature::controller::cells {
@@ -259,7 +259,7 @@ namespace CB::feature::controller::cells {
                 return lc::NavCellGrid(b.field.get(), *b.place, b.key.x, b.key.y, b.unknown, 4096.0f, 4, -32768.0f, 32768.0f);
             };
             /// @note The router never offers a move its follower can't make: the same function makes a traveller's parts.
-            sources.follows  = [](const hn::Link& link) { return travel::Follows(link); };
+            sources.follows  = [](const hn::Link& link, std::span<const lc::LinkStop> stops) { return travel::Follows(link, stops); };
             sources.log      = [](const std::string& line) { LOG_INFO("{}", line); };
             sources.released = [] { CB::platform::traversal::TrimModels(); };
             sources.cached   = [] { return CB::platform::traversal::ModelsKeptBytes(); };
@@ -423,6 +423,13 @@ namespace CB::feature::controller::cells {
     }
 
     bool ReadyAt(const ph::Vec3& point) { return Ready(world::CellAt(point)); }
+
+    std::vector<lc::LinkStop> StopsOf(const hn::Link& link)
+    {
+        State&          s = S();
+        std::lock_guard lock(s.lock);
+        return s.cells ? s.cells->StopsOf(link) : std::vector<lc::LinkStop>{};
+    }
 
     std::shared_ptr<const lc::NavCellBuild> Built(RE::FormID cell)
     {

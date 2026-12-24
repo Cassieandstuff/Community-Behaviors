@@ -246,7 +246,7 @@ namespace CB::feature::controller::travel {
             ///       asked here): a way counts only as far as it ends where a landing would.
             constexpr float kAcross = 64.0f, kUpDown = 48.0f;
             if (Level(path.corners.back(), *ask.spot) > kAcross || std::fabs(path.corners.back().z - ask.spot->z) > kUpDown) return std::nullopt;
-            lc::PathParts parts = lc::PartsOfPath(path, ask.rules, ask.run);
+            lc::PathParts parts = lc::PartsOfPath(path, ask.rules, ask.run, cells::StopsOf);
             if (!parts.whole || parts.parts.empty()) return std::nullopt;
             /// @note Along a narrow top (a beam, a railing) she is carried on its line, not left to the engine's follower (the user's, 2026-12-21).
             parts.parts = lc::BeamsOf(std::move(parts.parts), world.field);
@@ -693,7 +693,7 @@ namespace CB::feature::controller::travel {
         return std::format("{} on their way, {} of them off the ground; {} there; {} in line for a place; {} as near as they get", going, off, there, People().Waiting(Now()), waits);
     }
 
-    bool Follows(const hky::nav::Link& link) { return lc::FollowsLink(link, FollowRules(), lc::WayAsk{}.run); }
+    bool Follows(const hky::nav::Link& link, std::span<const hky::locomotion::LinkStop> stops) { return lc::FollowsLink(link, stops, FollowRules(), lc::WayAsk{}.run); }
 
     bool Steer(RE::Actor& npc, float dt, Drive& out)
     {
@@ -747,7 +747,7 @@ namespace CB::feature::controller::travel {
                 ///       arc than the one its clearance was found for (the follower sim: through the edge it climbs onto).
                 path.corners = { ph::Vec3{ p.x, p.y, p.z }, leg->from, leg->to }, path.via = { std::nullopt, link, std::nullopt };
                 path.on = { std::nullopt, std::nullopt, std::nullopt }, path.complete = true;
-                lc::PathParts parts = lc::PartsOfPath(path, FollowRules());
+                lc::PathParts parts = lc::PartsOfPath(path, FollowRules(), lc::WayAsk{}.run, cells::StopsOf);
                 if (!parts.whole || parts.parts.empty()) {
                     t.onLink = false;
                     if (LogBudget()) LOG_INFO("travel: {} cannot take our {} link from ({:.0f}, {:.0f}, {:.0f}): no leg for it", t.name, hky::nav::Name(leg->kind), leg->from.x, leg->from.y, leg->from.z);

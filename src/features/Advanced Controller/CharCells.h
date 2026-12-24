@@ -1,9 +1,11 @@
 #pragma once
 
+#include <hky/locomotion/LinkStops.h>
 #include <hky/nav/NavMesh.h>
 #include <hky/runtime/Physics.h>
 
 #include <memory>
+#include <vector>
 
 /// @file
 /// @brief The graph in the game (master plan round 3): the world hook's cells and bodies into HKY's cell builder (NavCells), each loaded
@@ -34,6 +36,10 @@ namespace CB::feature::controller::cells {
     /// @brief The navmesh a way from `from` to `to` is asked of: ours (Tiles) when both ends lie in cells built with something placed in
     ///        them, else `old` (the height field's, until D1c). Any thread.
     std::shared_ptr<const hky::nav::NavWorld> RouteWorld(const hky::physics::Vec3& from, const hky::physics::Vec3& to, std::shared_ptr<const hky::nav::NavWorld> old);
+
+    /// @brief One of our links' moves, as a traveller's parts read them (NavCells::StopsOf); empty for a link of the old tiles, or of a
+    ///        cell built again since. Any thread.
+    std::vector<hky::locomotion::LinkStop> StopsOf(const hky::nav::Link& link);
 
     /// @brief The cell's navmeshes as they are now, copied (the game's own floor, for NavWorld::AddCell). Main thread only.
     hky::nav::CellSource NavmeshesOf(RE::TESObjectCELL& cell);
