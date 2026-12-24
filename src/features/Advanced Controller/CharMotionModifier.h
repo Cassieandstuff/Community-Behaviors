@@ -1,5 +1,7 @@
 #pragma once
 
+#include <hky/layout/CBMotionMaterial.h>
+#include <hky/layout/CBMotionMaterialGroup.h>
 #include <hky/layout/CBMotionModifier.h>
 #include <hky/layout/CBMotionRule.h>
 #include <hky/layout/CBMotionRuleOutput.h>
@@ -102,6 +104,7 @@ namespace CB::feature::controller {
         ::hkReal                m_brace;             ///< +0x140, 0-1
         ::hkArray<MotionMaterial>      m_materials;       ///< +0x148
         ::hkArray<MotionMaterialGroup> m_materialGroups;  ///< +0x158
+        ::hkUint8                      m_tail[8];         ///< the schema's closing pad to 16 (size 0x170): the class itself aligns to 8
 
         /// @brief The finish constructor: the vtable on loaded bytes; serialized members stay as loaded.
         explicit MotionModifier(::hkFinishLoadedObjectFlag flag);
