@@ -166,7 +166,7 @@ namespace CB::feature::controller::cells {
             const long        asked = text.empty() ? 2 : std::strtol(text.c_str(), nullptr, 10);
             const unsigned    n     = static_cast<unsigned>(std::clamp<long>(asked, 1, static_cast<long>(hky::exec::MaxWorkers())));
             s.pool                  = std::make_unique<Pool>(n);
-            s.tiles                 = std::make_shared<hn::NavWorld>(hn::WorldDesc{ .cellSize = 4096.0f });
+            s.tiles                 = std::make_shared<hn::NavWorld>(hn::WorldDesc{ .cellSize = 4096.0f, .firstLink = 1u << 31 });
             lc::NavCellSettings settings;
             settings.workers = static_cast<int>(n), settings.loop = &s.pool->loop;
             lc::NavCellSources sources;
