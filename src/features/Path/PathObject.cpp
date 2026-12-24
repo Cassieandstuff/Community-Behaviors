@@ -162,18 +162,6 @@ namespace CB::feature::path {
             return *r;
         }
 
-        /// @brief What `form` plays now, for what follows a clip.
-        lc::ClipNow Plays(std::uint32_t form)
-        {
-            namespace mo = CB::feature::controller::motion;
-            lc::ClipNow out;
-            mo::Playing p;
-            if (!mo::PlayingOf(form, p)) return out;
-            out.motion = mo::ClipMotionOf(p.clip);
-            out.clip = std::move(p.clip), out.time = p.time, out.rate = p.rate, out.traversal = p.traversal;
-            return out;
-        }
-
         bool IsPath(const ::hkReferencedObject* object)
         {
             return object && object->getClassType() == static_cast<const ::hkClass*>(platform::classes::ClassOf(kPathClassName));
@@ -300,7 +288,7 @@ namespace CB::feature::path {
 
     std::optional<hky::physics::Vec3> Hold(std::uint32_t form, const hky::physics::Vec3& feet, float dt)
     {
-        return Rides().Holds(form) ? Rides().Step(form, feet, dt, Plays(form)) : std::nullopt;
+        return Rides().Holds(form) ? Rides().Step(form, feet, dt, CB::feature::controller::motion::Plays(form)) : std::nullopt;
     }
 
     std::optional<float> Facing(std::uint32_t form) { return Rides().Facing(form); }

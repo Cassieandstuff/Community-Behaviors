@@ -2,6 +2,7 @@
 
 #include "CharFacing.h"
 
+#include <hky/locomotion/ClipTravel.h>
 #include <hky/locomotion/Warp.h>
 #include <hky/locomotion/BodyTurn.h>
 #include <hky/locomotion/Footfalls.h>
@@ -118,6 +119,11 @@ namespace CB::feature::controller::motion {
     /// @return false with none shown within `within` seconds (the graph is elsewhere)
     /// @note  Thread-safe.
     bool PlayingOf(RE::FormID actor, Playing& out, double within = 0.25);
+
+    /// @brief PlayingOf as HKY's warp and path take it. No clip in it: none shown lately.
+    /// @param withMotion fill in its root motion too (ClipMotionOf): the first ask for a clip measures it on the asking thread
+    /// @note  Thread-safe.
+    hky::locomotion::ClipNow Plays(RE::FormID actor, bool withMotion = true);
 
     /// @brief What the player's node plays now, for her footfalls (locomotion::NextFootfalls): the clip's feet, where in it she is, its rate.
     /// @return false with no clip playing, none lately (the graph is elsewhere), or one whose feet were not measured

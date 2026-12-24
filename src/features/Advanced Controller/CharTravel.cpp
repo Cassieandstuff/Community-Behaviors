@@ -840,6 +840,8 @@ namespace CB::feature::controller::travel {
         }
         /// @note Held to a path by its graph (CBPathModifier, P1.3): it faces as the path faces.
         if (const std::optional<float> faces = CB::feature::path::Facing(npc.GetFormID())) out.facing = faces;
+        /// @note On a warp it faces as the warp turns it: the clip's own turn and what is left to the hold, once.
+        if (const std::optional<float> faces = warp::Facing(npc.GetFormID())) out.facing = faces;
         /// @note An idle that moves the body itself holds them where they are: they have somewhere to be.
         constexpr double kAsksAgain = 2.0;
         if (out.speed > 0.0f && now - t.freed > kAsksAgain && GraphMovesActor(&npc)[0]) {

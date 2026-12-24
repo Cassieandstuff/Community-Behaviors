@@ -2022,6 +2022,16 @@ namespace CB::feature {
         return true;
     }
 
+    hky::locomotion::ClipNow controller::motion::Plays(RE::FormID actor, bool withMotion)
+    {
+        hky::locomotion::ClipNow out;
+        Playing                  p;
+        if (!PlayingOf(actor, p)) return out;
+        if (withMotion) out.motion = ClipMotionOf(p.clip);
+        out.clip = std::move(p.clip), out.time = p.time, out.rate = p.rate, out.traversal = p.traversal;
+        return out;
+    }
+
     bool controller::motion::RootPathOf(const std::string& name, std::vector<float>& root, double& dt, float& ledgeForward, float& ledgeHeight)
     {
         std::optional<core::resolve::LoadOrderReader> reader;

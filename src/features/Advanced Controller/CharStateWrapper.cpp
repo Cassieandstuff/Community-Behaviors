@@ -1203,7 +1203,7 @@ namespace CB::feature {
             {
                 std::optional<hky::physics::Vec3> down;
                 if (const auto actor = ch::ManagedActor(c))
-                    down = CB::feature::warp::Follow(actor->GetFormID(), { hull.cx * kGameUnitsPerHavok, hull.cy * kGameUnitsPerHavok, hull.feetZ * kGameUnitsPerHavok }, dt);
+                    down = CB::feature::warp::Step(actor->GetFormID(), { hull.cx * kGameUnitsPerHavok, hull.cy * kGameUnitsPerHavok, hull.feetZ * kGameUnitsPerHavok }, dt);
                 switch (ch::hang::DownStep(hull, down.has_value())) {
                 case ch::hang::Downs::Going:
                     t.airTime = 0.0f, c.m_fallTime = 0.0f;
@@ -1246,7 +1246,7 @@ namespace CB::feature {
             std::optional<hky::physics::Vec3> follow;
             if (move != lc::HangMove::Drop && move != lc::HangMove::Leap)
                 if (const auto actor = ch::ManagedActor(c))
-                    follow = CB::feature::warp::Follow(actor->GetFormID(), { hull.cx * kGameUnitsPerHavok, hull.cy * kGameUnitsPerHavok, hull.feetZ * kGameUnitsPerHavok }, dt);
+                    follow = CB::feature::warp::Step(actor->GetFormID(), { hull.cx * kGameUnitsPerHavok, hull.cy * kGameUnitsPerHavok, hull.feetZ * kGameUnitsPerHavok }, dt);
             if (move != lc::HangMove::Drop && move != lc::HangMove::Leap) move = ch::hang::Graph(move, follow.has_value());
             if (follow && move != lc::HangMove::Up) v = *follow;
             t.airTime = 0.0f, c.m_fallTime = 0.0f;
@@ -1312,19 +1312,6 @@ namespace CB::feature {
 
         /// @brief An NPC's step along its way (CharTravel.h), where that is not walking. Returns whether it ran the step.
         /// @note  In the air and hanging it is to the engine what the player is who hangs: InAir, with nothing pulling, and no fall in it.
-        /// @brief The first airborne steps a warp carries, each told once: where the body was, where it goes, and the time left.
-        void WarpTold(const char* name, const hky::physics::Vec3& feet, const CB::feature::warp::Warp& w, float left)
-        {
-            static std::atomic<int> told{ 0 };
-            static std::mutex       lock;
-            static double           lastUntil = 0.0;
-            std::scoped_lock        held(lock);
-            if (w.until == lastUntil || told.load() >= 20) return;
-            lastUntil = w.until, ++told;
-            LOG_INFO("warp: {} carried from ({:.0f}, {:.0f}, {:.0f}) to land on ({:.0f}, {:.0f}, {:.0f}) in {:.2f} s", name ? name : "", feet.x, feet.y, feet.z, w.target.x,
-                     w.target.y, w.target.z, left);
-        }
-
         bool TravelStep(::bhkCharacterController& c, Track& t, const ch::Hull& hull, ch::FloorVerdict& fv, float dt)
         {
             using Do = hky::locomotion::TravelStep::Do;
@@ -1347,7 +1334,7 @@ namespace CB::feature {
             ///       plays, onto the step's target or along the path, in place of the way's own carrying, hanging or on the ground.
             const auto               actorNow = ch::ManagedActor(c);
             const hky::physics::Vec3 feetNow{ hull.cx * kGameUnitsPerHavok, hull.cy * kGameUnitsPerHavok, hull.feetZ * kGameUnitsPerHavok };
-            std::optional<hky::physics::Vec3> follow = actorNow ? CB::feature::warp::Follow(actorNow->GetFormID(), feetNow, dt) : std::nullopt;
+            std::optional<hky::physics::Vec3> follow = actorNow ? CB::feature::warp::Step(actorNow->GetFormID(), feetNow, dt) : std::nullopt;
             if (!follow && actorNow) follow = CB::feature::path::Hold(actorNow->GetFormID(), feetNow, dt);
             const bool        goes = s.does == Do::Carry || follow.has_value();
             float vx = goes ? s.velocity.x / kGameUnitsPerHavok : 0.0f, vy = goes ? s.velocity.y / kGameUnitsPerHavok : 0.0f, vz = goes ? s.velocity.z / kGameUnitsPerHavok : 0.0f;
@@ -1355,14 +1342,9 @@ namespace CB::feature {
             if (s.air) {
                 /// @note Its graph's warp, when one runs (warp-and-path.md 2a): the body lands where and when the graph says, on an arc
                 ///       under the launch's gravity, in place of the way's own arc.
-                if (const auto actor = follow ? nullptr : actorNow)
-                    if (const std::optional<CB::feature::warp::Warp> w = CB::feature::warp::Fly(actor->GetFormID())) {
-                        const double             left = w->until - std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-                        const hky::physics::Vec3 feet{ hull.cx * kGameUnitsPerHavok, hull.cy * kGameUnitsPerHavok, hull.feetZ * kGameUnitsPerHavok };
-                        const hky::physics::Vec3 v = hky::locomotion::AirWarpVelocity(feet, w->target, static_cast<float>(left), ch::rail::Launch().riseGravity, dt);
-                        vx = v.x / kGameUnitsPerHavok, vy = v.y / kGameUnitsPerHavok, vz = v.z / kGameUnitsPerHavok;
-                        WarpTold(actor->GetName(), feet, *w, static_cast<float>(left));
-                    }
+                if (!follow && actorNow)
+                    if (const auto v = CB::feature::warp::Step(actorNow->GetFormID(), feetNow, dt, ch::rail::Launch().riseGravity))
+                        vx = v->x / kGameUnitsPerHavok, vy = v->y / kGameUnitsPerHavok, vz = v->z / kGameUnitsPerHavok;
                 if (t.mode != Mode::Airborne) EnterAirborne(c, t, AirEntry::Jumped, fv, vz), c.m_flags |= ch::kJumping;
                 t.hanging = true, t.airTime = 0.0f, c.m_fallTime = 0.0f;
                 RebaseFall(c, t, HeightGame(c), 0.0f, "on a way");
