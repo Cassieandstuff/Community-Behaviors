@@ -11,9 +11,11 @@
 #include "features/Advanced Controller/CharSprint.h"
 #include "features/Advanced Controller/CharThrough.h"
 
+#include <platform/hooks/Override.h>
 #include <platform/physics/GameWorld.h>
 #include <platform/profile/Profile.h>
 
+#include <BSHavok/bhkCharProxyController.h>
 #include <Physics/Collide/Agent/Collidable/hkpCollidable.h>
 
 #include <PluginLogger.h>
@@ -285,5 +287,23 @@ namespace CB::feature::path::walk {
         }
         With([&](Hers& w) { w.walk.Answer(q->turn, std::move(way)); });
     }
+
+    namespace {
+
+        using CheckSupport = platform::hooks::Override<&::bhkCharProxyController::CheckSupportImpl>;
+
+        /// @brief Her physics step: once a step, inside UpdatePhysics, where the world may be asked.
+        /// @note  Its own subscription, so that the way is found whatever else of hers is on.
+        void OnCheckSupport(CheckSupport::Next next, ::bhkCharacterController* self)
+        {
+            next(self);
+            if (!g_asks.load(std::memory_order_acquire) || !self) return;
+            /// @note Not while she rides: her own body is not the one that walks then.
+            if (ch::IsManaged(*self) && ch::IsPlayer(self) && ch::IsControlled(self)) Solve(ch::GetHull(*self));
+        }
+
+        [[maybe_unused]] const bool s_solve = CheckSupport::Subscribe(&OnCheckSupport, platform::hooks::Priority::First, "PathWalk");
+
+    }  // namespace
 
 }  // namespace CB::feature::path::walk
