@@ -116,12 +116,12 @@ namespace CB::feature::controller::motion {
     struct Playing {
         std::string clip;        ///< the clip generator's animationName
         double      time = 0.0;  ///< seconds of the clip's own time, carried on to now at `rate`
+        std::array<hky::locomotion::HandMarks, 2> hands;   ///< when each hand leaves its hold and takes the next, 0 the left, 1 the right (HoldInMove)
+        int         pointing = 0;        ///< the hand the clip has off its hold to point: -1 left, 1 right, 0 none (PointIn::clipHand)
         float       rate = 1.0f; ///< clip seconds a second
         double      ago  = 0.0;  ///< seconds since a node last showed it
         bool        traversal = false;   ///< it carries her body: a Traversal node shows it (a step state's), or an event picked it. Not the locomotion's search
         std::uint32_t play = 0;          ///< another number each time a clip is started or a move begins in the one that plays, whoever's and whichever node's
-        std::array<hky::locomotion::HandMarks, 2> hands;   ///< when each hand leaves its hold and takes the next, 0 the left, 1 the right (HoldInMove)
-        int         pointing = 0;        ///< the hand the clip has off its hold to point: -1 left, 1 right, 0 none (PointIn::clipHand)
     };
     /// @return false with none shown within `within` seconds (the graph is elsewhere)
     /// @note  Thread-safe.
