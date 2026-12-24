@@ -65,7 +65,8 @@ namespace CB::feature::controller::itemreach {
         constexpr float kWalkedOff = 30.0f;
 
         /// @brief Seconds within which the pickup clip must be playing (its hand track read), else the graph has none and the hand goes alone.
-        constexpr double kPoseIn = 0.35;
+        /// @note  Three graph updates of it go to the events on the way: she has arrived, she is held, the clip starts.
+        constexpr double kPoseIn = 0.45;
         /// @brief Seconds after which a clip that never says it touched is done with: the latest touch is at 0.85.
         constexpr double kPoseMost = 1.3;
         /// @brief Seconds from the touch to the clip's end, and to setting off for the next item instead.
@@ -478,6 +479,9 @@ namespace CB::feature::controller::itemreach {
         void SetPhase(Phase p, double now)
         {
             Q().since = now;
+            /// @note Taken, or dropped: her graph lets go of her (CB_Attach). The clip has its own end (EndPose).
+            if (g_phase.load(std::memory_order_acquire) == Phase::Reaches && (p == Phase::Idle || p == Phase::Rises))
+                if (auto* player = RE::PlayerCharacter::GetSingleton()) platform::physics::GameGraph(player).SendEvent("Interact:Done");
             if (p == Phase::Idle) Q().last = lc::Hand::None, Puts().reset();
             if (p == Phase::Idle) walk::End();
             else if (p == Phase::Rises) walk::Begin(), walk::Rest();
@@ -677,8 +681,10 @@ namespace CB::feature::controller::itemreach {
 
         /// @brief The hand goes out, with the pickup for the item's height when the graph has one.
         /// @param on   The place on the item.
+        /// @param led  Her graph walked her here, and says itself that she has arrived; else it is said for it. Either way it is the graph that
+        ///             starts the clip: Interact:Arrived has CB_Attach hold her, and that raises TR_PickUp.
         /// @param fake It is out of her reach: the clip plays all the same, and the item is in her hand at the touch.
-        void StartReach(RE::PlayerCharacter& player, RE::ObjectRefHandle item, lc::Hand hand, const ph::Vec3& on, double now, bool fake = false)
+        void StartReach(RE::PlayerCharacter& player, RE::ObjectRefHandle item, lc::Hand hand, const ph::Vec3& on, double now, bool led, bool fake = false)
         {
             const ph::Vec3 feet     = V(player.GetPosition());
             const bool     sneaking = player.AsActorState()->IsSneaking();
@@ -689,10 +695,13 @@ namespace CB::feature::controller::itemreach {
             /// @note Of a faked one only the way up or down counts, so it is one there is a clip for, sneaking too.
             if (fake) r.high = lc::TouchAt(sneaking ? (std::min)(r.high, kSneakMost) : r.high).high;
             r.at = fake ? ClipPalm(player, r.high, hand) : on;
+            /// @note With no clip to play the graph is not told at all: she is held as she is, by the walk.
             if (!(sneaking && r.high > kSneakMost)) {
                 /// @note Before the event: the state's first search reads them.
-                if (SetGraphInt(&player, "PU_Hand", static_cast<std::int32_t>(hand)) && SetGraphFloat(&player, "PU_Height", r.high))
-                    r.posed = platform::physics::GameGraph(&player).SendEvent("TR_PickUp");
+                if (SetGraphInt(&player, "PU_Hand", static_cast<std::int32_t>(hand)) && SetGraphFloat(&player, "PU_Height", r.high)) {
+                    if (led) walk::Arrive();
+                    r.posed = led || platform::physics::GameGraph(&player).SendEvent("Interact:Arrived");
+                }
             }
             SetPhase(Phase::Reaches, now);
             Note("reaching");
@@ -722,7 +731,9 @@ namespace CB::feature::controller::itemreach {
             static int lines = 0;
             if (lines++ < 200) LOG_INFO("item reach: so from where she is, {:.0f} off and {:.0f} up{}", std::hypot(dx, dy), look.at.z - look.body.feet.z,
                                         fake ? ": out of reach, it comes to her hand" : "");
-            StartReach(player, item, hand, look.at, now, fake);
+            /// @note After Go(false): with its walk still on, the graph would look for a way to it again.
+            SetGraphPoint(&player, "IN_Target", { look.at.x, look.at.y, look.at.z });
+            StartReach(player, item, hand, look.at, now, false, fake);
         }
 
         /// @brief Sets about the first item in the queue: goes to it, or takes it from where she is. Only where there is no pickup to play (combat, a
@@ -899,12 +910,13 @@ namespace CB::feature::controller::itemreach {
                 if (!ref || !LookAt(player, *ref, to.hand, look)) return at("gone before her hand came");
                 const ph::Vec3 lies = Middle(look);
                 if (std::hypot(lies.x - q.lay.x, lies.y - q.lay.y, lies.z - q.lay.z) > kMoved && q.asks < kAsks) return Ask(player, look, to.hand, now);
+                if (to.hand == lc::Hand::None) return here("her graph gave no hand for it");
                 if (!look.body.free[static_cast<std::size_t>(to.hand)]) return here("that hand is full now");
                 if (led.there) {
                     if (!Ready(player, to.hand, now)) break;
                     lc::ReachBody body = look.body;
                     const ph::Vec3 place = look.handle.fixed ? look.handle.at : lc::NearestOn(look.handle.box, body.shoulder[static_cast<std::size_t>(to.hand)]);
-                    StartReach(player, item, to.hand, place, now);
+                    StartReach(player, item, to.hand, place, now, true);
                 } else if (led.at != At::Goes) here(led.at == At::Fails ? led.why : "her graph let her go");
                 else if (t > kWalkMost) here("too long on the way");
                 break;

@@ -4,7 +4,8 @@
 /// @brief The item the player has selected and where a hand would take it (item reach plan, stage 1), shown on the debug
 ///        HUD; and the Activate press on it, which sends her to it: presses queue, and for each she walks to where a hand comes to it (her graph's
 ///        CB_InteractPath, on by IN_Walk: features/Path/PathWalk.h), turns,
-///        plays the pickup for its height (Advanced Locomotion's TR_PickUp, by pose search) and takes it as her palm touches. What she took
+///        plays the pickup for its height (Advanced Locomotion's TR_PickUp, by pose search) and takes it as her palm touches. That one follows the
+///        other is the graph's doing: she has arrived, so CB_Attach holds her, and that starts the clip; from here comes only when it may. What she took
 ///        stays in that hand until it is behind her hip (CharHeldItem.h).
 /// @note  Whatever she could be sent to is picked up in full view: with no way to it, or out of her reach, she plays the pickup from where she is and
 ///        the item is put in her hand at the touch. It never goes straight into the inventory for that.

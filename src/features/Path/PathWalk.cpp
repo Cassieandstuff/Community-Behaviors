@@ -141,9 +141,15 @@ namespace CB::feature::path::walk {
         With([&](Hers& w) {
             w.walk.Begin();
             w.walk.Rest();
+            w.walk.Keep(true);
             w.body = body, w.turn = turn;
             ++w.prepared;
         });
+    }
+
+    void Arrive()
+    {
+        With([](Hers& w) { w.walk.Keep(false); });
     }
 
     void Hold(const lc::Stand& to)
@@ -168,7 +174,7 @@ namespace CB::feature::path::walk {
         Now              out;
         out.at = w.walk.State(), out.there = w.walk.There(), out.broke = w.walk.Broke(), out.why = w.walk.Why();
         out.pushing = w.pushing && Clock() - w.ledAt < 0.25;
-        out.to = w.walk.To(), out.left = w.walk.Left();
+        out.to = w.walk.To(), out.left = w.walk.Left(), out.turn = w.walk.Turn();
         return out;
     }
 
@@ -216,6 +222,17 @@ namespace CB::feature::path::walk {
         std::scoped_lock lock(w.lock);
         if (w.walk.Turn() != turn || w.walk.State() != lc::WayWalk::At::Goes) return std::nullopt;
         return w.walk.Corners();
+    }
+
+    std::uint32_t Pin(const RE::Actor& actor, const ph::Vec3& at)
+    {
+        const RE::NiPoint3 feet = actor.GetPosition();
+        const float        dx = at.x - feet.x, dy = at.y - feet.y;
+        lc::Stand          here;
+        here.feet = { feet.x, feet.y, feet.z };
+        /// @note Right on top of it there is no way to face.
+        here.facing = std::hypot(dx, dy) > 10.0f ? std::atan2(dx, dy) : actor.GetAngleZ();
+        return With([&](Hers& w) { return w.walk.Pin(here) ? w.walk.Turn() : 0u; });
     }
 
     void Let(std::uint32_t turn)
