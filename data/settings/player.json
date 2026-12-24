@@ -3,6 +3,7 @@
   "keys": [
     { "section": "Camera", "key": "bEnable", "default": "true" },
     { "section": "Performance", "key": "iNavWorkers", "default": "2" },
+    { "section": "Performance", "key": "iNavCells", "default": "9" },
     { "section": "Dodge", "key": "bAdvancedDodge", "default": "true" },
     { "section": "Shouts", "key": "bChargeJump", "default": "true" },
     { "section": "Shouts", "key": "bThuumPool", "default": "true" },

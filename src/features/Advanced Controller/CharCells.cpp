@@ -218,6 +218,8 @@ namespace CB::feature::controller::cells {
             s.tiles                 = std::make_shared<hn::NavWorld>(hn::WorldDesc{ .cellSize = 4096.0f, .firstLink = 1u << 31 });
             lc::NavCellSettings settings;
             settings.workers = static_cast<int>(n), settings.loop = &s.pool->loop;
+            const std::string cellsText = CB::core::debug::Value("Performance", "iNavCells", "9");
+            settings.most               = static_cast<int>(std::clamp<long>(cellsText.empty() ? 9 : std::strtol(cellsText.c_str(), nullptr, 10), 0, 64));
             lc::NavCellSources sources;
             sources.model = [](int model, float weight) {
                 State& st = S();
@@ -260,7 +262,8 @@ namespace CB::feature::controller::cells {
             };
             s.cells = std::make_unique<lc::NavCells>(settings, std::move(sources), s.tiles);
             CB::platform::traversal::OnSourcesChanged(&SourcesChanged);
-            LOG_INFO("nav cells: on, {} worker(s) at below normal ([Performance] iNavWorkers {}, iMaxThreads {})", n, asked, hky::exec::MaxWorkers());
+            LOG_INFO("nav cells: on, {} worker(s) at below normal ([Performance] iNavWorkers {}, iMaxThreads {}), the {} cells nearest her kept ([Performance] iNavCells; 0 every one)",
+                     n, asked, hky::exec::MaxWorkers(), settings.most);
         }
 
         lc::NavCellKey KeyOfInfo(const world::CellInfo& c)
