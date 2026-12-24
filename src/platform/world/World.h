@@ -57,6 +57,9 @@ namespace CB::platform::world {
         /// @brief The name of the node the collision object hangs on, byte-exact; "" when that node is the reference's 3D root.
         std::string             part;
         hky::physics::Transform place;         ///< the part node's world transform, game units (the frame its bake is in)
+        /// @brief The reference's 3D root's world transform when added, game units: where a bake of the whole model goes. A reference can have
+        ///        no body on its root (a windmill's only collision on its blades), so this is not some other body's place.
+        hky::physics::Transform root;
         Motion                  motion = Motion::Fixed;
         std::uint8_t            layer  = 0;    ///< the collision layer
         WorldKey                world  = nullptr;

@@ -229,9 +229,11 @@ namespace CB::platform::world {
             if (auto* base = ref->GetBaseObject())
                 if (auto* model = base->As<RE::TESModel>())
                     if (const char* path = model->GetModel()) b.model = path;
-            if (node != ref->Get3D())
+            RE::NiAVObject* const top = ref->Get3D();
+            if (node != top)
                 if (const char* name = node->name.c_str()) b.part = name;
             b.place  = Of(node->world);
+            b.root   = top ? Of(top->world) : b.place;
             b.motion = MotionOf(*e);
             b.layer  = static_cast<std::uint8_t>(filter & 0x7f);
             b.world  = w;
