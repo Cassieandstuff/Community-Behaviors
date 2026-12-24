@@ -17,6 +17,7 @@
 #include "CharMotionMatching.h"
 #include "CharMoveRules.h"
 #include "CharSpeedProfile.h"
+#include "CharTalk.h"
 
 #include <platform/game/DefaultObjects.h>
 #include <platform/profile/Hitch.h>
@@ -1057,11 +1058,20 @@ namespace CB::feature::controller {
             caps.forward = full * sl.scale;
             /// @brief The fastest a traveller turns to where its way has it face (radians/s).
             constexpr float kTravelTurn = 14.0f;
-            const float turned = !travels       ? heading + out->turn[2] * deltaTime
-                                 : drive.facing ? heading + std::clamp(hky::locomotion::HeadingDelta(*drive.facing, heading), -kTravelTurn * deltaTime, kTravelTurn * deltaTime)
-                                                : heading;
+            float turned = !travels       ? heading + out->turn[2] * deltaTime
+                           : drive.facing ? heading + std::clamp(hky::locomotion::HeadingDelta(*drive.facing, heading), -kTravelTurn * deltaTime, kTravelTurn * deltaTime)
+                                          : heading;
             const move::Profile profile = tuning::Current(npc->GetFormID());
             move::Step(s, in, caps, profile, pos.x, pos.y, deltaTime);
+            /// @note Walk and talk (CharTalk.h): a moving talker turns to its listener while the clips can strafe or backpedal
+            ///       to it, and the velocity keeps its way. Standing, the engine's own turn to a speaker is let be; on a way of
+            ///       its own the way owns the facing.
+            /// @brief The fastest a talker's body turns to its listener (radians/s): a walk's turn, not a snap.
+            constexpr float kTalkTurn = 5.0f;
+            if (!travels && in.haveStick) {
+                if (const auto face = talk::Facing(*npc, s.vx, s.vy, deltaTime))
+                    turned = heading + std::clamp(hky::locomotion::HeadingDelta(*face, heading), -kTalkTurn * deltaTime, kTalkTurn * deltaTime);
+            }
             /// @note The facing is the engine's, so the desired facing is too: the AI turns an NPC itself, and its last
             ///       walking direction would hold ShouldTurnInPlace up while it faced anything else. Standing, with a turn
             ///       still to go (WantFacing), it is where that ends.
