@@ -226,6 +226,14 @@ namespace CB::feature::controller::travel {
         [[maybe_unused]] const bool s_oursSwitch = platform::bench::AddSwitch(
             "travel.ours", "NPCs on a way go by our own navmesh tiles and their links (leaps, climbs, drops) first, and by the node graph only where those find none.", g_ours);
 
+        /// @brief What a traveller's parts are made with: one set, for its ways and for the cells' check of which links it can make (Follows).
+        lc::RouteAsk FollowRules()
+        {
+            lc::RouteAsk r;
+            r.launch = rail::Launch(), r.places = rail::Rules();
+            return r;
+        }
+
         /// @brief A way over our own tiles, as parts; none when they have no tile, no way all the way, or a link that cannot be made into parts.
         std::optional<lc::PathParts> OurWay(const nodes::World& world, const lc::WayAsk& ask)
         {
@@ -361,7 +369,7 @@ namespace CB::feature::controller::travel {
             }
             lc::WayAsk ask;
             ask.feet = t.climbTo && !t.climbSent ? t.climbFrom : t.feet, ask.hanging = t.way.Airborne(), ask.spot = goal, ask.closest = true, ask.most = town ? kTownLooks : kLooks, ask.walk = lc::TravelTunables{}.walk, ask.haste = town ? kTownHaste : 1.0f;
-            ask.rules.launch = rail::Launch(), ask.rules.places = rail::Rules();
+            ask.rules = FollowRules();
             std::vector<ph::Vec3>      taken;
             std::vector<lc::BusyPlace> busy;
             People().Taken(who, taken, &busy, now);
@@ -685,6 +693,8 @@ namespace CB::feature::controller::travel {
         return std::format("{} on their way, {} of them off the ground; {} there; {} in line for a place; {} as near as they get", going, off, there, People().Waiting(Now()), waits);
     }
 
+    bool Follows(const hky::nav::Link& link) { return lc::FollowsLink(link, FollowRules(), lc::WayAsk{}.run); }
+
     bool Steer(RE::Actor& npc, float dt, Drive& out)
     {
         if (!g_any.load(std::memory_order_acquire)) return false;
@@ -737,9 +747,7 @@ namespace CB::feature::controller::travel {
                 ///       arc than the one its clearance was found for (the follower sim: through the edge it climbs onto).
                 path.corners = { ph::Vec3{ p.x, p.y, p.z }, leg->from, leg->to }, path.via = { std::nullopt, link, std::nullopt };
                 path.on = { std::nullopt, std::nullopt, std::nullopt }, path.complete = true;
-                lc::RouteAsk rules;
-                rules.launch = rail::Launch(), rules.places = rail::Rules();
-                lc::PathParts parts = lc::PartsOfPath(path, rules);
+                lc::PathParts parts = lc::PartsOfPath(path, FollowRules());
                 if (!parts.whole || parts.parts.empty()) {
                     t.onLink = false;
                     if (LogBudget()) LOG_INFO("travel: {} cannot take our {} link from ({:.0f}, {:.0f}, {:.0f}): no leg for it", t.name, hky::nav::Name(leg->kind), leg->from.x, leg->from.y, leg->from.z);

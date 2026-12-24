@@ -1,6 +1,7 @@
 #include "PCH.h"
 
 #include "CharCells.h"
+#include "CharTravel.h"
 
 #include "core/debug/Settings.h"
 #include "platform/nav/Sources.h"
@@ -253,6 +254,8 @@ namespace CB::feature::controller::cells {
                 if (b.key.interior || !b.place) return std::nullopt;
                 return lc::NavCellGrid(b.field.get(), *b.place, b.key.x, b.key.y, b.unknown, 4096.0f, 4, -32768.0f, 32768.0f);
             };
+            /// @note The router never offers a move its follower can't make: the same function makes a traveller's parts.
+            sources.follows  = [](const hn::Link& link) { return travel::Follows(link); };
             sources.log      = [](const std::string& line) { LOG_INFO("{}", line); };
             sources.released = [] { CB::platform::traversal::TrimModels(); };
             sources.cached   = [] { return CB::platform::traversal::ModelsKeptBytes(); };
