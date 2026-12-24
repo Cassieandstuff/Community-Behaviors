@@ -106,6 +106,8 @@ namespace CB::feature::controller {
         /// @brief The finish constructor: the vtable on loaded bytes; serialized members stay as loaded.
         explicit MotionModifier(::hkFinishLoadedObjectFlag flag);
         MotionModifier(const MotionModifier& other);
+        /// @brief Drops what its rows were built into (the rule document, the grip table): a later node at this address builds its own.
+        ~MotionModifier() override;
 
         const ::hkClass* getClassType() const override;
         /// @brief Publishes the members (bindings copied in) as the actor's profile (tuning::Publish).

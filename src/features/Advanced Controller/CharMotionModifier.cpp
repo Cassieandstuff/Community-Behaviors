@@ -92,32 +92,61 @@ namespace CB::feature::controller {
             return doc.dump();
         }
 
-        /// @brief Each node's rule document, built once (its rows are the loaded file's and never change).
-        std::shared_ptr<const std::string> DocumentOf(const MotionModifier& node)
+        /// @brief What a node's rows make, built once: its rule document and its grip table.
+        struct Built {
+            std::shared_ptr<const std::string>                  doc;
+            std::shared_ptr<const std::vector<tuning::GripRow>> grips;
+        };
+
+        /// @note Keyed by the node, and dropped by its destructor: a clone per actor (cloneNode) shares its template's, and an
+        ///       address freed and used again never finds another node's rows.
+        /// @note Never destroyed: a node freed while the game exits must still find them.
+        struct BuiltTable {
+            std::mutex                             lock;
+            std::unordered_map<const void*, Built> byNode;
+        };
+        BuiltTable& Table()
         {
-            static std::mutex                                                          lock;
-            static std::unordered_map<const void*, std::shared_ptr<const std::string>> docs;
-            std::scoped_lock                                                           held(lock);
-            auto&                                                                      doc = docs[&node];
-            if (!doc) doc = std::make_shared<const std::string>(RulesDocument(node.m_rules, node.m_materialGroups));
-            return doc;
+            static auto* const t = new BuiltTable;
+            return *t;
         }
 
-        /// @brief Each node's grip table, built once (its rows are the loaded file's).
-        std::shared_ptr<const std::vector<tuning::GripRow>> GripsOf(const MotionModifier& node)
+        Built Build(const MotionModifier& node)
         {
-            static std::mutex                                                                            lock;
-            static std::unordered_map<const void*, std::shared_ptr<const std::vector<tuning::GripRow>>> tables;
-            std::scoped_lock                                                                             held(lock);
-            auto&                                                                                        table = tables[&node];
-            if (!table) {
+            Built b;
+            if (node.m_rules.getSize() > 0 || node.m_materialGroups.getSize() > 0)
+                b.doc = std::make_shared<const std::string>(RulesDocument(node.m_rules, node.m_materialGroups));
+            if (node.m_materials.getSize() > 0) {
                 std::vector<tuning::GripRow> rows;
                 for (int i = 0; i < node.m_materials.getSize(); ++i)
                     if (const std::string m = Text(node.m_materials[i].m_material); !m.empty() && std::isfinite(node.m_materials[i].m_grip))
                         rows.push_back({ m, node.m_materials[i].m_grip });
-                table = std::make_shared<const std::vector<tuning::GripRow>>(std::move(rows));
+                b.grips = std::make_shared<const std::vector<tuning::GripRow>>(std::move(rows));
             }
-            return table;
+            return b;
+        }
+
+        Built BuiltOf(const MotionModifier& node)
+        {
+            BuiltTable&      t = Table();
+            std::scoped_lock held(t.lock);
+            const auto       it = t.byNode.find(&node);
+            if (it != t.byNode.end()) return it->second;
+            return t.byNode[&node] = Build(node);
+        }
+
+        void Share(const MotionModifier& from, const MotionModifier& to)
+        {
+            BuiltTable&      t = Table();
+            std::scoped_lock held(t.lock);
+            if (const auto it = t.byNode.find(&from); it != t.byNode.end()) t.byNode[&to] = it->second;
+        }
+
+        void Forget(const MotionModifier& node)
+        {
+            BuiltTable&      t = Table();
+            std::scoped_lock held(t.lock);
+            t.byNode.erase(&node);
         }
 
     }  // namespace
@@ -135,7 +164,10 @@ namespace CB::feature::controller {
         m_materials      = other.m_materials;
         m_materialGroups = other.m_materialGroups;
         m_userData |= 2;
+        Share(other, *this);
     }
+
+    MotionModifier::~MotionModifier() { Forget(*this); }
 
     const ::hkClass* MotionModifier::getClassType() const
     {
@@ -171,8 +203,9 @@ namespace CB::feature::controller {
         static_assert(std::size(intent) == kValues - kIntentFirst);
         for (std::size_t k = 0; k < std::size(intent); ++k)
             if (have(kIntentFirst + k)) *intent[k] = m_values[kIntentFirst + k] * intentUnit[k];
-        if (m_rules.getSize() > 0 || m_materialGroups.getSize() > 0) out.rules = DocumentOf(*this);
-        if (m_materials.getSize() > 0) out.grips = GripsOf(*this);
+        const Built built = BuiltOf(*this);
+        out.rules         = built.doc;
+        out.grips         = built.grips;
         /// @note NPCs always brace, until nav-ai has checked where they stand (grip-law.md).
         out.brace = !actor->IsPlayerRef() ? 1.0f : std::isfinite(m_brace) ? std::clamp(m_brace, 0.0f, 1.0f) : 0.0f;
         tuning::Publish(actor->GetFormID(), out, this);
