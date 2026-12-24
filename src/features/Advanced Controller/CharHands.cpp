@@ -107,7 +107,8 @@ namespace CB::feature::controller::hands {
             body.feet  = { at.x, at.y, at.z };
             body.yaw   = player->GetAngleZ();
             body.speed = speed;
-            body.free  = tune.on ? Free(player) : std::array<bool, 2>{ false, false };
+            /// @note Not while she picks something up: leaning on a counter blends the lean pose over the pickup, and its Interact slots fade with it.
+            body.free  = tune.on && !itemreach::Busy() ? Free(player) : std::array<bool, 2>{ false, false };
             const bool wanted = (body.free[0] || body.free[1]) && speed <= 1.5f * tune.solver.walk;
             g_wanted.store(wanted, std::memory_order_relaxed);
 
