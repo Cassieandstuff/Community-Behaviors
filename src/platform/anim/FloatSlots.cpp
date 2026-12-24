@@ -92,7 +92,7 @@ namespace CB::platform::anim {
 
         bool DebugOn()
         {
-            static const bool on = core::debug::FlagOn("float_slots");
+            static const bool on = core::debug::On("logs.float-slots");
             return on;
         }
 

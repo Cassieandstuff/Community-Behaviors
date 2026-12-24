@@ -5,12 +5,14 @@
 #include "CharMoveRules.h"
 #include "CharSprint.h"
 
+#include <core/debug/DebugFlags.h>
 #include <core/debug/Settings.h>
 #include <core/ui/UiHost.h>
 
 #include <imgui.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -20,7 +22,7 @@
 #include <vector>
 
 /// @file
-/// @brief The character debug HUD (char_debug_hud): the controlled character's (IsControlled: the player, or the
+/// @brief The character debug HUD (its entries in debug.json, each on its own): the controlled character's (IsControlled: the player, or the
 ///        horse it rides) collision shape, floor rays, pogo spring, velocity arrows, predicted trajectory
 ///        and a text panel, drawn on the UI host's ImGui (core/ui) over the finished frame.
 /// @note Publishers run on the physics thread and the draw on the render thread, so each part is copied under one
@@ -32,6 +34,7 @@ namespace CB::feature::controller::hud {
 
         constexpr float  kGameUnitsPerHavok = 69.99125f;
         constexpr double kStale             = 0.5;
+        constexpr double kItemStale         = 0.15;  ///< the selected item changes at once, unlike a controller's part
         constexpr float  kArrowSeconds      = 0.5f;   ///< an arrow is where its velocity reaches in this time
 
         struct Store {
@@ -56,6 +59,8 @@ namespace CB::feature::controller::hud {
             double     feetAt = -1.0e9;
             RootOffset rootOffset;
             double     rootOffsetAt = -1.0e9;
+            ItemReach   itemReach;
+            double     itemReachAt = -1.0e9;
             double     handTargetsAt = -1.0e9, placesAt = -1.0e9;
             double     ctrlAt = -1.0e9, predAt = -1.0e9, moveAt = -1.0e9, matchAt = -1.0e9, parkourAt = -1.0e9, affordancesAt = -1.0e9;
         };
@@ -84,6 +89,10 @@ namespace CB::feature::controller::hud {
         const ImU32 kReachable   = IM_COL32(0, 255, 128, 255);
         /// @brief What the graph solves toward, read back after it ran (HandTargets).
         const ImU32 kTarget      = IM_COL32(255, 230, 0, 255);
+        /// @brief The selected item (ItemReach): its box and its line of text.
+        const ImU32 kItem        = IM_COL32(255, 90, 200, 255);
+        /// @brief How far past the arm (game units) a place on an item shows fully red.
+        constexpr float kItemFar = 60.0f;
 
         /// @brief Edges read out of the collision's triangles: magenta, nothing else's.
         const ImU32 kMesh        = IM_COL32(255, 60, 255, 255);
@@ -283,6 +292,27 @@ namespace CB::feature::controller::hud {
                     if (!(i & bit)) Line(dl, proj, corner(i), corner(i | bit), color, 1.5f);
         }
 
+        /// @brief The selected item: its box, the line from the shoulder that would reach, and the place the palm would go,
+        ///        green where the arm alone reaches, redder the more the body would have to make up; a cross with no hand.
+        void DrawItemReach(ImDrawList* dl, const Projector& proj, const ItemReach& r)
+        {
+            if (r.hasBox)
+                for (std::size_t i = 0; i < r.box.size(); i++)
+                    for (std::size_t bit = 1; bit < r.box.size(); bit <<= 1)
+                        if (!(i & bit)) Line(dl, proj, r.box[i], r.box[i | bit], kItem, 1.5f);
+            const ImU32 color = r.hasHand ? ReachColor(1.0f - r.armShort / kItemFar) : kMiss;
+            Line(dl, proj, r.shoulder, r.at, color, 2.0f);
+            ImVec2 at;
+            if (!proj(r.at, at)) return;
+            if (r.hasHand) {
+                dl->AddCircleFilled(at, 7.0f, color);
+                dl->AddCircle(at, 8.5f, IM_COL32(0, 0, 0, 200), 16, 1.5f);
+            } else {
+                dl->AddLine(ImVec2(at.x - 7, at.y - 7), ImVec2(at.x + 7, at.y + 7), kUnreachable, 3.0f);
+                dl->AddLine(ImVec2(at.x - 7, at.y + 7), ImVec2(at.x + 7, at.y - 7), kUnreachable, 3.0f);
+            }
+        }
+
         /// @brief The pogo as Box3D draws its joint: a zigzag spring from the floating shape's bottom down to the floor it
         ///        holds the feet to, coloured by what it does, and a white cross at its rest point (the feet).
         void DrawPogo(ImDrawList* dl, const Projector& proj, const Controller& c)
@@ -354,6 +384,7 @@ namespace CB::feature::controller::hud {
         ///        as it was seen to run; faded toward expiry.
         void DrawAffordances(ImDrawList* dl, const Projector& proj, const Affordances& a)
         {
+            if (!core::debug::On("parkour.affordances")) return;
             for (int i = 0; i < a.postCount && i < Affordances::kMax; i++) {
                 ImVec2 post;
                 if (proj(a.posts[static_cast<std::size_t>(i)], post)) dl->AddNgon(post, 8.0f, kParkour, 4, 2.5f);
@@ -388,6 +419,7 @@ namespace CB::feature::controller::hud {
         ///        but cannot get to from here, red where she does not fit, crossed where something is in her way. Each but a plain green says why.
         void DrawSpots(ImDrawList* dl, const Projector& proj, const Spots& p)
         {
+            if (!core::debug::On("parkour.spots")) return;
             const auto faint = [](ImU32 c, unsigned alpha) { return (c & ~IM_COL32_A_MASK) | (alpha << IM_COL32_A_SHIFT); };
             for (const Spots::Ring& r : p.rings) Ring(dl, proj, r.at, 0.09f, faint(ColorOf(r.kind), r.kind == Spots::Kind::Waiting ? 90u : 190u));
             Labels labels;
@@ -424,6 +456,7 @@ namespace CB::feature::controller::hud {
         ///        what that leads to, numbered, with a ring round the place it was chosen for.
         void DrawNodes(ImDrawList* dl, const Projector& proj, const Nodes& p)
         {
+            if (!core::debug::On("parkour.nodes")) return;
             constexpr ImU32 kDim = IM_COL32(120, 160, 200, 130), kBorder = IM_COL32(160, 160, 160, 60), kTop = IM_COL32(190, 190, 190, 90);
             constexpr ImU32 kHold = IM_COL32(205, 110, 255, 235), kHoldFree = IM_COL32(225, 190, 255, 170);
             const auto      spare = [](float s, unsigned alpha) { return s > 0.3f ? IM_COL32(90, 230, 120, alpha) : s > 0.12f ? IM_COL32(240, 220, 70, alpha) : IM_COL32(255, 140, 40, alpha); };
@@ -475,6 +508,7 @@ namespace CB::feature::controller::hud {
         ///        when it was moved to fit, and red there when there is no place for it.
         void DrawFeet(ImDrawList* dl, const Projector& proj, const Feet& f)
         {
+            if (!core::debug::On("feet.next-footsteps")) return;
             constexpr float kUnit = 1.0f / kGameUnitsPerHavok;
             for (std::size_t i = 0; i < 2; ++i) {
                 const Feet::Foot& foot = f.feet[i];
@@ -511,6 +545,7 @@ namespace CB::feature::controller::hud {
         ///        goes now.
         void DrawPlaces(ImDrawList* dl, const Projector& proj, const Places& p)
         {
+            if (!core::debug::On("parkour.next-move")) return;
             for (int i = 0; i < p.wayCount && i < Places::kWays; i++) {
                 const Places::Way& w = p.ways[static_cast<std::size_t>(i)];
                 const ImU32        c = w.drop ? kSteep : w.wall ? kWall : kWalkable;
@@ -559,6 +594,7 @@ namespace CB::feature::controller::hud {
 
         void DrawParkour(ImDrawList* dl, const Projector& proj, const Parkour& k)
         {
+            if (!core::debug::On("parkour.launch")) return;
             /// @note The record in reach: its edge thick, the one a request would act on, and the hand hold on it.
             if (k.haveReach) {
                 const ImU32 reach = ReachColor(k.holdWeight);
@@ -620,6 +656,8 @@ namespace CB::feature::controller::hud {
             bool       haveFeet = false;
             RootOffset ro;
             bool       haveRoot = false;
+            ItemReach  ir;
+            bool       haveItem = false;
             bool       haveCtrl, havePred, haveMove, haveMatch, haveParkour, haveAffordances, haveTargets;
             {
                 const double now = Now();
@@ -642,6 +680,8 @@ namespace CB::feature::controller::hud {
                 if (haveFeet) ft = s.feet;
                 haveRoot        = now - s.rootOffsetAt < kStale;
                 if (haveRoot) ro = s.rootOffset;
+                ir              = s.itemReach;
+                haveItem        = now - s.itemReachAt < kItemStale;
                 haveCtrl = now - s.ctrlAt < kStale;
                 havePred = now - s.predAt < kStale;
                 haveMove = now - s.moveAt < kStale;
@@ -654,15 +694,24 @@ namespace CB::feature::controller::hud {
             const Projector proj{ RE::Main::WorldRootCamera(), ImGui::GetIO().DisplaySize };
             if (!proj.camera) return;
             ImDrawList* dl = ImGui::GetBackgroundDrawList();
+            /// @note Each drawing is its own debug list entry (debug.json), read once a frame.
+            const bool capsule = core::debug::On("collision.capsule"), hull = core::debug::On("collision.floating-hull"),
+                       rays = core::debug::On("collision.floor-rays"), pogo = core::debug::On("collision.pogo"),
+                       parts = core::debug::On("collision.body-parts"), arrows = core::debug::On("movement.arrows"),
+                       facing = core::debug::On("movement.facing"), predicted = core::debug::On("movement.predicted-path"),
+                       past = core::debug::On("movement.past-path"), mesh = core::debug::On("parkour.mesh-edges"),
+                       root = core::debug::On("feet.root-offset"), targets = core::debug::On("hands.targets");
 
             if (haveCtrl) {
-                for (int i = 0; i < c.capsuleCount; i++) DrawCapsule(dl, proj, c.capsules[i], kShape);
-                for (int e = 0; e < c.hullEdgeCount; e++) Line(dl, proj, c.hullPoints[c.hullEdges[e][0]], c.hullPoints[c.hullEdges[e][1]], kShape, 1.5f);
-                if (c.otherShape) DrawBox(dl, proj, c.boxMin, c.boxMax, kShape);
-                if (c.pogo) DrawPogo(dl, proj, c);
-                Ring(dl, proj, c.feet, c.radius, GroundColor(c.verdict, c.support));
-                for (int e = 0; e < c.endCount; e++) Ring(dl, proj, c.ends[e], c.radius, GroundColor(c.verdict, c.support));
-                for (int i = 0; i < c.rayCount; i++) {
+                if (capsule)
+                    for (int i = 0; i < c.capsuleCount; i++) DrawCapsule(dl, proj, c.capsules[i], kShape);
+                if (hull)
+                    for (int e = 0; e < c.hullEdgeCount; e++) Line(dl, proj, c.hullPoints[c.hullEdges[e][0]], c.hullPoints[c.hullEdges[e][1]], kShape, 1.5f);
+                if (capsule && c.otherShape) DrawBox(dl, proj, c.boxMin, c.boxMax, kShape);
+                if (pogo && c.pogo) DrawPogo(dl, proj, c);
+                if (rays) Ring(dl, proj, c.feet, c.radius, GroundColor(c.verdict, c.support));
+                for (int e = 0; rays && e < c.endCount; e++) Ring(dl, proj, c.ends[e], c.radius, GroundColor(c.verdict, c.support));
+                for (int i = 0; rays && i < c.rayCount; i++) {
                     const Ray& ray = c.rays[i];
                     if (!ray.cast) continue;
                     const ImU32 color = !ray.hit ? kMiss : ray.walkable ? kWalkable : ray.wall ? kWall : kSteep;
@@ -672,22 +721,24 @@ namespace CB::feature::controller::hud {
                     if (ray.hit && proj(end, at)) dl->AddCircleFilled(at, 3.0f, color);
                 }
                 const Point chest{ c.feet.x, c.feet.y, c.feet.z + c.height * 0.5f };
-                Arrow(dl, proj, chest, c.desired, kDesired);
-                Arrow(dl, proj, chest, c.slide, kSteep);
-                Arrow(dl, proj, chest, c.momentum, kVelocity);
-                DrawWeight(dl, proj, c);
+                if (arrows) {
+                    Arrow(dl, proj, chest, c.desired, kDesired);
+                    Arrow(dl, proj, chest, c.slide, kSteep);
+                    Arrow(dl, proj, chest, c.momentum, kVelocity);
+                    DrawWeight(dl, proj, c);
+                }
             }
 
-            if (haveBody)
+            if (haveBody && parts)
                 for (const Capsule& part : body.parts) DrawCapsule(dl, proj, part, kBody);
 
-            if (haveCtrl && haveMove) {
+            if (haveCtrl && haveMove && facing) {
                 Tick(dl, proj, c.feet, c.radius, mv.yaw, kFacingTick);
                 if (mv.haveStick) RingArrow(dl, proj, c.feet, c.radius, mv.stickYaw, kStick);
                 if (mv.haveDesired) RingArrow(dl, proj, c.feet, c.radius, mv.desiredYaw, kWantFacing);
             }
 
-            if (havePred) {
+            if (havePred && predicted) {
                 Point prev = haveCtrl ? c.feet : p.path[0];
                 for (int i = 0; i < p.pathCount && i < Prediction::kPath; i++) {
                     Line(dl, proj, prev, p.path[i], interact ? kReachable : GroundColor(p.pathGround[i], p.pathSupport[i]), 3.0f);
@@ -707,7 +758,10 @@ namespace CB::feature::controller::hud {
                     dl->AddLine(ImVec2(at.x - 8, at.y - 8), ImVec2(at.x + 8, at.y + 8), kWall, 3.0f);
                     dl->AddLine(ImVec2(at.x - 8, at.y + 8), ImVec2(at.x + 8, at.y - 8), kWall, 3.0f);
                 }
-                Point back = haveCtrl ? c.feet : p.history[0];
+            }
+            if (havePred && past) {
+                ImVec2 at;
+                Point  back = haveCtrl ? c.feet : p.history[0];
                 for (int i = 0; i < p.historyCount && i < Prediction::kHistory; i++) {
                     Line(dl, proj, back, p.history[i], kPast, 3.0f);
                     back = p.history[i];
@@ -717,7 +771,7 @@ namespace CB::feature::controller::hud {
             }
             if (haveAffordances) DrawAffordances(dl, proj, af);
             /// @note A little over the lip, so both show where both are.
-            if (haveMesh)
+            if (haveMesh && mesh)
                 for (const MeshEdges::Segment& l : me.lines) {
                     const Point up{ 0.0f, 0.0f, 1.0f };
                     Line(dl, proj, Add(l.a, up, 0.03f), Add(l.b, up, 0.03f), l.lip ? kMesh : (kMesh & ~IM_COL32_A_MASK) | (60u << IM_COL32_A_SHIFT), l.lip ? 2.5f : 1.0f);
@@ -727,13 +781,13 @@ namespace CB::feature::controller::hud {
             if (havePlaces) DrawPlaces(dl, proj, pl);
             if (haveFeet) DrawFeet(dl, proj, ft);
             /// @note A white line from where physics has her to where she is drawn, in a ring of how far that may be.
-            if (haveRoot && ro.most > 0.0f) {
+            if (haveRoot && root && ro.most > 0.0f) {
                 Ring(dl, proj, ro.at, ro.most / kGameUnitsPerHavok, kMiss);
                 Line(dl, proj, ro.at, ro.drawn, kVelocity, 3.0f);
                 if (ImVec2 at; proj(ro.drawn, at)) dl->AddCircleFilled(at, 5.0f, kVelocity);
             }
             /// @note Where each hand is going: a yellow sphere, larger as its weight rises, none for a hand with no hold.
-            if (haveTargets && ht.have)
+            if (haveTargets && targets && ht.have)
                 for (const auto& [at, weight] : { std::pair{ ht.left, ht.weightL }, std::pair{ ht.right, ht.weightR } }) {
                     ImVec2 sa;
                     if (weight <= 0.0f || !proj(at, sa)) continue;
@@ -741,8 +795,19 @@ namespace CB::feature::controller::hud {
                     dl->AddCircleFilled(sa, r, kTarget);
                     dl->AddCircle(sa, r + 1.5f, IM_COL32(0, 0, 0, 200), 16, 1.5f);
                 }
+            if (haveItem && core::debug::On("hands.item-box")) DrawItemReach(dl, proj, ir);
             if (haveParkour) DrawParkour(dl, proj, pk);
 
+            /// @note Each group of lines is its own entry too; with none of them on there is no window.
+            const bool ctrlText = core::debug::On("text.controller"), rulesText = core::debug::On("text.rules"),
+                       matchText = core::debug::On("text.motion-matching"), handsText = core::debug::On("text.hands"),
+                       parkourText = core::debug::On("text.parkour"), feetText = core::debug::On("text.feet");
+            if (!ctrlText && !rulesText && !matchText && !handsText && !parkourText && !feetText) return;
+            if (!ctrlText) haveCtrl = haveMove = havePred = false;
+            if (!matchText) haveMatch = false;
+            if (!handsText) haveTargets = false;
+            if (!parkourText) haveAffordances = haveMesh = haveSpots = haveNodes = havePlaces = haveParkour = false;
+            if (!feetText) haveRoot = haveFeet = false;
             ImGui::SetNextWindowPos(ImVec2(24.0f, 180.0f), ImGuiCond_Always);
             ImGui::SetNextWindowBgAlpha(0.55f);
             ImGui::Begin("##CBCharacterDebug", nullptr,
@@ -775,10 +840,10 @@ namespace CB::feature::controller::hud {
                 if (mv.haveStick) ImGui::Text("facing %.0f deg from the stick", std::fabs(WrapPi(mv.stickYaw - mv.yaw)) * kRadToDeg);
                 if (mv.haveDesired) ImGui::Text("facing %.0f deg from the desired facing", std::fabs(WrapPi(mv.desiredYaw - mv.yaw)) * kRadToDeg);
             }
-            if (sprint::State st; sprint::Current(st))
+            if (sprint::State st; ctrlText && sprint::Current(st))
                 ImGui::Text("sprint %s%s%s%s", st.sprinting ? "on" : "off", st.wanted ? "   wanted" : "", st.suspended ? "   suspended" : "",
                             *st.why ? (std::string("   (") + st.why + ")").c_str() : "");
-            if (rules::Hud r; rules::Current(r)) {
+            if (rules::Hud r; rulesText && rules::Current(r)) {
                 using hky::locomotion::Modifier;
                 const auto  v = [&](Modifier k) { return r.state.Factor(k); };
                 std::string ids;
@@ -806,6 +871,18 @@ namespace CB::feature::controller::hud {
                                    ht.weightL, ht.weightR, ht.gesture, ht.missL, ht.missR);
                 ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ht.depthL > 0.0f || ht.depthR > 0.0f ? kUnreachable : kTarget),
                                    "arms: elbows swung L %.0f R %.0f deg   in her body L %.1f R %.1f (below 0: clear)", ht.swingL, ht.swingR, ht.depthL, ht.depthR);
+            }
+            if (haveItem && core::debug::On("text.item")) {
+                const std::string hand  = ir.hasHand ? std::string(ir.hand) + " hand" : std::string("no hand: ") + ir.why;
+                const std::string reach = ir.armShort <= 0.0f ? std::string("the arm reaches") : std::format("{:.0f} past the arm", ir.armShort);
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kItem), "item: %s   %.0f high, %.0f away   %s   %s   (from its %s)", ir.name, ir.height,
+                                   ir.ahead, hand.c_str(), reach.c_str(), ir.source);
+                const std::string held = ir.reaching >= 0.0f ? std::format("   reaching {:.2f} s, palm {:.1f} off", ir.reaching, ir.palmMiss) : std::string();
+                const std::string last = *ir.lastPress ? std::format("   last press {:.1f} s ago: {}", ir.lastPressAgo, ir.lastPress) : std::string();
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kItem), "      a press: %s%s%s", ir.reach, held.c_str(), last.c_str());
+                if (*ir.phase)
+                    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kItem), "      %s, %.0f to go   %d in the queue   %s", ir.phase, ir.left, ir.queued,
+                                       ir.posed ? "pickup clip" : "hand alone");
             }
             if (haveAffordances)
                 ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kParkour), "affordances: %d edges, %d posts in the ring", af.count, af.postCount);
@@ -889,21 +966,36 @@ namespace CB::feature::controller::hud {
             return true;
         }();
 
-        std::atomic<bool>& OnFlag()
-        {
-            static std::atomic<bool> on{ core::debug::FlagOn("char_debug_hud") };
-            return on;
-        }
+        /// @brief Every debug list entry this HUD draws (debug.json in this folder).
+        constexpr std::array<const char*, 26> kHudEntries{
+            "collision.capsule", "collision.floating-hull", "collision.floor-rays", "collision.pogo", "collision.body-parts",
+            "movement.arrows", "movement.facing", "movement.predicted-path", "movement.past-path", "feet.next-footsteps",
+            "feet.root-offset", "parkour.affordances", "parkour.mesh-edges", "parkour.nodes", "parkour.spots", "parkour.next-move",
+            "parkour.launch", "hands.targets", "text.controller", "text.rules", "text.motion-matching", "text.hands", "text.parkour",
+            "text.feet", "hands.item-box", "text.item",
+        };
 
     }  // namespace
 
-    bool On() { return OnFlag().load(std::memory_order_relaxed); }
+    /// @note Read again only when a setting changed (debug::Generation): the publishers ask every frame.
+    bool On()
+    {
+        static std::atomic<std::uint32_t> seen{ UINT32_MAX };
+        static std::atomic<bool>          any{ false };
+        const std::uint32_t               generation = core::debug::Generation();
+        if (seen.load(std::memory_order_acquire) != generation) {
+            bool on = false;
+            for (const char* id : kHudEntries) on = on || core::debug::On(id);
+            any.store(on, std::memory_order_relaxed);
+            seen.store(generation, std::memory_order_release);
+        }
+        return any.load(std::memory_order_relaxed);
+    }
 
     void SetOn(bool on)
     {
-        if (OnFlag().exchange(on, std::memory_order_relaxed) == on) return;
-        core::debug::SetValue("Character", "bDebugHud", on ? "true" : "false");
-        LOG_INFO("config: the character debug HUD is {}", on ? "on" : "off");
+        for (const char* id : kHudEntries) core::debug::SetValue(core::debug::kListSection, id, on ? "true" : "false");
+        LOG_INFO("config: every drawing and line of the character debug HUD is {}", on ? "on" : "off");
     }
 
     void Publish(const Controller& c)
@@ -1000,6 +1092,14 @@ namespace CB::feature::controller::hud {
         std::scoped_lock lock(s.lock);
         s.places   = p;
         s.placesAt = Now();
+    }
+
+    void Publish(const ItemReach& i)
+    {
+        Store& s = S();
+        std::scoped_lock lock(s.lock);
+        s.itemReach   = i;
+        s.itemReachAt = Now();
     }
 
     void Publish(const Affordances& a)

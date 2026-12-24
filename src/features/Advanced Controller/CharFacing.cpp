@@ -17,7 +17,9 @@
 #include "CharMotionMatching.h"
 #include "CharMoveRules.h"
 #include "CharSpeedProfile.h"
+#include "CharTalk.h"
 
+#include <platform/game/DefaultObjects.h>
 #include <platform/profile/Hitch.h>
 #include <features/Camera/Camera.h>
 #include <features/Camera/CameraLock.h>
@@ -37,9 +39,6 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
-
-/// @note windows.h's GetObject macro (GetObjectW) would rename BGSDefaultObjectManager::GetObject.
-#undef GetObject
 
 /// @file
 /// @brief The frame drivers. The player's (char_movement_model, which the compatibility list switches off under TDM): each frame the engine computes its frame from
@@ -971,11 +970,7 @@ namespace CB::feature::controller {
             if (!actor || actor == RE::PlayerCharacter::GetSingleton() || !actor->Is(RE::FormType::ActorCharacter)) return nullptr;
             const auto& mc = actor->GetActorRuntimeData().movementController;
             if (!mc || static_cast<void*>(mc.get()) != controller) return nullptr;
-            static RE::BGSKeyword* const npcKey = [] {
-                auto* objects = RE::BGSDefaultObjectManager::GetSingleton();
-                auto** slot   = objects ? objects->GetObject<RE::BGSKeyword>(RE::DefaultObjectID::kKeywordNPC) : nullptr;
-                return slot ? *slot : nullptr;
-            }();
+            static RE::BGSKeyword* const npcKey = platform::game::DefaultObjectOf<RE::BGSKeyword>(platform::game::kKeywordNPC);
             const RE::TESRace* race = actor->GetRace();
             if (!npcKey || !race || !race->HasKeyword(npcKey)) return nullptr;
             const auto* character = reinterpret_cast<const ::bhkCharacterController*>(actor->GetCharController());
@@ -1063,11 +1058,20 @@ namespace CB::feature::controller {
             caps.forward = full * sl.scale;
             /// @brief The fastest a traveller turns to where its way has it face (radians/s).
             constexpr float kTravelTurn = 14.0f;
-            const float turned = !travels       ? heading + out->turn[2] * deltaTime
-                                 : drive.facing ? heading + std::clamp(hky::locomotion::HeadingDelta(*drive.facing, heading), -kTravelTurn * deltaTime, kTravelTurn * deltaTime)
-                                                : heading;
+            float turned = !travels       ? heading + out->turn[2] * deltaTime
+                           : drive.facing ? heading + std::clamp(hky::locomotion::HeadingDelta(*drive.facing, heading), -kTravelTurn * deltaTime, kTravelTurn * deltaTime)
+                                          : heading;
             const move::Profile profile = tuning::Current(npc->GetFormID());
             move::Step(s, in, caps, profile, pos.x, pos.y, deltaTime);
+            /// @note Walk and talk (CharTalk.h): a moving talker turns to its listener while the clips can strafe or backpedal
+            ///       to it, and the velocity keeps its way. Standing, the engine's own turn to a speaker is let be; on a way of
+            ///       its own the way owns the facing.
+            /// @brief The fastest a talker's body turns to its listener (radians/s): a walk's turn, not a snap.
+            constexpr float kTalkTurn = 5.0f;
+            if (!travels && in.haveStick) {
+                if (const auto face = talk::Facing(*npc, s.vx, s.vy, deltaTime))
+                    turned = heading + std::clamp(hky::locomotion::HeadingDelta(*face, heading), -kTalkTurn * deltaTime, kTalkTurn * deltaTime);
+            }
             /// @note The facing is the engine's, so the desired facing is too: the AI turns an NPC itself, and its last
             ///       walking direction would hold ShouldTurnInPlace up while it faced anything else. Standing, with a turn
             ///       still to go (WantFacing), it is where that ends.

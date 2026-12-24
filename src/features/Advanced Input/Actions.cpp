@@ -364,7 +364,7 @@ namespace CB::feature::input {
             WatchAttackState();
         }
 
-        [[maybe_unused]] const bool s_dispatch = core::ui::AfterInputDispatch(&Pump, "Advanced Input actions", "adv_input");
+        [[maybe_unused]] const bool s_dispatch = core::ui::AfterInputDispatch(&Pump, "Advanced Input actions");
 
     }  // namespace
 

@@ -462,10 +462,6 @@ namespace CB::platform::classes {
 
     void InstallTypeRegistries()
     {
-        if (!core::debug::FlagOn("havok_type_registry")) {
-            LOG_INFO("type registries: off ([HavokRuntime] bTypeRegistry) - vanilla's");
-            return;
-        }
         for (const eng::Symbol* s : { &eng::hkTypeInfoRegistry_Global, &eng::hkVtableClassRegistry_Global, &eng::hkClassNameRegistry_Global,
                                       &eng::hkTypeInfoRegistry_Create, &eng::hkVtableClassRegistry_Create, &eng::hkDefaultClassNameRegistry_Create }) {
             if (!eng::Available(*s)) {

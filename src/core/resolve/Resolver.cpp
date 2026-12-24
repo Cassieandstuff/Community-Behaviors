@@ -13,6 +13,7 @@
 #include <hky/compile/AnimDataFromBehavior.h>   // DeriveClipInputsFromGraph (ClipInputsOf)
 #include <hky/compile/ClipClusters.h>           // FillClipClusters, ClusterClipsFor
 #include <hky/compile/SharedBehaviors.h>        // participation\<name>.json
+#include <hky/compile/CharacterRoster.h>        // Characters\<path>.yaml -> one roster per project
 #include <hky/codec/format/AnimDataYaml.h>      // CanonicalAnimPath: the engine's reference join
 #include <hky/codec/format/AnimationYamlLoader.h>  // native animation YAML (in a .hky) -> AnimationDef
 #include <hky/codec/format/LoadOrderText.h>
@@ -24,7 +25,6 @@
 #include <hky/codec/resource/PathKey.h>       // path identity (PathKey/HasExt) + ClipSlotKey (the LoadClips slot rule)
 #include <hky/interface/reflection/HavokSchema.h>        // schema::SharedRegistry — pre-warm before parallel anim compile
 #include "core/discover/BundleReader.h"               // read the shipped vanilla skeleton base from Skyrim.hky
-#include <hky/common/Xml.h>
 #include <hky/disk/Disk.h>
 #include <hky/text/Text.h>
 
@@ -38,6 +38,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <fstream>
 #include <functional>   // std::function — skeleton-compile tasks fanned across the pool (stage 2)
 #include <memory>
 #include <mutex>        // guard the shard merges into m_skeletonServe / m_skeletons (stage 2)
@@ -70,25 +71,7 @@ namespace CB {
         }
 
         using hky::text::SplitLines;
-        using hky::text::StripBom;
-        using hky::text::Trim;
         namespace disk = hky::disk;
-
-        /// @brief Append an author roster drop (`animationnames\<char>.txt`) to `names`: one animation path per line,
-        ///        blank and `#`/`;` lines skipped, a leading BOM ignored.
-        /// @note XML entities are decoded. A roster can arrive HTML-escaped (a mod's character decompiled through an
-        ///       XML pipeline), and "..\SharedKillMoves\Human&amp;Boar\..." must fold back to its literal '&' form
-        ///       BEFORE it is deduped against the base roster: the escaped copy would fail the dedup and pad
-        ///       animationNames with phantom paths, and OAR sets its synchronized-clip index offset to
-        ///       animationNames.size() — the padding underflows its uint16 `animationBindingIndex -= offset`
-        ///       (out of bounds → the char-setup CTD).
-        void AppendRosterLines(std::string_view text, std::vector<std::string>& names)
-        {
-            for (const std::string_view line : SplitLines(StripBom(text))) {
-                const std::string_view t = Trim(line);
-                if (!t.empty() && t[0] != '#' && t[0] != ';') names.push_back(hky::common::xml::Unescape(t));
-            }
-        }
 
         using CB::core::discover::NormalizeKey;
         using CB::core::discover::FolderRootOf;
@@ -215,19 +198,8 @@ namespace CB {
             const auto an = pathKey.find("/animations/", as);
             if (an == std::string::npos) return;
 
-            // COLLECT FOR RECOMPILE ONLY — do NOT auto-roster. A .hkx file's presence under an
-            // actor's animations\ dir is NOT membership in that actor's animationName roster. The
-            // authoritative roster is the character's animationNames (a union roster across layers) plus
-            // any explicit animationnames\<char>.txt drop and the rosterref clip membrane. Force-adding
-            // every file here was over-inclusive: a full master carries ~5900 anims under
-            // meshes\actors\character\animations\, but only ~1656 belong to defaultmale — the rest are
-            // other character variants, DLC/creature-under-character projects, first-person, or
-            // DAR/behavior-only clips. Folding all of them into defaultmale/defaultfemale inflated the
-            // roster ~3.5x; char-setup binds against roster.size() (== the OAR synchronized offset), so
-            // the surplus entries overran the binding/offset math → the AutoplayBehavior char-setup CTD.
-            // (Reached only for a compile-opted-in bundle now; still don't auto-roster from raw file
-            // discovery.) When the real in-memory serve lands, binding will be driven from the
-            // authoritative roster, not from raw file discovery.
+            /// @note Collected to compile, not to roster: a project's roster is every animation under the folders its
+            ///       characters' `Characters\` files name (Scan, rosters from folders), never every file found.
             m_nativeAnims.push_back(std::move(a));
         };
 
@@ -344,28 +316,7 @@ namespace CB {
                     layers[key].push_back({ plugName, std::move(src), kind == hky::codec::HkyArchive::UnitKind::Character });
                 }
 
-                // AUTHOR-FACING ROSTER DROP: a bundle adds animations to a character by
-                // dropping a flat list at <Mod>.hky\animationnames\<character-file-stem>.txt
-                // (e.g. animationnames\defaultmale.txt for characters\defaultmale.hkx). One
-                // animation path per line; '#'/';' lines and blanks ignored. No need to mirror
-                // the deep character-unit directory, and no Nemesis — these fold into the
-                // character's compiled animationNames roster at Resolve() time (deduped
-                // exactly). The converter emits the same files, so converter mods and
-                // hand-authored bundles share one path. Unioned across bundles; the compile
-                // dedups, so priority/order is immaterial here.
                 std::error_code anec;
-                const fs::path animNamesDir = bundle / "animationnames";
-                if (fs::is_directory(animNamesDir, anec)) {
-                    for (fs::directory_iterator ai(animNamesDir, anec), aEnd; !anec && ai != aEnd; ai.increment(anec)) {
-                        std::error_code fec;
-                        if (!ai->is_regular_file(fec)) continue;
-                        if (!HasExt(ai->path().filename().string(), ".txt")) continue;
-                        const std::string charKey = PathKey(ai->path().stem().string());  // "defaultmale"
-                        auto& names = m_characterAnimNames[charKey];
-                        if (const auto txt = disk::ReadFile(ai->path())) AppendRosterLines(*txt, names);
-                    }
-                }
-
                 /// @note Shared behaviors: <Mod>.hky\participation\<name>.json, one per shared behavior.
                 const fs::path participationDir = bundle / "participation";
                 if (fs::is_directory(participationDir, anec)) {
@@ -426,14 +377,6 @@ namespace CB {
                                                 u.kind == hky::codec::HkyArchive::UnitKind::Character });
                     }
 
-                    // Author roster drops inside a packed bundle live at "animationnames/
-                    // <char-stem>.txt" (same convention as the on-disk dir above). The
-                    // full-corpus master ships none, but a packed MOD bundle may.
-                    for (const auto& full : arc->filesUnder("animationnames/")) {
-                        if (!HasExt(full, ".txt")) continue;
-                        const std::string charKey = PathKey(fs::path(full).stem().string());
-                        if (auto txt = arc->file(full)) AppendRosterLines(*txt, m_characterAnimNames[charKey]);
-                    }
                     for (const auto& full : arc->filesUnder("participation/")) {
                         if (!HasExt(full, ".json")) continue;
                         if (auto txt = arc->file(full)) IngestParticipation(*txt, bundle.string() + ":" + full);
@@ -598,6 +541,75 @@ namespace CB {
                     [](const std::string& m) { LOG_WARN("Resolver: {}.", m); });
             }
             m_rigIndex.Finalize();
+
+            /// @brief ROSTERS FROM FOLDERS: a project's roster is every bundle animation under the folders its characters'
+            ///        `Characters\<path>.yaml` files name (HKY BuildProjectRoster), and every character of the project is
+            ///        served it in place of its animationNames. Vanilla's gender variants are positional (the same index in
+            ///        defaultmale's and defaultfemale's rosters), so a project's characters share one roster, index for index.
+            /// @note  No fallback: a character with no roster file is an error and adds nothing. An animation its unit
+            ///        names that no bundle holds (a missing file, or one the regen could not bake) drops out, logged.
+            /// @note  A character two projects list takes the roster of the first project by path.
+            {
+                namespace hc = hky::compile;
+                std::vector<std::string>                                  files;
+                std::unordered_map<std::string, std::vector<std::string>> foldersOf;   ///< character key -> folders, in load order
+                for (const RankedBundle& b : bundles) {
+                    for (auto& f : b.reader.filesUnderOrig("meshes/", ".hkx")) files.push_back(std::move(f));
+                    for (const std::string& f : b.reader.filesUnderOrig(std::string(hc::kRosterFolder) + "/", ".yaml")) {
+                        std::string err       = "not a character's roster file (Characters\\<the character's path under meshes>.yaml)";
+                        const auto  character = hc::CharacterOfRosterFile(f);
+                        const auto  text      = character ? b.reader.read(f) : std::nullopt;
+                        const auto  file      = text ? hc::ParseCharacterRosterFile(*text, err) : std::nullopt;
+                        if (!file) {
+                            LOG_ERROR("Resolver: roster file '{}' of '{}' is not read: {}", f, b.stem, err);
+                            continue;
+                        }
+                        auto& folders = foldersOf[NormalizeKey(*character)];
+                        folders.insert(folders.end(), file->animations.begin(), file->animations.end());
+                    }
+                }
+                const std::vector<std::string> animations = hc::BundleAnimationPaths(files);
+                std::size_t                    entries = 0, dropped = 0;
+                for (const auto& [projUnit, pbi] : projWinner) {
+                    const auto psrc = schemaReg ? bundles[pbi].reader.unitSource(projUnit) : nullptr;
+                    if (!psrc) continue;
+                    const std::string        dir = hky::skeleton::RigIndex::DirOf(projUnit);
+                    std::vector<std::string> characters;
+                    for (const std::string& cf : hky::decompile::ReadProjectCharacters(*psrc, *schemaReg))
+                        characters.push_back(hky::skeleton::RigIndex::JoinRel(dir, cf));
+                    std::sort(characters.begin(), characters.end());
+                    characters.erase(std::unique(characters.begin(), characters.end()), characters.end());
+                    std::vector<std::string> folders;
+                    for (const std::string& c : characters) {
+                        if (const auto it = foldersOf.find(c); it != foldersOf.end())
+                            folders.insert(folders.end(), it->second.begin(), it->second.end());
+                        else
+                            LOG_ERROR("Resolver: character '{}' of '{}' has no roster file ({}): it adds no animation to its "
+                                      "project's roster.", c, projUnit, hc::RosterFileOfCharacter(c).value_or("?"));
+                    }
+                    hc::ProjectRoster roster = hc::BuildProjectRoster(dir + "/", folders, animations);
+                    for (const std::string& f : roster.emptyFolders) LOG_WARN("Resolver: '{}': roster folder '{}' holds no animation.", projUnit, f);
+                    for (const std::string& c : characters) {
+                        const auto [at, fresh] = m_rosterProjectOf.emplace(c, projUnit);
+                        if (!fresh && projUnit < at->second) at->second = projUnit;
+                        const auto cit  = charWinner.find(c);
+                        const auto csrc = cit != charWinner.end() ? bundles[cit->second].reader.unitSource(c) : nullptr;
+                        const auto cs   = csrc ? hky::decompile::ReadCharacterStrings(*csrc) : std::nullopt;
+                        if (!cs) continue;
+                        for (const std::string& n : hc::CompareRosters(dir + "/", cs->animationNames, roster.entries).dropped) {
+                            LOG_INFO("Resolver: '{}' names animation '{}', which no bundle holds: it drops out of the roster.", c, n);
+                            ++dropped;
+                        }
+                    }
+                    LOG_INFO("Resolver: '{}': roster of {} animation(s) from {} folder(s), {} file name(s) found twice.", projUnit,
+                             roster.entries.size(), folders.size(), roster.collisions.size());
+                    entries += roster.entries.size();
+                    m_projectRosters[projUnit] = std::move(roster.entries);
+                }
+                LOG_INFO("Resolver: rosters from folders: {} project(s), {} entries, {} animation(s) dropped (named, no bundle holds "
+                         "them).", m_projectRosters.size(), entries, dropped);
+            }
+
             const std::set<std::string>& boundRigs = m_rigIndex.BoundRigs();
 
             // BONE TABLES, one per bound rig, from that rig unit's winner. Each task builds a LOCAL table
@@ -672,13 +684,6 @@ namespace CB {
         // mod's *_BDI.json into it, so a single scan gathers the whole load order.
         m_symbols.Load({ dataDir / "SKSE" / "Plugins" / "BehaviorDataInjector" });
         LOG_INFO("Resolver: {} mod symbol declaration(s) loaded.", m_symbols.DeclCount());
-
-        if (!m_characterAnimNames.empty()) {
-            std::size_t total = 0;
-            for (const auto& [k, v] : m_characterAnimNames) total += v.size();
-            LOG_INFO("Resolver: {} character-roster addition list(s) ingested ({} name(s) total) via animationnames\\.",
-                     m_characterAnimNames.size(), total);
-        }
     }
 
     void Resolver::WaitReady() const
@@ -686,6 +691,13 @@ namespace CB {
         if (m_ready.load(std::memory_order_acquire)) return;
         std::unique_lock<std::mutex> lk(m_initMutex);
         m_initCv.wait(lk, [this] { return m_ready.load(std::memory_order_acquire); });
+    }
+
+    bool Resolver::WaitReadyFor(std::chrono::milliseconds limit) const
+    {
+        if (m_ready.load(std::memory_order_acquire)) return true;
+        std::unique_lock<std::mutex> lk(m_initMutex);
+        return m_initCv.wait_for(lk, limit, [this] { return m_ready.load(std::memory_order_acquire); });
     }
 
     void Resolver::CompileAll(const std::function<void(std::size_t, std::size_t)>& progress)
@@ -751,8 +763,8 @@ namespace CB {
                 for (const auto& n : rb.table->names) in += n + '\n';
             }
             if (gs.isCharacter)
-                if (const auto it = m_characterAnimNames.find(PathKey(fs::path(key).stem().string())); it != m_characterAnimNames.end())
-                    for (const auto& n : it->second) in += "roster\t" + n + '\n';
+                if (const std::vector<std::string>* roster = RosterOf(key))
+                    for (const auto& n : *roster) in += "roster\t" + n + '\n';
             m_graphKeys[key] = Fnv64(in, Fnv64(key, seed));
         }
     }
@@ -1035,6 +1047,24 @@ namespace CB {
         LOG_INFO("Resolver: {} animation patch(es) on {} clip(s), {} of them compiled only for it.", bound, byClip.size(), added);
     }
 
+    std::size_t Resolver::PlaceNewAnimations(const std::filesystem::path& dataRoot)
+    {
+        namespace fs = std::filesystem;
+        std::scoped_lock lock(m_placedMutex);
+        for (const NativeAnim& a : m_nativeAnims) {
+            if (a.patchedOnly) continue;
+            const fs::path  out = dataRoot / fs::path(a.outKey);
+            std::error_code ec;
+            if (fs::exists(out, ec) || ec) continue;
+            fs::create_directories(out.parent_path(), ec);
+            /// @note Empty, never read: every graph open waits for the warm-up (WaitForCompile), which writes the clip
+            ///       first. Opening it here is all the scan needs.
+            if (std::ofstream(out, std::ios::binary)) m_placed.push_back(a.outKey);
+            else LOG_WARN("Community Behaviors: could not create '{}' before the game's file scan - it A-poses until the next launch.", out.string());
+        }
+        return m_placed.size();
+    }
+
     std::size_t Resolver::WriteNativeAnimations(const std::filesystem::path& dataRoot,
                                                 const AnimExecutor* exec,
                                                 const std::function<void()>* onUnit) const
@@ -1239,6 +1269,18 @@ namespace CB {
             else LOG_WARN("Community Behaviors: could not remove orphaned compiled animation '{}': {}", p.string(), rec.message());
         }
         SaveAnimLedger(ledgerPath, header, next);
+
+        /// @note A file PlaceNewAnimations created and nothing wrote would hide an archive's copy of the clip, and load as
+        ///       nothing: removed, so the clip is missing until a later launch compiles it.
+        {
+            std::scoped_lock lock(m_placedMutex);
+            for (const auto& key : m_placed) {
+                const fs::path  p = dataRoot / fs::path(key);
+                std::error_code ec;
+                if (fs::file_size(p, ec) != 0 || ec) continue;
+                if (fs::remove(p, ec)) LOG_WARN("Community Behaviors: '{}' was not compiled - its empty placeholder is removed.", p.string());
+            }
+        }
 
         const std::size_t w = written.load(std::memory_order_relaxed);
         const std::size_t fl = failed.load(std::memory_order_relaxed);
@@ -1552,26 +1594,12 @@ namespace CB {
         return hky::compile::DeriveClipInputsFromGraph(graph.root);
     }
 
-    std::size_t Resolver::FoldAuthorRoster(const std::string& characterStem, std::vector<std::string>& names) const
+    const std::vector<std::string>* Resolver::RosterOf(const std::string& characterKey) const
     {
-        const auto ci = m_characterAnimNames.find(characterStem);
-        if (ci == m_characterAnimNames.end()) return 0;
-        std::unordered_set<std::string> have(names.begin(), names.end());
-        /// @note Names are unioned EXACTLY, as authored. The engine's LoadClips keys slots by lowercase filename
-        ///       (codec::resource::ClipSlotKey), so an authored name sharing a slot key with an existing entry would
-        ///       overwrite that slot and pad the roster — passed through as written, but warned about.
-        std::unordered_set<std::string> slots;
-        for (const auto& n : names) slots.insert(hky::codec::resource::ClipSlotKey(n));
-        std::size_t folded = 0;
-        for (const auto& a : ci->second) {
-            if (!have.insert(a).second) continue;
-            if (!slots.insert(hky::codec::resource::ClipSlotKey(a)).second)
-                LOG_WARN("Resolver: author roster entry '{}' for '{}' shares an animation slot (same file name) with an "
-                         "existing entry — the engine binds only the later one.", a, characterStem);
-            names.push_back(a);
-            ++folded;
-        }
-        return folded;
+        const auto p = m_rosterProjectOf.find(NormalizeKey(characterKey));
+        if (p == m_rosterProjectOf.end()) return nullptr;
+        const auto r = m_projectRosters.find(p->second);
+        return r == m_projectRosters.end() ? nullptr : &r->second;
     }
 
     std::vector<hky::compile::FolderClip> Resolver::ClipsUnder(std::string_view projectRoot, std::string_view folder) const
@@ -1804,24 +1832,9 @@ namespace CB {
 
     std::vector<std::string> Resolver::ServedRoster(const std::string& characterKey) const
     {
-        auto* reg = hky::schema::SharedRegistry();
-        const auto it = m_sources.find(NormalizeKey(characterKey));
-        if (!reg || it == m_sources.end()) return {};
-        const RigBones rb = BonesFor(it->first);
-        hky::decompile::ParsedHky graph;
-        std::string err;
-        if (!hky::decompile::MergeLayersSkippingBroken(it->second.layers, *reg, rb.table ? &rb.table->names : nullptr, graph, err)) {
-            LOG_WARN("Resolver: roster read of '{}' failed: {}", it->first, err);
-            return {};
-        }
-        hky::decompile::GraphEdit edit(graph, *reg);
-        std::vector<std::string> names;
-        bool found = false;
-        edit.ForEach("hkbCharacterStringData", [&](hky::codec::io::SchemaObject& so) {
-            if (!found) { names = so.FieldRef("animationNames").strs; found = true; }
-        });
-        FoldAuthorRoster(PathKey(fs::path(it->first).stem().string()), names);
-        return names;
+        if (!m_sources.contains(NormalizeKey(characterKey))) return {};
+        const std::vector<std::string>* roster = RosterOf(characterKey);
+        return roster ? *roster : std::vector<std::string>{};
     }
 
     std::vector<std::string> Resolver::BehaviorUnitKeys() const
@@ -2046,13 +2059,15 @@ namespace CB {
         hky::codec::io::SchemaObject* sd = nullptr;
         edit.ForEach("hkbCharacterStringData", [&](hky::codec::io::SchemaObject& so) { if (!sd) sd = &so; });
         if (!sd) { LOG_WARN("Resolver: character '{}' has no string data — served as merged.", key); return; }
-        const std::string cstem = PathKey(fs::path(key).stem().string());
 
-        /// @note The author-facing roster drop (animationnames\<stem>.txt) folds in as an EXACT-case union: Havok binds
-        ///       case-sensitively, so a lowercased dedup would drop the exact name a clip binds.
+        /// @note The roster is its project's, whatever the units' animationNames say.
         std::vector<std::string>& names = sd->FieldRef("animationNames").strs;
-        if (const std::size_t folded = FoldAuthorRoster(cstem, names))
-            LOG_INFO("Resolver: folded {} author roster addition(s) into character '{}'.", folded, key);
+        if (const std::vector<std::string>* roster = RosterOf(key)) {
+            names = *roster;
+        } else {
+            LOG_ERROR("Resolver: character '{}' is in no project's roster - it is served with none.", key);
+            names.clear();
+        }
         /// @note Exact-case union, as the author roster's.
         std::size_t dynamic = 0;
         for (const std::string& n : DynamicClipRoster(hky::compile::ProjectRootOf(key)))
@@ -2119,8 +2134,14 @@ namespace CB {
             for (const auto& [stem, n] : nullMarkers) m_nullMarkers[stem] += n;   // m_mutex is held
             for (const auto& skipped : graph.skippedLayers)
                 LOG_ERROR("Community Behaviors: skipping mod '{}' for '{}', the others still merge: {}", skipped.stem, key, skipped.why);
-            /// @note Havok indexes a missing state as -1 and crashes when the transition is checked or taken; the merge
-            ///       can't tell which mod should have kept the state, so it is named, not repaired.
+            /// @note Havok indexes a missing state as -1 and crashes when the transition is checked or taken. The layer that
+            ///       deleted a state may name where its transitions go (`redirect`); one heading nowhere is dropped by the
+            ///       merge, and named here so the missing redirect stays visible. A missing start state can't be dropped.
+            for (const auto& r : graph.redirected) LOG_INFO("Community Behaviors: '{}': {}", key, hky::decompile::Describe(r));
+            for (const auto& e : graph.redirectErrors) LOG_ERROR("Community Behaviors: '{}': {}", key, e);
+            for (const auto& dropped : graph.droppedTransitions)
+                LOG_ERROR("Community Behaviors: '{}': {} - the transition is dropped (no mod has the state, and none redirects it)", key,
+                          hky::decompile::Describe(dropped));
             for (const auto& missing : graph.missingStates)
                 LOG_ERROR("Community Behaviors: '{}': {} (the game crashes when Havok checks it)", key, hky::decompile::Describe(missing));
             hky::decompile::GraphEdit edit(graph, *reg);

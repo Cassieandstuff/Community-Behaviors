@@ -162,6 +162,15 @@ namespace CB::feature::controller::speed {
         return WalkAndRun(actor, walkF, runF) ? run * walkF / runF : run;
     }
 
+    float Standing(RE::Actor* actor, Gait gait)
+    {
+        float walk = 0.0f, run = 0.0f;
+        /// @note A type of neither: the default's own, which a character without any other walks at.
+        if (!WalkAndRun(actor, walk, run)) walk = 148.0f, run = 370.0f;
+        const float mult = actor->AsActorValueOwner()->GetActorValue(RE::ActorValue::kSpeedMult);
+        return (gait == Gait::Walk ? walk : run) * (mult > 0.0f ? mult * 0.01f : 1.0f);
+    }
+
     Gait GaitOfSpeed(RE::Actor* actor, float speed)
     {
         float walkF = 0.0f, runF = 0.0f;

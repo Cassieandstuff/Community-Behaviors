@@ -183,7 +183,7 @@ namespace CB::feature::input {
             return taken;
         }
 
-        [[maybe_unused]] const bool s_hook = DoAction::Subscribe(&OnDoAction, hooks::Priority::Normal, "Advanced Input attack buffer", "adv_input");
+        [[maybe_unused]] const bool s_hook = DoAction::Subscribe(&OnDoAction, hooks::Priority::Normal, "Advanced Input attack buffer");
 
         /// @brief PlayerInputHandler::ProcessButton of the attack keys' handler (the slot CharCareful hooks too).
         struct AttackButtonSlot {

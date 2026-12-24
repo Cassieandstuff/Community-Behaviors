@@ -14,10 +14,6 @@
 
 namespace CB::feature::controller::stride {
 
-    /// @brief [Character] bRunOver (char_run_over) at launch, then SetOn. Needs parkour.
-    bool On();
-    void SetOn(bool on);
-
     /// @brief Each step, before anything else is asked: how she goes (units/s), where the stick points, and what her body steps up (units).
     void Going(const Hull& hull, float vx, float vy, bool pushing, float stick, float stepUp);
 

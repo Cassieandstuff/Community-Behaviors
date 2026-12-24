@@ -10,7 +10,7 @@
 
 namespace CB::feature::camera::zoom {
 
-    /// @brief The player's zoom settings: settings.ini [Camera], edited live from the menu.
+    /// @brief The player's zoom settings: player.ini [Camera], edited live from the menu.
     struct Settings {
         float preferred   = 330.0f;   ///< fPreferredDistance: the boom's length with no zoom rule holding, game units
         bool  manual      = true;     ///< bManualZoom: the wheel moves the camera; off, it always sits at the preferred distance
@@ -18,13 +18,13 @@ namespace CB::feature::camera::zoom {
         float halflife    = 0.12f;    ///< fZoomHalflife: seconds for the boom to close half its gap to the zoom's goal
     };
 
-    /// @brief The settings now. Thread-safe; read from settings.ini once.
+    /// @brief The settings now. Thread-safe; read once (player.ini, then the build's settings.ini).
     Settings Current();
 
     /// @brief Use `s` from the next frame on, without saving it.
     void Set(const Settings& s);
 
-    /// @brief Writes the settings to settings.ini [Camera]; false when the file could not be written.
+    /// @brief Writes the settings to player.ini [Camera]; false when the file could not be written.
     bool Save();
 
     /// @brief The boom's length CB's zoom showed last frame (game units, the pitch zoom left out); 0 before any frame.

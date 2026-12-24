@@ -129,8 +129,8 @@ namespace CB::platform::hooks {
 
         void InstallFunctions()
         {
-            if (!core::debug::FlagOn("havok_runtime")) {
-                LOG_INFO("havok runtime: off ([{}] bEnable) — vanilla runs", kSection);
+            if (!core::debug::On("havok.runtime")) {
+                LOG_INFO("havok runtime: off (the debug list's havok.runtime) — vanilla runs");
                 return;
             }
             auto image = std::make_unique<DllSource>();

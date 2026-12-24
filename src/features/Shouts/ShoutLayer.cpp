@@ -29,12 +29,6 @@ namespace CB::feature::shouts::layer {
         float g_upperTarget = 0.0f, g_legsTarget = 0.0f, g_upper = 0.0f, g_legs = 0.0f;
         bool  g_written     = false;
 
-        bool On()
-        {
-            static const bool on = dbg::FlagOn("shout_movement");
-            return on;
-        }
-
         float BlendTime()
         {
             static const float t = [] {
@@ -134,7 +128,6 @@ namespace CB::feature::shouts::layer {
 
         void Tick()
         {
-            if (!On()) return;
             auto* player = RE::PlayerCharacter::GetSingleton();
             if (!player || !player->Is3DLoaded()) return;
             Attach(*player);
@@ -157,7 +150,7 @@ namespace CB::feature::shouts::layer {
             g_written = true;
         }
 
-        [[maybe_unused]] const bool s_dispatch = core::ui::AfterInputDispatch(&Tick, "Shout layer", "shout_movement");
+        [[maybe_unused]] const bool s_dispatch = core::ui::AfterInputDispatch(&Tick, "Shout layer");
 
     }  // namespace
 

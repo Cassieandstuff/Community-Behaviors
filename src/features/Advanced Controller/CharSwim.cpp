@@ -26,7 +26,7 @@ namespace CB::feature::controller {
 
         bool Swimming(RE::Actor& actor)
         {
-            static const bool on = core::debug::FlagOn("char_swim_component");
+            static const bool on = core::debug::On("swim.component");
             if (!on) return false;
             const auto* ctrl = actor.GetCharController();
             return ctrl && ctrl->context.currentState == RE::hkpCharacterStateType::kSwimming;

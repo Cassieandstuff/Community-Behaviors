@@ -130,10 +130,10 @@ namespace CB::feature::relay {
             const ::hkbContext& _context;
         };
 
-        /// @brief relay_condition_trace: log a condition's first result per character and every change after.
+        /// @brief logs.relay-conditions: log a condition's first result per character and every change after.
         void Trace(const GameRelayCondition* condition, const ::hkbCharacter* character, RE::Actor* actor, bool result)
         {
-            static const bool on = core::debug::FlagOn("relay_condition_trace");
+            static const bool on = core::debug::On("logs.relay-conditions");
             if (!on) return;
             static std::mutex                                             lock;
             static std::map<std::pair<const void*, const void*>, bool>    last;
