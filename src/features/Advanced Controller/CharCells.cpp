@@ -253,7 +253,9 @@ namespace CB::feature::controller::cells {
                 if (b.key.interior || !b.place) return std::nullopt;
                 return lc::NavCellGrid(b.field.get(), *b.place, b.key.x, b.key.y, b.unknown, 4096.0f, 4, -32768.0f, 32768.0f);
             };
-            sources.log = [](const std::string& line) { LOG_INFO("{}", line); };
+            sources.log      = [](const std::string& line) { LOG_INFO("{}", line); };
+            sources.released = [] { CB::platform::traversal::TrimModels(); };
+            sources.cached   = [] { return CB::platform::traversal::ModelsKeptBytes(); };
             sources.threadStart = [] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); };
             sources.name = [](int model) {
                 std::lock_guard lock(S().lock);
