@@ -463,6 +463,8 @@ namespace CB::feature::controller {
 
     lc::FloorVerdict SdkVerdict(const FloorVerdict& v) { return ToSdk(v); }
 
+    lc::FloorBody SdkBody(const Hull& hull) { return BodyOf(hull); }
+
     void FloorRayXY(const Hull& hull, int i, const FloorTunables& t, float& x, float& y, bool hind)
     {
         lc::FloorRayXY(BodyOf(hull), i, TunablesOf(t), x, y, hind);

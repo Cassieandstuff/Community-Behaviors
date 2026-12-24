@@ -224,6 +224,8 @@ namespace CB::feature::controller {
 
     /// @brief `v` as HKY's own verdict, for the laws that take one (locomotion::StepWalk).
     hky::locomotion::FloorVerdict SdkVerdict(const FloorVerdict& v);
+    /// @brief `hull` as HKY's floor query and planes read it.
+    hky::locomotion::FloorBody SdkBody(const Hull& hull);
 
     /// @brief locomotion::SlopeRise on the ground of `v`.
     inline float SlopeRise(const FloorVerdict& v, float dx, float dy) { return hky::locomotion::SlopeRise(SurfaceOf(v), dx, dy); }
