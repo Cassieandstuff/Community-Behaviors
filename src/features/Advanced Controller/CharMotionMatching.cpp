@@ -15,6 +15,7 @@
 #include "CharMovementModel.h"
 #include "CharPoseSearch.h"
 #include "CharSkeletonWatch.h"
+#include "features/Advanced Input/History.h"
 #include "features/Limb Hold/LimbHoldDriver.h"
 #include "features/Root Offset/RootOffsetDriver.h"
 #include <hky/locomotion/StepSounds.h>
@@ -553,9 +554,30 @@ namespace CB::feature {
             return true;
         }();
 
-        /// @brief One node's matcher for one character, kept apart from the node as the dead blend is.
+        /// @brief The events the parkour asks a node for: each a moment in the action history, where it waits as Asked until a node takes it.
+        /// @note  Named here because moments register during static initialization. An Event channel by another name hears nothing (MatchSlot::hears).
+        struct MoveEvent {
+            const char*     name;
+            input::MomentId moment;
+        };
+        const std::array<MoveEvent, 8> kMoveEvents = [] {
+            std::array<MoveEvent, 8> out{ { { "reach" }, { "leap" }, { "catch" }, { "grab" }, { "climb" }, { "vault" }, { "letGo" }, { "through" } } };
+            for (MoveEvent& e : out) e.moment = input::RegisterMoment(e.name);
+            return out;
+        }();
+        constexpr double kAskWindow = 0.2;   ///< seconds an event waits for a node that can answer it
+
+        /// @brief One event a node answers: its moment and the variable that says where it wants her.
+        struct Hears {
+            int             event  = -1;   ///< Database::events
+            input::MomentId moment = input::kNoMoment;
+            std::string     variable;      ///< byte-exact
+        };
+
+        /// @brief One node's matcher for one character, kept apart from the node as the crossfade is.
         struct MatchSlot {
             ps::Matcher        matcher;
+            std::vector<Hears> hears;
             const Database*    db    = nullptr;
             float              retry = 0;   ///< seconds until asking for the database again
             Inputs             before = InitialInputs();
@@ -1472,6 +1494,41 @@ namespace CB::feature {
         t.slots.erase(node);
     }
 
+    namespace {
+        /// @brief What of the parkour's events the node may still answer: asked within kAskWindow, and nothing taken since. The first sent first.
+        std::vector<ps::EventAsk> AsksOf(const RE::Actor* actor, const std::vector<Hears>& hears)
+        {
+            std::vector<ps::EventAsk> asked, out;
+            if (hears.empty()) return out;
+            input::ReadHistory(actor, [&](const hky::locomotion::ActionHistory& history, double now) {
+                using Phase = hky::locomotion::HistoryPhase;
+                constexpr float kNever = 1.0e6f;
+                float           taken  = kNever;
+                for (const Hears& h : hears) taken = (std::min)(taken, history.Since(h.moment, Phase::Taken, now, kNever));
+                hky::locomotion::HistoryEntry e;
+                for (int i = 0; history.Newest(i, e) && now - e.time <= kAskWindow; ++i) {
+                    const auto h = std::find_if(hears.begin(), hears.end(), [&](const Hears& x) { return x.moment == e.kind; });
+                    if (e.phase != Phase::Asked || h == hears.end()) continue;
+                    const float age = static_cast<float>(now - e.time);
+                    if (taken <= age || history.Since(e.kind, Phase::Refused, now, kNever) <= age || history.Since(e.kind, Phase::Expired, now, kNever) <= age) continue;
+                    ps::EventAsk ask;
+                    ask.id    = static_cast<std::uint64_t>(e.time * 1.0e6) + 1;
+                    ask.event = h->event;
+                    asked.push_back(ask);
+                }
+            });
+            /// @note An event whose place cannot be read goes nowhere: she must not leap at where she stands.
+            for (auto ask = asked.rbegin(); ask != asked.rend(); ++ask) {
+                const auto           h = std::find_if(hears.begin(), hears.end(), [&](const Hears& x) { return x.event == ask->event; });
+                hky::runtime::Float4 place;
+                if (!ch::GetGraphFloat4(actor, h->variable, place) || !std::isfinite(place.x) || !std::isfinite(place.y) || !std::isfinite(place.z)) continue;
+                ask->right = place.x, ask->ahead = place.y, ask->up = place.z, ask->turn = place.w;
+                out.push_back(*ask);
+            }
+            return out;
+        }
+    }  // namespace
+
     int controller::motion::RunMatcher(const ::hkbContext& context, PoseSearchGenerator& node, float timestep, bool restart)
     {
         if (!On()) return -1;
@@ -1492,6 +1549,15 @@ namespace CB::feature {
             s.db = DatabaseFor(desc->spec, desc->rig);
             if (!s.db) return -1;
             s.binds      = std::move(desc->binds);
+            for (const ps::EventChannel& e : s.db->events) {
+                const auto known = std::find_if(kMoveEvents.begin(), kMoveEvents.end(), [&](const MoveEvent& m) { return e.name == m.name; });
+                const auto bind  = std::find_if(s.binds.events.begin(), s.binds.events.end(), [&](const ch::motion::EventBind& b) { return desc->spec.channels[static_cast<std::size_t>(b.channel)].name == e.name; });
+                if (known == kMoveEvents.end() || bind == s.binds.events.end()) {
+                    LOG_WARN("motion matching: event channel '{}' hears nothing - {}", e.name, known == kMoveEvents.end() ? "no event of that name is ever asked" : "its query is bound to no variable");
+                    continue;
+                }
+                s.hears.push_back({ ps::EventNamed(*s.db, e.name), known->moment, bind->variable });
+            }
             s.poses      = ps::PoseChannelsOf(desc->spec, desc->rig);
             s.poseBones  = ps::BonesOf(s.poses);
             s.contacts   = ps::ContactChannelsOf(desc->spec, desc->rig);
@@ -1610,7 +1676,9 @@ namespace CB::feature {
         if (node.m_ledgeDistance > 0.0f) request.ledgeDistance = node.m_ledgeDistance;
         else if (float ledge = 0.0f; s.traversal && ch::GetGraphFloat(actor, ps::kLedgeDistanceVariable, ledge) && ledge > 0.0f) request.ledgeDistance = ledge;
         /// @note Her path as it is, not aimed from the drawn root: what that adds comes after (CoveringRate).
-        if (s.speedBound)
+        /// @note A move an event started goes at its own pace: neither her path nor her speed is what it is for.
+        const bool moving = s.matcher.Move().id != 0;
+        if (s.speedBound && !moving)
             request.rate = asking ? ps::PathRate(db, s.playingClip, s.playingTime, asking->path, s.rate, s.rateVelocity, timestep)
                                   : ps::NodeRate(db, s.playingClip, s.playingTime, node.m_speed, s.rate, s.rateVelocity, timestep);
         if (s.part) {
@@ -1620,7 +1688,7 @@ namespace CB::feature {
                                 !db.databases[static_cast<std::size_t>(db.clips[static_cast<std::size_t>(s.playingClip)].database)].phase.empty();
             request.rate      = s.playingClip >= 0 && request.haveQuery && !phase ? s.keep.speed : 1.0f;
         }
-        if (covers) {
+        if (covers && !moving) {
             const auto& now = request.samples[static_cast<std::size_t>(hky::anim::features::kNow)];
             request.rate    = ps::CoveringRate(db, s.playingClip, s.playingTime, request.rate, hky::locomotion::CoverSpeed(offset, now.vx, now.vy, catchUp));
         }
@@ -1715,7 +1783,16 @@ namespace CB::feature {
                 if (ranOn) request.playedTo = *at;
                 TellOrder(s, *at, timestep, ranOn);
             }
+        request.asks = AsksOf(actor, s.hears);
         ps::MatchStep step = s.matcher.Update(db, request, timestep);
+        if (const ps::EventAnswer& t = step.taken; t.id) {
+            const auto h = std::find_if(s.hears.begin(), s.hears.end(), [&](const Hears& x) { return x.event == t.event; });
+            if (h != s.hears.end()) input::RecordFor(actor, h->moment, hky::locomotion::HistoryPhase::Taken, t.clip);
+            if (LogBudget())
+                LOG_INFO("motion matching: '{}' of {} -> clip {} '{}' from {:.2f} s to {:.2f} s, ends {:.0f} short (right {:.0f}, ahead {:.0f}, up {:.0f}, turn {:.0f} deg)",
+                         db.events[static_cast<std::size_t>(t.event)].name, actor->GetName(), t.clip, db.clips[static_cast<std::size_t>(t.clip)].name, t.from, t.over, t.gap, t.miss.right,
+                         t.miss.ahead, t.miss.up, t.miss.turn * 57.29578f);
+        }
         /// @note The wall node's every step, for the player, while its clips do not show in game (2026-12-19): asked or not, searched or not,
         ///       what won, what plays, and the curves it was given. Temporary.
         if (isPlayer && std::any_of(db.databases.begin(), db.databases.end(), [](const ps::PoseDatabase& d) { return d.name == "WR_Run"; })) {

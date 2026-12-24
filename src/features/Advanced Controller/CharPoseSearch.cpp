@@ -730,7 +730,7 @@ namespace CB::feature::controller::motion {
             loco::SpecChannel        out;
             if (channel) {
                 out.name  = name(channel->m_name);
-                out.kind  = static_cast<loco::ChannelKind>(std::clamp<int>(channel->m_kind, 0, static_cast<int>(loco::ChannelKind::Contact)));
+                out.kind  = static_cast<loco::ChannelKind>(std::clamp<int>(channel->m_kind, 0, static_cast<int>(loco::ChannelKind::Event)));
                 out.axis  = channel->m_axis;
                 out.carry = std::isfinite(channel->m_carry) ? channel->m_carry : 0.0f;
                 out.curve = name(channel->m_curve);
@@ -745,6 +745,7 @@ namespace CB::feature::controller::motion {
                     else if (path == "source") desc.binds.sources.push_back({ c, variable });
                     else if (path == "query" && out.kind == loco::ChannelKind::Contact) desc.binds.contacts.push_back({ c, variable });
                     else if (path == "query" && out.kind == loco::ChannelKind::Curve) desc.binds.curves.push_back({ c, variable });
+                    else if (path == "query" && out.kind == loco::ChannelKind::Event) desc.binds.events.push_back({ c, variable });
                 });
             }
             spec.channels.push_back(std::move(out));

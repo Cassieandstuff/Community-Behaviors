@@ -124,6 +124,12 @@ namespace CB::feature::controller::motion {
         std::string variable;   ///< byte-exact
     };
 
+    /// @brief An event channel's query bound to a variable: where the event wants her, from her root as she stands (right, ahead, up, radians clockwise).
+    struct EventBind {
+        int         channel = 0;
+        std::string variable;   ///< byte-exact
+    };
+
     /// @brief A channel's `source` bound to an object pointer variable: channel `channel` reads its part of the object each character has there.
     struct SourceBind {
         int         channel = 0;
@@ -138,6 +144,7 @@ namespace CB::feature::controller::motion {
         std::vector<SampleBind>               samples;
         std::vector<ContactBind>              contacts;
         std::vector<CurveBind>                curves;
+        std::vector<EventBind>                events;
         std::vector<std::vector<std::string>> weights;   ///< [profile][weight]: the variable its value comes from, or empty
         std::vector<std::string>              blends;    ///< [database]: the variable its profileBlend comes from, or empty
         std::string selectedIndex, selectedTime, selectedCost, blendRemaining, livePlaying;   ///< output-bound variables, or empty
