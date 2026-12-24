@@ -64,6 +64,23 @@ namespace CB::platform::physics {
         };
 
         /// @brief The game-units hit a sweep contact makes, as CastShape reports it and `accept` sees it.
+        /// @brief The material a ray hit (a MATERIAL_ID), read as the exe reads a contact's in its stairs test (bhkCharacterController's
+        ///        IsStairsContact): the mesh-like shape seen through a MOPP, its child's material at the hit's leaf shape key, else the
+        ///        root wrapper's own; 0 when there is none.
+        /// @note  The leaf key is the last valid entry of the ray's key path, as a contact's m_shapeKeyB is the leaf's.
+        std::uint32_t MaterialOf(const ::hkpCollidable* body, const ::hkpWorldRayCastOutput& out)
+        {
+            const ::hkpShape* root = body ? body->getShape() : nullptr;
+            if (!root) return 0;
+            ::hkpShapeKey key = HK_INVALID_SHAPE_KEY;
+            for (int i = 0; i < ::hkpShapeRayCastOutput::MAX_HIERARCHY_DEPTH && out.m_shapeKeys[i] != HK_INVALID_SHAPE_KEY; ++i) key = out.m_shapeKeys[i];
+            if (const ::hkpShape* mesh = ::bhkGetMeshShape(root))
+                if (const auto* wrapper = reinterpret_cast<const ::bhkShape*>(mesh->getUserData()))
+                    return key != HK_INVALID_SHAPE_KEY ? wrapper->GetMaterialID(key) : wrapper->m_materialID;
+            const auto* wrapper = reinterpret_cast<const ::bhkShape*>(root->getUserData());
+            return wrapper ? wrapper->m_materialID : 0;
+        }
+
         ph::Hit HitOf(const ::hkContactPoint& contact, float fraction, const ::hkpCollidable* body)
         {
             ph::Hit hit;
@@ -319,6 +336,7 @@ namespace CB::platform::physics {
             hit.normal   = { n(0), n(1), n(2) };
             hit.layer    = static_cast<std::uint8_t>(layer);
             hit.userData = reinterpret_cast<std::uint64_t>(body);
+            hit.material.id = MaterialOf(body, pick.m_rayOutput);
             if (!filter.accept.Accepts(hit)) return std::nullopt;
             return hit;
         }
