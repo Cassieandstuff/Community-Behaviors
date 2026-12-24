@@ -1562,10 +1562,36 @@ namespace CB::feature {
         ///        states made. An experiment in the debug list: it goes when it has read 0 over a round of play, and these
         ///        states' own walk with it, the game then calling StepWalk.
         /// @note  The player only: an NPC's ground step follows its path (travel::Pursue) on a speed read after TakeBody.
+        /// @note  Read live: the entry is read again whenever the debug page saves a value (core::debug::Generation), so
+        ///        ticking the box starts and stops the check. Each run counts afresh; its stop logs its counts.
+        struct ShadowRun {
+            std::mutex                 lock;
+            std::atomic<std::uint64_t> generation{ ~std::uint64_t{} };
+            std::atomic<bool>          on{ false };
+            std::atomic<std::uint64_t> steps{ 0 }, misses{ 0 };
+        };
+
+        ShadowRun g_shadow;
+
         bool WalkShadowOn()
         {
-            static const bool on = core::debug::On("walk_shadow");
-            return on;
+            const std::uint64_t generation = core::debug::Generation();
+            if (g_shadow.generation.load(std::memory_order_acquire) == generation) return g_shadow.on.load(std::memory_order_relaxed);
+            std::scoped_lock guard(g_shadow.lock);
+            if (g_shadow.generation.load(std::memory_order_relaxed) != generation) {
+                const bool on  = core::debug::On("walk_shadow");
+                const bool was = g_shadow.on.exchange(on, std::memory_order_relaxed);
+                if (on && !was) {
+                    g_shadow.steps.store(0, std::memory_order_relaxed);
+                    g_shadow.misses.store(0, std::memory_order_relaxed);
+                    LOG_INFO("walk shadow: started, comparing the player's plain walking steps with HKY's StepWalk");
+                } else if (was && !on) {
+                    LOG_INFO("walk shadow: stopped, {} plain steps compared, {} differed", g_shadow.steps.load(std::memory_order_relaxed),
+                             g_shadow.misses.load(std::memory_order_relaxed));
+                }
+                g_shadow.generation.store(generation, std::memory_order_release);
+            }
+            return g_shadow.on.load(std::memory_order_relaxed);
         }
 
         hky::physics::Vec3 Vec(const ::hkVector4& v) { return { v(0), v(1), v(2) }; }
@@ -1624,8 +1650,6 @@ namespace CB::feature {
             bool           rail = false;
         };
 
-        std::atomic<std::uint64_t> g_shadowSteps{ 0 }, g_shadowMisses{ 0 };
-
         bool Differs(float live, float walk) { return !(std::fabs(live - walk) <= 1.0e-5f * (std::max)(1.0f, std::fabs(live))); }
 
         /// @brief Runs StepWalk on the shadow and compares it with what this step's ground states left.
@@ -1654,10 +1678,12 @@ namespace CB::feature {
             field("airTime", t.airTime, s.memory.airTime);
             /// @note Only an air step reckons the fall: on the ground the live apex may still wait to adopt an outside write.
             if (out.airStep) field("apex", t.fallApex, s.memory.apex);
-            const std::uint64_t n      = g_shadowSteps.fetch_add(1, std::memory_order_relaxed) + 1;
-            std::uint64_t       misses = g_shadowMisses.load(std::memory_order_relaxed);
+            /// @note A step shadowed before the box was cleared is not counted after the stop logged the run's counts.
+            if (!g_shadow.on.load(std::memory_order_relaxed)) return;
+            const std::uint64_t n      = g_shadow.steps.fetch_add(1, std::memory_order_relaxed) + 1;
+            std::uint64_t       misses = g_shadow.misses.load(std::memory_order_relaxed);
             if (!why.empty()) {
-                misses = g_shadowMisses.fetch_add(1, std::memory_order_relaxed) + 1;
+                misses = g_shadow.misses.fetch_add(1, std::memory_order_relaxed) + 1;
                 if (misses <= 20) LOG_WARN("walk shadow: step {} ({}, {}) differs:{}", n, Name(plain), lc::Name(out.event), why);
             }
             if ((n & (n - 1)) == 0) LOG_INFO("walk shadow: {} plain steps compared, {} differ", n, misses);
