@@ -59,6 +59,7 @@ namespace CB::platform::traversal {
             std::string                   model;
             RE::FormID                    cell = 0;
             std::vector<lc::MeshTriangle> triangles;
+            std::vector<std::uint32_t>    materials;   ///< one per triangle, what it is made of
             bool                          closed = true;
             int                           bodies = 0;
             Clock::time_point             last;
@@ -190,22 +191,27 @@ namespace CB::platform::traversal {
                 /// @note Only a model with no bake needs its collision: a bake, or nothing to hold, answers without it.
                 if (s.provider.Get(body.model, part).state != lc::ModelProvider::State::Missing) return;
                 std::vector<lc::MeshTriangle> tris;
+                std::vector<std::uint32_t>    materials;
                 bool                          closed = false;
-                CB::platform::physics::ReadBodyTriangles(static_cast<const ::hkpEntity*>(body.entity), static_cast<const ::hkpWorld*>(body.world), tris, closed);
+                CB::platform::physics::ReadBodyTriangles(static_cast<const ::hkpEntity*>(body.entity), static_cast<const ::hkpWorld*>(body.world), tris, closed,
+                                                         &materials);
                 if (!fixed) {
                     Into(body.place, tris);
                     {
                         std::scoped_lock lock(s.mutex);
                         if (!s.offered.insert(key).second) return;
                     }
-                    s.provider.Offer(body.model, part, std::move(tris), closed);
+                    s.provider.Offer(body.model, part, std::move(tris), closed, 0.0f, std::move(materials));
                     return;
                 }
                 Into(body.root, tris);
                 std::scoped_lock lock(s.mutex);
                 Gathered& g = s.gathering[body.ref];
                 if (g.bodies == 0) g.model = body.model, g.cell = body.cell, s.refsOf[lc::BakeIndex::ModelKey(body.model)].push_back(body.ref);
+                g.materials.resize(g.triangles.size(), 0u);
                 g.triangles.insert(g.triangles.end(), tris.begin(), tris.end());
+                g.materials.insert(g.materials.end(), materials.begin(), materials.end());
+                g.materials.resize(g.triangles.size(), 0u);
                 g.closed = g.closed && closed, ++g.bodies, g.last = Clock::now();
             }
             void BodyRemoved(wd::BodyId id) override
@@ -259,7 +265,7 @@ namespace CB::platform::traversal {
             for (const RE::FormID ref : refs->second) s.gathering.erase(ref);
             s.refsOf.erase(refs);
         }
-        s.provider.Offer(model, part, std::move(g.triangles), g.closed, weight);
+        s.provider.Offer(model, part, std::move(g.triangles), g.closed, weight, std::move(g.materials));
         const auto now = s.provider.Get(model, part, weight);
         if (now.state == lc::ModelProvider::State::Ready) return { now.mesh, false };
         return { nullptr, now.state == lc::ModelProvider::State::NotReady };

@@ -17,6 +17,7 @@
 #include <RE/H/hkpBroadPhaseCastCollector.h>
 #include <RE/T/TESHavokUtilities.h>
 #include <RE/T/TESObjectREFR.h>
+#include <RE/B/bhkShape.h>
 #include <RE/H/hkpBvTreeShape.h>
 #include <RE/H/hkpTypedBroadPhaseHandle.h>
 #include <RE/H/hkpWorld.h>
@@ -76,9 +77,21 @@ namespace CB::platform::physics {
                 m_whole(whole), m_landOnly(box.landOnly)
             {}
 
+            /// @brief What each triangle read is made of, one per triangle of `out` (the game's MATERIAL_ID; 0 unknown).
+            std::vector<std::uint32_t>& Materials() { return m_materials; }
+
             void Read(const ::hkpShape* shape, const Frame& frame, int depth = 0)
             {
                 if (!shape || depth > 6 || m_report.full) return;
+                /// @note A shape the game made from a NIF holds its bhkShape in its user data (+0x10: the impact code's own reading, 0x1403f5810),
+                ///       and that its material; a triangle a container builds in a buffer has none, and keeps the one its key gave (Child).
+                const std::uint32_t material = m_material;
+                if (const auto* bs = BhkOf(shape)) m_material = static_cast<std::uint32_t>(bs->materialID);
+                struct Restore {
+                    std::uint32_t& at;
+                    std::uint32_t  was;
+                    ~Restore() { at = was; }
+                } restore{ m_material, material };
                 const auto at    = [&](std::ptrdiff_t offset) { return reinterpret_cast<const std::byte*>(shape) + offset; };
                 const auto child = [&](std::ptrdiff_t offset) { return *reinterpret_cast<const ::hkpShape* const*>(at(offset)); };
                 const auto type  = shape->getType();
@@ -104,6 +117,8 @@ namespace CB::platform::physics {
                 /// @note The land: four pieces to a cell, 17 by 17 heights each (hkpTriSampledHeightFieldBvTreeShape, its type set at 0x140b2cc30,
                 ///       made for the land at 0x1403f3570). Its container gives each half square of it as a triangle.
                 case ::HK_SHAPE_BV_TREE: {
+                    /// @note The land's material is by place (TES::GetLandMaterialType), not by shape: not read here yet.
+                    m_material      = 0;
                     m_land          = true;
                     const bool was  = std::exchange(m_inLand, true);
                     Tree(shape, frame, depth);
@@ -137,6 +152,7 @@ namespace CB::platform::physics {
                 }
                 const auto game = [](V3 v) { return ph::Vec3{ v.x * kToGame, v.y * kToGame, v.z * kToGame }; };
                 m_out.push_back({ game(a), game(b), game(c) });
+                m_materials.push_back(m_material);
             }
 
             /// @brief The read box in a shape's own frame, as an upright one round it.
@@ -161,7 +177,8 @@ namespace CB::platform::physics {
             {
                 const ::hkpShapeContainer* container = shape->getContainer();
                 if (!container) return;
-                if (m_whole || !::hkMemoryRouter::getInstancePtr()) return All(*container, frame, depth);
+                const RE::bhkShape* owner = BhkOf(shape);
+                if (m_whole || !::hkMemoryRouter::getInstancePtr()) return All(*container, frame, depth, owner);
                 constexpr std::uint32_t kFirstKeys = 8192, kMostKeys = 1u << 20;
                 const auto*             tree       = reinterpret_cast<const RE::hkpBvTreeShape*>(shape);
                 const RE::hkAabb        box        = Local(frame);
@@ -169,16 +186,16 @@ namespace CB::platform::physics {
                 std::vector<RE::hkpShapeKey> keys(kFirstKeys);
                 std::uint32_t                there = tree->QueryAabbImpl(box, keys.data(), static_cast<std::int32_t>(kFirstKeys));
                 if (there > kFirstKeys) {
-                    if (there > kMostKeys) return All(*container, frame, depth);
+                    if (there > kMostKeys) return All(*container, frame, depth, owner);
                     keys.resize(there);
                     there = (std::min)(tree->QueryAabbImpl(box, keys.data(), static_cast<std::int32_t>(there)), there);
                 }
-                for (std::uint32_t i = 0; i < there && !m_report.full; ++i) Child(*container, keys[i], frame, depth);
+                for (std::uint32_t i = 0; i < there && !m_report.full; ++i) Child(*container, keys[i], frame, depth, owner);
             }
             /// @note getFirstKey and getNextKey allocate nothing (a compressed mesh's, 0x140f1f990 and 0x140f1f9a0, skip its degenerate
             ///       triangles by building each in a buffer on the stack). The bound is for a container that never ends: reaching it
             ///       cuts what is read.
-            void All(const ::hkpShapeContainer& container, const Frame& frame, int depth)
+            void All(const ::hkpShapeContainer& container, const Frame& frame, int depth, const RE::bhkShape* owner = nullptr)
             {
                 constexpr int kMostWalked = 1 << 22;
                 int           left        = kMostWalked;
@@ -187,13 +204,16 @@ namespace CB::platform::physics {
                         m_report.full = true;
                         return;
                     }
-                    Child(container, key, frame, depth);
+                    Child(container, key, frame, depth, owner);
                 }
             }
             /// @warning A compressed mesh's convex piece is built in a scratch buffer picked by a thread index in TLS (0x140f1fbd0, slot
             ///          0x1431c6828), unset on CB's threads, so there two threads may share one. Vanilla's meshes have none.
-            void Child(const ::hkpShapeContainer& container, ::hkpShapeKey key, const Frame& frame, int depth)
+            /// @param owner the bhkShape of the shape whose container this is: what the child is made of, by its key (bhkShape::GetMaterialID,
+            ///        as the impact code asks it: a compressed mesh's material table, a list's child)
+            void Child(const ::hkpShapeContainer& container, ::hkpShapeKey key, const Frame& frame, int depth, const RE::bhkShape* owner = nullptr)
             {
+                if (owner) m_material = static_cast<std::uint32_t>(owner->GetMaterialID(static_cast<RE::hkpShapeKey>(key)));
                 /// @note A triangle is built in the buffer: one a level, so a child's own child does not overwrite it.
                 ::hkpShapeBuffer buffer;
                 Read(container.getChildShape(key, buffer), frame, depth + 1);
@@ -262,8 +282,12 @@ namespace CB::platform::physics {
                         }
             }
 
+            static const RE::bhkShape* BhkOf(const ::hkpShape* shape) { return shape ? reinterpret_cast<const RE::bhkShape*>(shape->getUserData()) : nullptr; }
+
             V3                             m_min, m_max;
             std::vector<lc::MeshTriangle>& m_out;
+            std::vector<std::uint32_t>     m_materials;
+            std::uint32_t                  m_material = 0;
             TriangleReport&                m_report;
             int                            m_most;
             bool                           m_whole, m_landOnly;
@@ -342,6 +366,8 @@ namespace CB::platform::physics {
                 if (sources && out.size() > was) {
                     const RE::TESObjectREFR* ref = RE::TESHavokUtilities::FindCollidableRef(*reinterpret_cast<const RE::hkpCollidable*>(body));
                     sources->resize(out.size(), { static_cast<std::uint8_t>(body->getCollisionFilterInfo() & 0x7f), land, ref ? ref->GetFormID() : 0u });
+                    const auto& made = reader.Materials();
+                    for (std::size_t t = was; t < out.size() && t < made.size(); ++t) (*sources)[t].material = made[t];
                 }
                 if (report.full) break;
             }
@@ -375,9 +401,11 @@ namespace CB::platform::physics {
         }
     }  // namespace
 
-    TriangleReport ReadBodyTriangles(const ::hkpEntity* entity, const ::hkpWorld* world, std::vector<lc::MeshTriangle>& out, bool& closed)
+    TriangleReport ReadBodyTriangles(const ::hkpEntity* entity, const ::hkpWorld* world, std::vector<lc::MeshTriangle>& out, bool& closed,
+                                     std::vector<std::uint32_t>* materials)
     {
         out.clear();
+        if (materials) materials->clear();
         closed = false;
         TriangleReport report;
         if (!entity || !world || !HavokReady("ReadBodyTriangles")) return report;
@@ -392,6 +420,7 @@ namespace CB::platform::physics {
             Reader reader(all, out, report, kMostBodyTriangles, true);
             reader.Read(body->getShape(), Frame::At(&body->getTransform()));
             closed = !out.empty() && !reader.Open() && !report.full;
+            if (materials) *materials = std::move(reader.Materials());
         }
         report.bodies    = out.empty() ? 0 : 1;
         report.triangles = static_cast<int>(out.size());

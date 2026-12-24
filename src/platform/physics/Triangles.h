@@ -33,6 +33,7 @@ namespace CB::platform::physics {
         std::uint8_t layer = 0;        ///< its body's collision layer
         bool         land  = false;    ///< the land itself, told by its shape: its layer (17) is also what some meshes are on
         std::uint32_t ref  = 0;        ///< the reference it is of (its FormID), 0 when none is known: what a climbing rule names (CharClimbRules)
+        std::uint32_t material = 0;    ///< what it is made of, the game's MATERIAL_ID (bhkShape::GetMaterialID); 0 unknown, and the land's for now
     };
     struct TriangleReport {
         int   bodies = 0, triangles = 0;
@@ -58,7 +59,9 @@ namespace CB::platform::physics {
     /// @pre   Not inside the physics step: the hook's delivery thread, or a character's update.
     /// @note  Every mesh is walked key by key through its container, never asked by box. The thread is given a Havok memory router first,
     ///        as for ReadTriangles. At most kMostBodyTriangles, `full` set past them.
-    TriangleReport ReadBodyTriangles(const ::hkpEntity* entity, const ::hkpWorld* world, std::vector<hky::locomotion::MeshTriangle>& out, bool& closed);
+    /// @param materials one per triangle, what it is made of (the game's MATERIAL_ID; 0 unknown), when asked for
+    TriangleReport ReadBodyTriangles(const ::hkpEntity* entity, const ::hkpWorld* world, std::vector<hky::locomotion::MeshTriangle>& out, bool& closed,
+                                     std::vector<std::uint32_t>* materials = nullptr);
     /// @brief One body's shape box in its own frame (game units) and that frame in the world, under its world's read lock.
     /// @return false when it has no shape
     bool ReadBodyBox(const ::hkpEntity* entity, const ::hkpWorld* world, hky::physics::Transform& frame, hky::physics::Vec3& lo, hky::physics::Vec3& hi);
