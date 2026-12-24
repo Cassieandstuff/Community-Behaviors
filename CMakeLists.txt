@@ -332,6 +332,10 @@ builder_stage_plugin(CommunityBehaviors MOD "Community Behaviors")
 hky_builder_probes(MOD "Community Behaviors" TO community_behaviors/probes)
 builder_stage_generated(MOD "Community Behaviors" DIR "${CB_HKY_STAGE}"
     DEPENDS CommunityBehaviors ${CB_FEATURE_BUNDLES_TARGET})
+# Bundles earlier builds shipped and this one doesn't: the merging deploy would keep them in the mod.
+# Relay Condition Test.hky (CBGameRelayCondition's test, which changed how a shield equip starts) is parked as
+# features/_Relay Condition Test.hky.
+builder_retire(MOD "Community Behaviors" PATHS "community_behaviors/plugins/Relay Condition Test.hky")
 # CB's one TrueHUD widget library (src/platform/hud/TrueHud.h; today the target markers), compiled from
 # swf/ by FFDec. TrueHUD keeps one library per plugin, so every CB widget lives in this one.
 builder_stage_swf(MOD "Community Behaviors" SRC swf/CB_Widgets

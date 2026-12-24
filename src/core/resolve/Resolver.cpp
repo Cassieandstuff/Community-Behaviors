@@ -2136,11 +2136,12 @@ namespace CB {
                 LOG_ERROR("Community Behaviors: skipping mod '{}' for '{}', the others still merge: {}", skipped.stem, key, skipped.why);
             /// @note Havok indexes a missing state as -1 and crashes when the transition is checked or taken. The layer that
             ///       deleted a state may name where its transitions go (`redirect`); one heading nowhere is dropped by the
-            ///       merge, and named here so the missing redirect stays visible. A missing start state can't be dropped.
+            ///       merge, and named here with the mod it came from and the mod that deleted its state (Describe), so the
+            ///       missing redirect stays visible. A missing start state can't be dropped.
             for (const auto& r : graph.redirected) LOG_INFO("Community Behaviors: '{}': {}", key, hky::decompile::Describe(r));
             for (const auto& e : graph.redirectErrors) LOG_ERROR("Community Behaviors: '{}': {}", key, e);
             for (const auto& dropped : graph.droppedTransitions)
-                LOG_ERROR("Community Behaviors: '{}': {} - the transition is dropped (no mod has the state, and none redirects it)", key,
+                LOG_ERROR("Community Behaviors: '{}': {} - the transition is dropped (no mod redirects the state)", key,
                           hky::decompile::Describe(dropped));
             for (const auto& missing : graph.missingStates)
                 LOG_ERROR("Community Behaviors: '{}': {} (the game crashes when Havok checks it)", key, hky::decompile::Describe(missing));

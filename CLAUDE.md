@@ -47,9 +47,9 @@ src/                         CB's code. src/ is the plugin's private include roo
                              conditions/ = the opt-in condition sensors on the setdata matcher
     bootstrap/               startup + warm-up + progress (CompileGate, ProgressOverlay, ProgressHud);
                              sequencer/ = the warm-up ThreadPool
-    debug/                   opt-in diagnostics (DebugFlags — the flag registry the converter's Debug tab
-                             renders; Settings — settings.ini loaded once, read via FlagOn(id); DebugOverlay;
-                             RuntimeTrace — the per-frame graph-variable watch)
+    debug/                   opt-in diagnostics (DebugFlags — the flag rows not yet in a debug.json; Settings —
+                             settings.ini, player.ini and debug.ini layered, read via FlagOn(id) / On(id);
+                             DebugPage; DebugOverlay; RuntimeTrace — the per-frame graph-variable watch)
   platform/                  THE RUNTIME SDK (CB::platform::), plugin-only: what makes the SDK and the game usable
                              from a feature. hooks/ = the hook library (<platform/hooks/hookslib.h>): Override<&fn>
                              on any declared function (the takeover's cell when the export defines it, else an entry
@@ -181,10 +181,19 @@ perm(deploy, /BUILDER_DEPLOY=ON/i): You may deploy over the live MO2 mod and too
   `-j`. At run time everything sizes from `exec::MaxWorkers`: half the machine's threads, or settings.ini `[Performance]
   iMaxThreads` in game, or `CB_MAX_THREADS` for the offline tools.
 - **Tracy profiler** — the Tracy 0.13.1 client is built into the plugin (FetchContent → `tracy_client`) and stays
-  inert unless settings.ini `[Debug] bTracy=true`; then it records while a Tracy **0.13.1** viewer on the same machine
-  is connected (localhost only, on demand). Instrument only through `<platform/profile/Profile.h>`'s `CB_ZONE` /
+  inert unless the debug list entry `tools.tracy` is on (the Debug page, or `[Debug List] tools.tracy = true`); then it
+  records while a Tracy **0.13.1** viewer on the same machine is connected (localhost only, on demand). Instrument only through `<platform/profile/Profile.h>`'s `CB_ZONE` /
   `CB_ZONE_TEXT` / `CB_PLOT` / `CB_MESSAGE`, never Tracy's own macros (manual lifetime: before startup there is no
   profiler for them to reach). Every hook subscriber is already a zone.
+
+- **Settings and the debug list** — every experiment, drawing, log and tool is ONE entry in the debug list: a row in its
+  feature folder's `debug.json` (kind, label, help, default; an experiment also names its owner and what A and B
+  compare), or in `core/debug/DebugFlags.h` until it moves. Read it only through `FlagOn` / `On("<id>")`; the build
+  fails on an id no entry lists. `cmake/DebugList.cmake` writes `settings.ini` from the entries,
+  `data/settings/values.json` and this round's `data/settings/round.json`, and every deploy replaces the installed
+  one, so set a round's values in `round.json`, never in the installed file. The player's keys
+  (`data/settings/player.json`) live in `player.ini` and the Debug page's choices in `debug.ini`, which a new
+  settings.ini drops. A finished feature has no toggle.
 
 ### Environment variables
 
@@ -274,6 +283,10 @@ and which layer's folder wins is BK's call. CB only carries them (`Identity::fol
   `value` list stays a plain list in a unit; a patch maps `'x': {}` to append and `'x': {deleted: true}` to remove.
 - A class-less map on a pointer field in a patch patches what the field holds now, a node included; stating `class:`
   replaces it unless the field holds an inline object of that class. Derive states `class:` on every whole inline value.
+- A patch that deletes a state names where its transitions go: `'<state>': {deleted: true, redirect: <state node or
+  stateId>}` on the machine's `states`. After the last layer, every transition to the deleted id goes there; one left
+  heading to a state no layer has is dropped (Havok crashes on it) and logged with the graph, the mod it came from and
+  the mod that deleted the state. Derive never writes `redirect`; it is written by hand.
 
 ---
 
