@@ -13,6 +13,7 @@
 #include <hky/locomotion/Confirm.h>
 #include <hky/locomotion/Intent.h>
 #include <hky/locomotion/LinkWalk.h>
+#include <hky/locomotion/Path.h>
 
 #include <platform/physics/GameWorld.h>
 

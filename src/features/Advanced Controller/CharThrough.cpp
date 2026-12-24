@@ -126,10 +126,12 @@ namespace CB::feature::controller::through {
                 }
             }
             if (plays) SetGraphFloat(player, "TR_ThroughTime", at);
-            /// @note Nothing asked any more, she grows as there is room to, and not before (CharPogo).
+            /// @note The shape's resting values belong to the graph: what it held before the roll is put back, and she grows to it as there is room (CharPogo).
             if (goes != small_) {
+                static float radius = 0.0f, height = 0.0f;
                 small_ = goes;
-                SetGraphFloat(player, "CS_Rate", kRate), SetGraphFloat(player, "CS_Radius", goes ? kRadius : 0.0f), SetGraphFloat(player, "CS_Height", goes ? kHeight : 0.0f);
+                if (goes) GetGraphFloat(player, "CS_Radius", radius), GetGraphFloat(player, "CS_Height", height);
+                SetGraphFloat(player, "CS_Rate", kRate), SetGraphFloat(player, "CS_Radius", goes ? kRadius : radius), SetGraphFloat(player, "CS_Height", goes ? kHeight : height);
             }
             if (plays == told) return;
             const bool heard = platform::physics::GameGraph(player).SendEvent(plays ? "TR_Through" : "TR_HangEnd");
