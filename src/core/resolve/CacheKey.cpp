@@ -2,6 +2,7 @@
 
 #include "core/resolve/CacheKey.h"
 #include "core/debug/Settings.h"
+#include "core/resolve/ComponentMessages.h"
 
 #include <hky/codec/resource/PathKey.h>
 #include <hky/codec/serialization/HkyArchive.h>
@@ -151,6 +152,16 @@ namespace CB::core::resolve {
                 lines.push_back({ "loadorder", "loadorder.txt", FileValue(dataDir / "community_behaviors" / "loadorder.txt") });
                 lines.push_back({ "bdi", "BehaviorDataInjector",
                                   TreeContentValue(dataDir / "SKSE" / "Plugins" / "BehaviorDataInjector", false) });
+                /// @note One line per plugin that declared components (<CB-Components.h>), hashing its declarations in
+                ///       their one order: a changed, added or removed plugin misses the cache. The key is fixed once, so
+                ///       declarations close first.
+                CB::core::resolve::CloseComponents();
+                std::map<std::string, std::vector<CB::config::components::Declaration>> bySender;
+                for (const auto& d : CB::core::resolve::Components()) bySender[d.source].push_back(d);
+                for (auto& [sender, decls] : bySender) {
+                    CB::config::components::Sort(decls);
+                    lines.push_back({ "component", sender, Hex(CB::config::components::Hash(decls)) });
+                }
                 const fs::path plugins = dataDir / "community_behaviors" / "plugins";
                 std::error_code ec;
                 std::vector<fs::path> bundles;
@@ -244,7 +255,9 @@ namespace CB::core::resolve {
 
     std::uint64_t SharedGraphInputs(const fs::path& dataDir)
     {
-        return FoldLines(dataDir, { "compiler", "schema", "setting", "bdi" });
+        /// @note "component" too: every graph's own key seeds from this, so a changed declaration recompiles each graph
+        ///       it scopes instead of reusing the graph without it.
+        return FoldLines(dataDir, { "compiler", "schema", "setting", "bdi", "component" });
     }
 
     std::uint64_t BundleFilesInput(const fs::path& dataDir, const std::function<bool(const std::string& unitKey)>& skipUnit)

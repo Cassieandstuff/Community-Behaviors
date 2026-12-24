@@ -139,6 +139,8 @@ sct_collect_sources(CB_FEATURE_SOURCES "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE
 
 # add_commonlibsse_plugin bakes in the CommonLibSSE version-data TU (SKSEPluginVersion) + links CommonLibSSE
 # — Plugin.cpp defines only SKSEPluginLoad.
+# The plugin's SKSE name, CommunityBehaviors, is a public promise: other plugins Dispatch their components to it
+# (include/CB-Components.h, CB_COMPONENTS_RECEIVER). Renaming the target breaks them.
 add_commonlibsse_plugin(CommunityBehaviors SOURCES ${CB_PLATFORM_SOURCES} ${CB_CORE_SOURCES} ${CB_FEATURE_SOURCES})
 target_compile_features(CommunityBehaviors PRIVATE cxx_std_23)
 

@@ -502,6 +502,17 @@ namespace CB {
         // Mod-declared events/variables (BDI-format), unioned into each graph's data
         // at compile time. Loaded once in Init().
         SymbolInjector m_symbols;
+        /// @brief cb.declared-components' rows for components.tsv, collected while graphs compile side by side.
+        struct ComponentReport final : CB::feature::IComponentReport {
+            void Row(std::string line) override
+            {
+                std::scoped_lock guard(lock);
+                rows.push_back(std::move(line));
+            }
+            std::mutex               lock;
+            std::vector<std::string> rows;
+        };
+        mutable ComponentReport m_componentReport;
         std::mutex m_mutex;
         // Per bundle stem, the string values its units held as Havok's null marker (CB-15), summed over the graphs
         // Resolve merged; CompileAll names each bundle once. Guarded by m_mutex.

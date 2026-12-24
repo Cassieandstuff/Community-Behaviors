@@ -4,6 +4,7 @@
 #include <config/Config.h>
 #include <hky/codec/resource/PathKey.h>
 
+#include <algorithm>
 #include <bit>
 #include <unordered_set>
 
@@ -48,6 +49,8 @@ namespace CB {
             .recursive  = false,
         });
 
+        /// @note Path order, so the variables BDI adds are numbered the same on every machine.
+        std::ranges::sort(batch.docs, [](const auto& a, const auto& b) { return a.source.path < b.source.path; });
         for (const auto& err : batch.errors)
             LOG_WARN("SymbolInjector: JSON error in '{}': {}",
                 err.source.path.filename().string(), err.message);
@@ -68,8 +71,9 @@ namespace CB {
                 if (type.empty() || name.empty() || project.empty()) { ++nSkip; continue; }
 
                 Decl d;
-                d.project     = std::move(project);
-                d.symbol.name = name;
+                d.project       = std::move(project);
+                d.symbol.name   = name;
+                d.symbol.source = "bdi:" + doc.source.path.filename().string();
 
                 if (type == "kEvent") {
                     d.symbol.isEvent = true;
@@ -104,13 +108,43 @@ namespace CB {
             m_decls.size(), nEvent, nVar, nSkip);
     }
 
+    void SymbolInjector::AddPlugins(std::vector<CB::config::components::Declaration> decls)
+    {
+        std::ranges::stable_sort(decls, [](const auto& a, const auto& b) { return a.source < b.source; });
+        for (auto from = decls.begin(); from != decls.end();) {
+            const auto to = std::find_if(from, decls.end(), [&](const auto& d) { return d.source != from->source; });
+            std::vector<CB::config::components::Declaration> one(std::make_move_iterator(from), std::make_move_iterator(to));
+            CB::config::components::Sort(one);
+            for (auto& c : one) {
+                Decl d;
+                d.project        = std::move(c.project);
+                d.graph          = std::move(c.graph);
+                d.symbol.name    = std::move(c.name);
+                d.symbol.isEvent = c.isEvent;
+                d.symbol.varType = std::move(c.type);
+                d.symbol.value   = c.word;
+                d.symbol.quad    = c.quad;
+                d.symbol.source  = std::move(c.source);
+                m_decls.push_back(std::move(d));
+            }
+            from = to;
+        }
+    }
+
     std::vector<CB::feature::SymbolDecl> SymbolInjector::For(std::string_view graphKey) const
     {
         std::vector<CB::feature::SymbolDecl> out;
         if (m_decls.empty()) return out;
         const std::string project = ProjectOfKey(graphKey);
+        /// @note The graph relative to its project's folder: "meshes/actors/character/behaviors/0_master.hkx" ->
+        ///       "behaviors/0_master.hkx".
+        std::string rel = PathKey(graphKey);
+        if (rel.rfind("data/", 0) == 0) rel.erase(0, 5);
+        if (rel.rfind("meshes/", 0) == 0) rel.erase(0, 7);
+        if (rel.size() > project.size() && rel.compare(0, project.size(), project) == 0 && rel[project.size()] == '/')
+            rel.erase(0, project.size() + 1);
         for (const auto& d : m_decls)
-            if (ProjectMatches(d.project, project)) out.push_back(d.symbol);
+            if (ProjectMatches(d.project, project) && (d.graph.empty() || d.graph == rel)) out.push_back(d.symbol);
         return out;
     }
 

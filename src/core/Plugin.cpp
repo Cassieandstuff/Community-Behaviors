@@ -6,6 +6,7 @@
 #include "core/serve/ByteServe.h"
 #include "core/serve/conditions/Conditions.h"
 #include "core/bootstrap/Compat.h"
+#include "core/resolve/ComponentMessages.h"
 #include "platform/hooks/StandDown.h"
 #include "core/bootstrap/CompileGate.h"
 #include "core/bootstrap/LoadGate.h"
@@ -506,6 +507,14 @@ namespace CB {
         CB_ZONE(zone, "warm-up: init (bundles, scan, skeletons)");
         ApplyThreadSetting();           // before anything sizes a pool
         ApplySchemaCompilerSetting();   // configures SharedRegistry's dir — MUST precede Init's compile
+        /// @note The cache key and the declared components need every plugin's components: wait for the close
+        ///       (kInputLoaded, or the first wait on Init). Logged, to see what it costs.
+        {
+            const auto t0 = std::chrono::steady_clock::now();
+            CB::core::resolve::WaitComponentsClosed();
+            LOG_INFO("Community Behaviors: Init waited {:.0f} ms for other plugins' components",
+                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        }
         /// @note CachePresent runs even when a regen is forced: its first call fixes this launch's cache key (the inputs
         ///       as found now, before anything compiles).
         const bool cachePresent = g_resolver.CachePresent(std::filesystem::current_path() / "Data");
@@ -550,6 +559,9 @@ namespace CB {
         ///       still stand down whole (core/bootstrap/Compat.h).
         if (a_msg->type == SKSE::MessagingInterface::kPostPostLoad) CB::core::bootstrap::compat::CheckInjectionSites();
         if (CB::platform::hooks::StoodDown()) return;
+
+        /// @note After every plugin's kPostLoad and kPostPostLoad, the two moments plugins dispatch in.
+        if (a_msg->type == SKSE::MessagingInterface::kInputLoaded) CB::core::resolve::CloseComponents();
 
         if (a_msg->type == SKSE::MessagingInterface::kPostLoad) {
             CB::core::bootstrap::compat::Postflight();
@@ -701,6 +713,8 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
         return false;
     }
     messaging->RegisterListener(CB::OnMessage);
+    /// @note Before any plugin's kPostLoad, when plugins send their components (<CB-Components.h>).
+    CB::core::resolve::ListenForComponents();
 
     LOG_INFO("Community Behaviors loaded.");
     return true;

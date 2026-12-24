@@ -3,6 +3,7 @@
 #include "core/resolve/Resolver.h"
 #include "core/discover/ServeKey.h"
 #include "core/resolve/CacheKey.h"
+#include "core/resolve/ComponentMessages.h"
 #include "core/debug/Settings.h"
 #include <platform/profile/Profile.h>
 #include <feature-sdk/FeatureRegistry.h>   // compile-time graph features (ER wildcard gate, …); features/core/hpp on the path
@@ -683,11 +684,16 @@ namespace CB {
         // graph's data at compile time. One shared config dir; MO2 merges every
         // mod's *_BDI.json into it, so a single scan gathers the whole load order.
         m_symbols.Load({ dataDir / "SKSE" / "Plugins" / "BehaviorDataInjector" });
-        LOG_INFO("Resolver: {} mod symbol declaration(s) loaded.", m_symbols.DeclCount());
+        /// @note Other plugins' components (<CB-Components.h>) come after BDI's, once declarations have closed.
+        CB::core::resolve::WaitComponentsClosed();
+        m_symbols.AddPlugins(CB::core::resolve::Components());
+        LOG_INFO("Resolver: {} declared component(s) loaded (BDI's files and other plugins').", m_symbols.DeclCount());
     }
 
     void Resolver::WaitReady() const
     {
+        /// @note Init waits for the components to close; whoever waits for Init closes them, so neither waits for ever.
+        CB::core::resolve::CloseComponents();
         if (m_ready.load(std::memory_order_acquire)) return;
         std::unique_lock<std::mutex> lk(m_initMutex);
         m_initCv.wait(lk, [this] { return m_ready.load(std::memory_order_acquire); });
@@ -1336,7 +1342,7 @@ namespace CB {
                     if (di.depth() == 0) {
                         const std::string fn = PathKey(di->path().filename().string());
                         if (fn == "animationdatasinglefile.txt" || fn == "animationsetdatasinglefile.txt" ||
-                            fn == "speeddatasinglefile.txt" ||
+                            fn == "speeddatasinglefile.txt" || fn == "components.tsv" ||
                             fn == "animations.ledger" || fn == "cache.ready" ||
                             fn == PathKey(CB::core::discover::kMotionMatchingCacheFile))
                             continue;
@@ -1436,6 +1442,32 @@ namespace CB {
         ///       without them serve at once; ByteServe holds a serve under a root WITH them until the warm-up ends
         ///       (CompilesAnimationsUnder). Unchanged ones are skipped and orphans removed via the animation ledger.
         WriteNativeAnimations(dataRoot, animExec, animOnUnit);
+
+        /// @note components.tsv: what each declared component became in each graph (cb.declared-components), which
+        ///       Behavior Kit shows as "added by". A graph kept from the last compile keeps its rows; a recompiled one has
+        ///       this run's.
+        {
+            const fs::path           tsv = dataRoot / CB::core::discover::kConsolidatedCacheDir / "components.tsv";
+            std::vector<std::string> rows;
+            if (const auto old = disk::ReadFile(tsv))
+                for (std::size_t from = 0; from < old->size();) {
+                    const std::size_t end  = std::min(old->find('\n', from), old->size());
+                    const std::string line = old->substr(from, end - from);
+                    from                   = end + 1;
+                    if (line.empty() || line[0] == '#') continue;
+                    if (m_reuse.count(line.substr(0, line.find('\t')))) rows.push_back(line);
+                }
+            {
+                std::scoped_lock guard(m_componentReport.lock);
+                rows.insert(rows.end(), m_componentReport.rows.begin(), m_componentReport.rows.end());
+                m_componentReport.rows.clear();
+            }
+            std::sort(rows.begin(), rows.end());
+            std::string text = "# graph\tkind\tname\ttype\tvalue\tsource\toutcome\n";
+            for (const auto& r : rows) text += r + '\n';
+            if (std::string err; !disk::WriteFile(tsv, text, { .atomic = true }, &err))
+                LOG_WARN("Community Behaviors: could not write components.tsv ({})", err);
+        }
 
         // 4) Completion sentinel — written LAST, and ONLY when every graph compiled + wrote
         //    (failedGraphs == 0). Its presence is what CachePresent() trusts to skip the recompile on a
@@ -2151,11 +2183,15 @@ namespace CB {
                 ResolveCharacter(key, edit);
             } else {
                 ResolverFeatureLog fLog;
-                CB::feature::FeatureContext fctx{ .graphKey = key, .log = fLog, .symbols = &m_symbols, .shared = &SharedBehaviors() };
+                CB::feature::FeatureContext fctx{ .graphKey   = key,
+                                                  .log        = fLog,
+                                                  .symbols    = &m_symbols,
+                                                  .shared     = &SharedBehaviors(),
+                                                  .components = &m_componentReport };
                 /// @note The ENABLED set is data (WHICH run); ResolveRunOrder derives the ORDER from each feature's
                 ///       RunsAfter/RunsBefore. The ER gate stays opt-in ([ERGate] bEnable): a fault there rewrites
                 ///       every wildcard and would T-pose every actor.
-                std::vector<std::string> enabledIds{ "cb.watermark", "cb.bdi-symbols", "cb.shared-behaviors" };
+                std::vector<std::string> enabledIds{ "cb.watermark", "cb.declared-components", "cb.shared-behaviors" };
                 if (m_erGateEnabled) enabledIds.emplace_back("engine-relay.wildcard-gate");
                 auto& features = CB::feature::FeatureRegistry::Instance();
                 for (const auto& [id, r] : features.Run(features.ResolveRunOrder(enabledIds, fLog), edit, fctx))

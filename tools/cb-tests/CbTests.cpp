@@ -20,6 +20,7 @@ void Check(bool ok, const std::string& what) {
 int main() {
     namespace t = CB::config::tests;
     t::RunCompatTests();
+    t::RunComponentsTests();
     t::RunQueryStatsTests();
     t::RunFloatSlotTests();
     t::RunTrackSmoothingTests();
