@@ -1,0 +1,10 @@
+{
+  "entries": [
+    { "id": "havok.runtime", "group": "Havok", "kind": "experiment", "default": true, "owner": "stability",
+      "label": "our Havok code",
+      "help": "Run CB's reimplemented Havok behavior runtime in place of vanilla's (per class: [HavokRuntime] <Class>=off, or sOnly=<Class>,...). Also the quickest way to tell whether a crash is ours. Read at launch.",
+      "a": "CB's Havok behavior code",
+      "b": "the game's",
+      "look": "whether a crash or a wrong animation happens with both; if only with ours, it is ours" }
+  ]
+}

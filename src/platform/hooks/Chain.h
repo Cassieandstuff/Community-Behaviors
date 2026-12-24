@@ -138,7 +138,8 @@ namespace CB::platform::hooks {
         {
             auto& subs = Subs();
             std::erase_if(subs, [](const Sub& s) {
-                if (s.flag.empty() || core::debug::FlagOn(s.flag)) return false;
+                /// @note `flag` names a debug list entry or a flag (debug::On reads either).
+                if (s.flag.empty() || core::debug::On(s.flag)) return false;
                 LOG_INFO("hooks: '{}' on {} is off by its flag {}", s.who, Self::name, s.flag);
                 return true;
             });

@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "tests.handle",
+      "group": "Tests",
+      "kind": "experiment",
+      "default": false,
+      "owner": "pose-search",
+      "label": "Havok's handle in her hand",
+      "help": "Turns on Advanced Locomotion's PS_HandleTest for the player (AL's nodes 0000x0b00 to 0b02): Havok's sense handle modifier finds the nearest rigid body outside her within 80 units of her right hand, and her right hand reaches for it. The gate for C2 and item reach's handle attachment. Read at launch.",
+      "a": "the handle test on: AL's nodes take her right hand to a loose item's handle",
+      "b": "off",
+      "look": "CB's log: 'handle test: found; distance <80, at (...) near her feet'. At (...) near the world origin: the transform hook didn't convert. Never 'found': sensing or the query layer. Found but the hand doesn't move: the POINTER output binding."
+    }
+  ]
+}

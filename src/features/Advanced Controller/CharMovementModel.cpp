@@ -50,10 +50,6 @@ namespace CB::feature::controller::move {
         g_published.byActor[actor] = Published{ snap, Now() };
     }
 
-    bool On()
-    {
-        static const bool on = core::debug::FlagOn("char_movement_model");
-        return on;
-    }
+    bool On() { return core::debug::ForcedOffReason("char_movement_model").empty(); }
 
 }  // namespace CB::feature::controller::move

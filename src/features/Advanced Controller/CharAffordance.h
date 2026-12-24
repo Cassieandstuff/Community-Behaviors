@@ -11,27 +11,19 @@
 /// @file
 /// @brief The player's affordance ring (traversal plan stage 3, locomotion::AffordanceRing): what the world offers near
 ///        the predicted path, fed by one traversal check per physics step along the path's legs in turn (from the
-///        predictor) and by every check the launch probe runs. The HUD paints it orange (bDebugAffordances).
+///        predictor) and by every check the launch probe runs. The HUD paints it orange (parkour.affordances).
 /// @note  Game units in the records, Havok units at the hull and the path. The physics thread writes, the render thread
 ///        reads a copy: every call locks.
 /// @note  Her hands take their holds on tops from here (CharHands.h).
 
 namespace CB::feature::controller::affordance {
 
-    /// @brief Whether the ring runs: its own switch ([Character] bAffordances at launch, then SetOn), or solved launches
-    ///        (their probe notes here).
+    /// @brief The ring always runs (its toggle is gone, round 2; solved launches ran it anyway).
+    /// @note  Kept for the callers that still ask (CharPredictor); each drops the check as it is next edited.
     bool On();
-    /// @brief The ring's own switch, without solved launches'.
-    bool OwnOn();
-    /// @brief Switch the ring's own switch from the next step and write [Character] bAffordances; the ring empties when
-    ///        nothing runs it any more.
-    void SetOn(bool on);
 
-    /// @brief Whether the HUD paints the ring: [Character] bDebugAffordances (char_debug_affordances) at launch, then
-    ///        SetPaint; with bDebugHud.
+    /// @brief Whether the HUD paints the ring: the debug list entry parkour.affordances.
     bool PaintOn();
-    /// @brief Switch the paint from the next frame and write [Character] bDebugAffordances.
-    void SetPaint(bool on);
 
     /// @brief The traversal check from feet (x, y, z; game units) along `heading` at `speed` (game units/s), swept
     ///        `reach` ahead, with `hull`'s live shape and filter.

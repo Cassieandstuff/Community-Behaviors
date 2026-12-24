@@ -5,6 +5,7 @@
 #include "CharDebugHud.h"
 #include "CharGraph.h"
 #include "CharHang.h"
+#include "CharItemReach.h"
 #include "CharRail.h"
 
 #include "features/Hand IK/HandIk.h"
@@ -106,7 +107,8 @@ namespace CB::feature::controller::hands {
             body.feet  = { at.x, at.y, at.z };
             body.yaw   = player->GetAngleZ();
             body.speed = speed;
-            body.free  = tune.on ? Free(player) : std::array<bool, 2>{ false, false };
+            /// @note Not while she picks something up: leaning on a counter blends the lean pose over the pickup, and its Interact slots fade with it.
+            body.free  = tune.on && !itemreach::Busy() ? Free(player) : std::array<bool, 2>{ false, false };
             const bool wanted = (body.free[0] || body.free[1]) && speed <= 1.5f * tune.solver.walk;
             g_wanted.store(wanted, std::memory_order_relaxed);
 
@@ -120,6 +122,8 @@ namespace CB::feature::controller::hands {
             std::array<lc::HandAnswer, 2> hand = solver.Step(body, holds, dt, tune.solver);
             /// @note On a ledge they are where the hang has them.
             hang::Hands(hand);
+            /// @note A hand reaching for an item, whatever she is doing: sneaking included.
+            itemreach::Hands(hand);
 
             static const char* const kHas[]    = { "TR_HasHandHoldL", "TR_HasHandHoldR" };
             static const char* const kWeight[] = { "TR_HandHoldWeightL", "TR_HandHoldWeightR" };

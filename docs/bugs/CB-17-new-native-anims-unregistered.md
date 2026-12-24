@@ -1,6 +1,6 @@
 # CB-17: a native animation compiled for the first time A-poses until the next launch
 
-**Status:** OPEN
+**Status:** INVESTIGATING (fix landed, needs an in-game check)
 **First seen:** 2026-10-26   **Area:** runtime (native animation compile, `Resolver::WriteNativeAnimations`)
 
 ## Symptom
@@ -42,6 +42,19 @@ Separate, not this bug: both cold logs also show a non-finite pose from the play
 (`input pose non-finite (not the blend's)`, CharPoseSearch.cpp:419), during the first seconds while clips stream in.
 
 ## Disposition
-Fix not chosen yet. Candidates: register the IDs of animations this compile created, through the engine's own
-traversal (what `RegisterPrefix` does), on a thread where no lookup can race the unlocked insert; or create the files
-before the archive init so the startup scan registers them.
+Fix: create the files before the archive init, so the start-up scan registers them. `core/Plugin.cpp` hooks the archive
+init (`BSResource_InitArchives`: SE 35627, AE 36639; 0x14064b450 on 1.6.1170, 0x14065de40 on 1.7.104), which runs once
+in WinMain before the renderer, and waits there for Init (at most 30 s). `Resolver::PlaceNewAnimations` creates an empty
+file at each compiled clip's path that has none (patched vanilla clips excepted). The warm-up writes the clip over it, and
+`WriteNativeAnimations` removes any it leaves empty.
+
+Registering the IDs later was ruled out: the index insert (0x140d06840) moves nodes in place with no lock, and every
+loader thread reads the index.
+
+Not covered: a vanilla clip patched by a bundle that doesn't opt into animation compile (`patchedOnly`). It gets no empty
+file, because it may never be written and an empty loose file would hide the archive's clip. So when only an archive held
+it, its ID points into the archive, and the patched loose file plays from the next launch. Until then the archive's clip
+plays; there is no A-pose.
+
+To check in game: clear the overwrite folder's `MotionMatching` clips (or add a new clip), launch once. CB's log says
+`N new animation file(s) created for the game's file scan`, and the clips play on that first launch.

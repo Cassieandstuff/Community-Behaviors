@@ -111,12 +111,12 @@ namespace CB::core::ui {
             return true;
         }();
 
-        /// @brief A prompt to see the whole path work without a mod that needs one: [Debug] bUiTestModal.
+        /// @brief A prompt to see the whole path work without a mod that needs one: the debug list entry tools.ui-test-prompt.
         void ShowTest()
         {
-            if (!core::debug::FlagOn("ui_test_modal")) return;
+            if (!core::debug::On("tools.ui-test-prompt")) return;
             ShowModal({ "Community Behaviors - prompt test",
-                        "This is the UI test prompt (settings.ini [Debug] bUiTestModal). The game is not receiving input "
+                        "This is the UI test prompt (the Debug page's tools.ui-test-prompt). The game is not receiving input "
                         "while it is up. Enter or Escape answers No.",
                         { "Yes", "No" }, 1 },
                       [](int choice, bool byDefault) {

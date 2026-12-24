@@ -7,7 +7,7 @@
 #include <limits>
 
 /// @file
-/// @brief The camera rules (camera_rules): SKSE/Plugins/Community Behaviors/Camera/*.json, the same rule engine as the
+/// @brief The camera rules: SKSE/Plugins/Community Behaviors/Camera/*.json, the same rule engine as the
 ///        movement rules (HKY-SDK locomotion/Modifiers.h) over the camera's own outputs, evaluated against the player
 ///        each frame CB's camera drives the view (Camera.cpp).
 /// @note  Two halves: the zoom outputs are goals for CB's zoom (CameraZoom.h), which eases on its own; the rest (FOV,

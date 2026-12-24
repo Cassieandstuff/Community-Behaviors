@@ -10,7 +10,7 @@
 /// @file
 /// @brief The character debug HUD's data: each controller feature publishes its part of the controlled
 ///        character's step here (IsControlled: the player's, or the ridden horse's), and
-///        the HUD (char_debug_hud) draws the latest copy over the finished frame.
+///        the HUD (its debug list entries) draws the latest copy over the finished frame.
 /// @note Positions and velocities are Havok world units (the HUD converts); publishing is a no-op unless the HUD
 ///       flag is on, so the features pay nothing otherwise.
 
@@ -339,17 +339,41 @@ namespace CB::feature::controller::hud {
         float depthL = -99, depthR = -99;   ///< how far each arm's bone is inside her body; below 0 it is out
     };
 
+    /// @brief The selected item and where a hand would take it (CharItemReach.h).
+    struct ItemReach {
+        char        name[48] = {};
+        const char* source   = "";          ///< what the place on it was read from (a literal)
+        const char* hand     = "none";      ///< a literal, as `why`
+        const char* why      = "";          ///< with no hand: what stands against it
+        bool        hasHand  = false;
+        Point       at;                     ///< where the palm would go
+        Point       shoulder;               ///< of the hand that would go there (with none, the nearer)
+        float       height = 0, ahead = 0;  ///< game units, over and from her feet
+        float       armShort = 0;           ///< game units the place is past the straight arm; 0 or less: it reaches
+        bool        hasBox = false;
+        std::array<Point, 8> box{};         ///< the item's box: bit 0 x, bit 1 y, bit 2 z of its own axes
+        const char* reach = "";             ///< "in reach", or what stands against it (a literal)
+        float       reaching = -1.0f;       ///< seconds since a held press; below 0: none held
+        float       palmMiss = -1.0f;       ///< how far the reaching palm is from the place; below 0: unknown
+        const char* lastPress = "";         ///< what the last press did (a literal)
+        float       lastPressAgo = 0.0f;    ///< seconds since it
+        const char* phase  = "";            ///< what she is doing about the queue's first; "" with none
+        float       left   = 0.0f;          ///< on her way: game units to where she takes it from
+        int         queued = 0;
+        bool        posed  = false;         ///< the last reach had a pickup clip
+    };
+
     /// @brief The room her body takes up as she is drawn (CharBody, hky BodyShape), beside the one box she collides with.
     struct Body {
         std::array<Capsule, 4> parts{};
         float                  width = 0, depth = 0, top = 0, bottom = 0;   ///< game units; the last two over her feet
     };
 
-    /// @brief Whether the HUD runs (char_debug_hud at launch, then SetOn); publishers skip their work when it does not.
+    /// @brief Whether the HUD runs: any of its debug list entries is on (debug.json in this folder: each drawing and each
+    ///        group of lines is its own). Publishers skip their work when none is.
     bool On();
 
-    /// @brief Switch the HUD on or off from the next frame, and write it to settings.ini (`[Character] bDebugHud`) so the
-    ///        next launch starts the same way.
+    /// @brief Switch every one of the HUD's entries on or off from the next frame (saved to debug.ini).
     void SetOn(bool on);
 
     void Publish(const Controller& c);
@@ -366,5 +390,6 @@ namespace CB::feature::controller::hud {
     void Publish(const Feet& f);
     void Publish(const RootOffset& r);
     void Publish(const Places& p);
+    void Publish(const ItemReach& i);
 
 }  // namespace CB::feature::controller::hud

@@ -138,6 +138,9 @@ namespace CB::feature::controller::nodes {
             std::mutex                lock;
             std::uint32_t             space = 0;    ///< the worldspace, or the interior cell, the cells belong to
             bool                      moved = false;   ///< the space changed: drop everything first
+            /// @brief The space is an interior, told with `moved`.
+            /// @note  Not read off the cells attached: the interior's cell can attach a poll after the space changes.
+            bool                      interior = false;
             std::vector<Seen>         attached;
             std::vector<lc::BlockKey> detached;
             std::atomic<bool>         asked{ false };    ///< a look is queued on the main thread
@@ -229,7 +232,7 @@ namespace CB::feature::controller::nodes {
                 else ++it;
             {
                 std::scoped_lock lock(box.lock);
-                if (moved) box.moved = true, box.space = space, box.attached.clear(), box.detached.clear();
+                if (moved) box.moved = true, box.space = space, box.interior = interior, box.attached.clear(), box.detached.clear();
                 for (Seen& s : attached) box.attached.push_back(std::move(s));
                 box.detached.insert(box.detached.end(), detached.begin(), detached.end());
             }
@@ -426,7 +429,8 @@ namespace CB::feature::controller::nodes {
                 for (int y = -1; y <= 1; ++y)
                     for (int x = -1; x <= 1; ++x) all.graph.Remove({ key.x + x, key.y + y });
             const bool close = std::any_of(fresh.begin(), fresh.end(), [&](const lc::BlockKey& key) { return off(key) <= kNear; });
-            store.fresh      = store.fresh || !orders.drop.empty() || !fresh.empty();
+            /// @note A navmesh added or gone is news on its own: indoors it can come with no block read in the same job.
+            store.fresh = store.fresh || !orders.drop.empty() || !fresh.empty() || !orders.navAdd.empty() || !orders.gone.empty();
             std::vector<lc::BlockKey> again;
             for (const lc::BlockKey& f : fresh)
                 for (int y = -1; y <= 1; ++y)
@@ -511,7 +515,8 @@ namespace CB::feature::controller::nodes {
                 const auto stitchFrom = std::chrono::steady_clock::now();
                 all.graph.Stitch(&all.field);
                 all.reaches = lc::ReachesOf(all.field, all.graph.Holds());
-                all.own = store.own;
+                all.own   = store.own;
+                all.floor = store.interior ? store.nav : store.own;
                 all.links.clear();
                 for (const lc::BlockKey& c : store.owned) {
                     const std::vector<hn::Link> links = store.own->Links(c.x, c.y);
@@ -886,15 +891,15 @@ namespace CB::feature::controller::nodes {
             Mailbox&                  box = M();
             std::vector<Seen>         attached;
             std::vector<lc::BlockKey> detached;
-            bool                      moved = false;
+            bool                      moved = false, interior = false;
             {
                 std::scoped_lock lock(box.lock);
-                moved = std::exchange(box.moved, false), s.space = box.space;
+                moved = std::exchange(box.moved, false), s.space = box.space, interior = box.interior;
                 attached.swap(box.attached), detached.swap(box.detached);
             }
             if (moved) {
                 Reset(s);
-                s.store.interior = !attached.empty() && attached.front().interior;
+                s.store.interior = interior;
                 s.store.nav      = std::make_shared<hn::NavWorld>(hn::WorldDesc{ .interior = s.store.interior });
             }
             for (const lc::BlockKey& key : detached) {

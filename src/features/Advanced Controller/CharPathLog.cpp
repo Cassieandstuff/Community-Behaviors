@@ -3,7 +3,9 @@
 #include "CharNodes.h"
 #include "CharTravel.h"
 #include "features/Sequence/SequenceModifier.h"
+#include <core/debug/Settings.h>
 #include <platform/bench/Bench.h>
+#include <platform/game/DefaultObjects.h>
 #include <platform/game/Movement.h>
 #include <platform/hooks/Override.h>
 
@@ -21,9 +23,6 @@
 #include <string>
 #include <string_view>
 #include <thread>
-
-/// @note windows.h's GetObject macro (GetObjectW) would rename BGSDefaultObjectManager::GetObject.
-#undef GetObject
 
 /// @file
 /// @brief The engine's own path requests and the paths it builds for them, written to the log and changed in nothing
@@ -116,8 +115,8 @@ namespace CB::feature::controller::pathlog {
             std::uint32_t form  = 0;
             bool          shadow = false;   ///< a human NPC in the player's world: our navmesh is asked too
             bool          answered = false; ///< our router answered its detailed way
-            /// @brief The link kinds its graph listens for on "Traversal" (8c-3, stage c): the router gives it those, and only those.
-            hky::nav::LinkKinds kinds = 0;
+            /// @brief What its body may take and what each way costs it (QueryOf): every ask of ours for it goes by this.
+            hky::nav::NavQuery query;
             /// @brief Where it stood, when that was on our own layer and the engine was asked from the game's floor in its place (OnBuild).
             std::optional<hky::nav::Vec3> stood;
             /// @brief Where it is going, when that is on our own layer and the engine was asked to the game's floor in its place (OnBuild).
@@ -131,11 +130,7 @@ namespace CB::feature::controller::pathlog {
         /// @brief Whether `actor` is a human NPC where the player is: the same worldspace outside, the same cell inside.
         bool Shadowed(RE::Actor* actor)
         {
-            static RE::BGSKeyword* const npcKey = [] {
-                auto* objects = RE::BGSDefaultObjectManager::GetSingleton();
-                auto** slot   = objects ? objects->GetObject<RE::BGSKeyword>(RE::DefaultObjectID::kKeywordNPC) : nullptr;
-                return slot ? *slot : nullptr;
-            }();
+            static RE::BGSKeyword* const npcKey = platform::game::DefaultObjectOf<RE::BGSKeyword>(platform::game::kKeywordNPC);
             auto* player = RE::PlayerCharacter::GetSingleton();
             if (!player || actor == player || !npcKey) return false;
             const RE::TESRace* race = actor->GetRace();
@@ -163,13 +158,23 @@ namespace CB::feature::controller::pathlog {
             return sum;
         }
 
+        /// @note The member is `unk2A8` on the MIT CommonLib and `navMeshInfoMap` upstream (the same field, renamed).
+        template <class Data>
+        RE::NavMeshInfoMap* NavMeshInfoMapOf(Data& data)
+        {
+            if constexpr (requires { data.navMeshInfoMap; })
+                return data.navMeshInfoMap;
+            else
+                return data.unk2A8;
+        }
+
         /// @brief The game's map of navmesh infos (its one NAVI form): TES holds it once pathing has used it; else the data handler's NAVI
         ///        form. Null before either is there.
         /// @note  Asked each time, not kept: TES makes it lazily, so an early ask may find none.
         RE::NavMeshInfoMap* InfoMap()
         {
             if (auto* tes = RE::TES::GetSingleton())
-                if (RE::NavMeshInfoMap* map = tes->GetRuntimeData2().navMeshInfoMap) return map;
+                if (RE::NavMeshInfoMap* map = NavMeshInfoMapOf(tes->GetRuntimeData2())) return map;
             auto* data = RE::TESDataHandler::GetSingleton();
             if (!data) return nullptr;
             auto& forms = data->GetFormArray<RE::NavMeshInfoMap>();
@@ -197,7 +202,10 @@ namespace CB::feature::controller::pathlog {
                 theirs.push_back({ at.x, at.y, at.z });
             }
             const auto               t0   = std::chrono::steady_clock::now();
-            const hky::nav::PathResult ours = world->own->FindPath({ a.x, a.y, a.z }, { b.x, b.y, b.z });
+            /// @note Its own costs and rooms, so the comparison is of the ways ours would give it; every link kind, to see where links lead.
+            hky::nav::NavQuery any = who.query;
+            any.links              = hky::nav::kAllLinkKinds;
+            const hky::nav::PathResult ours = world->own->FindPath({ a.x, a.y, a.z }, { b.x, b.y, b.z }, { 64.0f, 64.0f, 128.0f }, any);
             const double             ms   = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 
             const bool  theirsWhole = built && !path.bIncompletePath && !theirs.empty();
@@ -284,7 +292,7 @@ namespace CB::feature::controller::pathlog {
         struct Passes {
             std::mutex   lock;
             std::int64_t since = 0;
-            int          asked = 0, answered = 0, notOurs = 0, notWhole = 0, offTiles = 0, noMap = 0, oursNotWhole = 0, offFloor = 0, noInfo = 0, failedLink = 0;
+            int          asked = 0, answered = 0, notOurs = 0, going = 0, notWhole = 0, offTiles = 0, noMap = 0, oursNotWhole = 0, offFloor = 0, noInfo = 0, failedLink = 0;
             void         Count(int Passes::*why)
             {
                 std::scoped_lock l(lock);
@@ -293,11 +301,11 @@ namespace CB::feature::controller::pathlog {
                 const std::int64_t now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
                 if (!since) since = now;
                 if (now - since < 60) return;
-                LOG_INFO("paths: detailed stretches, the last {} s: {} asked, {} answered by ours; to the engine's: {} not a human NPC of hers, {} not the one whole "
-                         "stretch (start to goal, empty, no door), {} off our tiles, {} no navmesh info map, {} ours not whole walking, {} ours on our layer with no navmesh near, "
-                         "{} a navmesh with no info, {} through a link it failed lately",
-                         now - since, asked, answered, notOurs, notWhole, offTiles, noMap, oursNotWhole, offFloor, noInfo, failedLink);
-                asked = answered = notOurs = notWhole = offTiles = noMap = oursNotWhole = offFloor = noInfo = failedLink = 0;
+                LOG_INFO("paths: detailed stretches, the last {} s: {} asked, {} answered by ours; to the engine's: {} not a human NPC of hers, {} on a way of ours already, "
+                         "{} not the one whole stretch (start to goal, empty, no door), {} off our tiles, {} no navmesh info map, {} ours not whole walking, {} ours on our layer "
+                         "with no navmesh near, {} a navmesh with no info, {} through a link it failed lately",
+                         now - since, asked, answered, notOurs, going, notWhole, offTiles, noMap, oursNotWhole, offFloor, noInfo, failedLink);
+                asked = answered = notOurs = going = notWhole = offTiles = noMap = oursNotWhole = offFloor = noInfo = failedLink = 0;
                 since = now;
             }
         };
@@ -310,6 +318,9 @@ namespace CB::feature::controller::pathlog {
             if (!g_answer || !path || !asked) return next(builder, from, to);
             const std::optional<Asker> who = AskerOf(asked);
             if (!who || !who->shadow) return g_passes.Count(&Passes::notOurs), next(builder, from, to);
+            /// @note On a way of ours (on a link, or the walk to its next one), its package's own asks go to the engine and its way stays (nav-ai
+            ///       plan N4b): answering them cost some 3 ms each outside, and threw the way's links away.
+            if (travel::Going(RE::TESForm::LookupByID<RE::Actor>(who->form))) return g_passes.Count(&Passes::going), next(builder, from, to);
             /// @note A new way: the last one's links go, whoever builds this one.
             travel::LinkWay(who->form, {});
             auto& virt = path->virtualPathingNodes;
@@ -328,8 +339,8 @@ namespace CB::feature::controller::pathlog {
             constexpr float kCell = 4096.0f;
             const auto      has   = [&](const RE::NiPoint3& p) { return world->own->HasCell(static_cast<int>(std::floor(p.x / kCell)), static_cast<int>(std::floor(p.y / kCell))); };
             if (!has(a) || !has(b)) return g_passes.Count(&Passes::offTiles), next(builder, from, to);
-            /// @note The links the actor's graph listens for, and no others: what its body can take (8c-3, stage c).
-            const hky::nav::PathResult ours = world->own->FindPath({ a.x, a.y, a.z }, { b.x, b.y, b.z }, { 64.0f, 64.0f, 128.0f }, who->kinds);
+            /// @note Its body's own ask (QueryOf): the links its graph listens for and no others (8c-3, stage c), its costs, its rooms.
+            const hky::nav::PathResult ours = world->own->FindPath({ a.x, a.y, a.z }, { b.x, b.y, b.z }, { 64.0f, 64.0f, 128.0f }, who->query);
             if (!ours.complete || ours.corners.size() < 2 || ours.on.size() != ours.corners.size())
                 return g_passes.Count(&Passes::oursNotWhole), next(builder, from, to);
             for (const auto& v : ours.via)
@@ -400,8 +411,10 @@ namespace CB::feature::controller::pathlog {
             g_passes.Count(&Passes::answered);
             const int n = ++g_answered;
             if (n <= 200 || n % 100 == 0)
-                LOG_INFO("paths: answered #{} for {} ({:08X}): our way, {} corner(s), {} of them on our own layer, {} link(s), {:.0f} long", n, who->name, who->form,
-                         ours.corners.size(), onLayer, links, Length(ours.corners));
+                LOG_INFO("paths: answered #{} for {} ({:08X}): our way, {} corner(s), {} of them on our own layer, {} link(s), {:.0f} long, {:.0f}% on the road (off road {:.1f}, "
+                         "a leap {:.1f}{})",
+                         n, who->name, who->form, ours.corners.size(), onLayer, links, Length(ours.corners), ours.length > 0.0f ? 100.0f * ours.onRoad / ours.length : 0.0f,
+                         who->query.offRoad, who->query.linkCost[0], who->query.crouches ? "" : ", upright");
             return true;
         }
         [[maybe_unused]] const bool s_detailed = Detailed::Subscribe(&OnDetailed, platform::hooks::Priority::Normal, "CharPathLog");
@@ -420,13 +433,37 @@ namespace CB::feature::controller::pathlog {
             return kinds;
         }
 
+        /// @brief What off-road ground costs an NPC against the game's roads (the triangles its navmesh marks preferred), with the debug
+        ///        list's experiment `npcs.roads`: a field is crossed when it saves a third of the way, not for less.
+        constexpr float kOffRoad = 1.5f;
+        /// @brief What a link costs one who is not the player's follower, against a follower's (the user's, 2026-12-21): a follower keeping
+        ///        up with her takes leaps and climbs as she does; a townsperson on an errand keeps to the ground unless a link saves a lot.
+        constexpr float kErrandLinks = 2.0f;
+
+        /// @brief What `actor`'s body may take and what each way costs it (nav-ai plan N1c): the link kinds its graph listens for, the game's
+        ///        roads preferred, none of our crouched or low room, and links dearer for all but the player's followers (kErrandLinks).
+        /// @note  Rooms: an NPC on a way walks upright (it crouches only to sneak), so a way under a slab or a table is one it would stick in.
+        ///        Only our own layer's tight room is left out: the game's floor, meshed for walkers, stays whole (NavQuery).
+        hky::nav::NavQuery QueryOf(RE::Actor* actor)
+        {
+            static const bool  roads = core::debug::On("npcs.roads");
+            hky::nav::NavQuery q;
+            q.links    = KindsOf(actor);
+            q.crouches = false;
+            q.crawls   = false;
+            if (roads) q.offRoad = kOffRoad;
+            if (!actor->IsPlayerTeammate())
+                for (float& c : q.linkCost) c *= kErrandLinks;
+            return q;
+        }
+
         void OnSubmit(Submit::Next next, RE::Actor* actor, void* request, void* a3, void* a4)
         {
             /// @note Kept whatever is logged: the built path goes to its NPC's pursuit (travel::Built).
             if (actor && request) {
                 if (const auto* asked = *static_cast<RE::BSPathingRequest* const*>(request)) {
                     Asker who{ actor->GetName(), actor->GetFormID(), Shadowed(actor) };
-                    if (who.shadow) who.kinds = KindsOf(actor);
+                    if (who.shadow) who.query = QueryOf(actor);
                     std::scoped_lock lock(g_askersLock);
                     if (g_askers.size() >= kAskers) g_askers.clear();
                     g_askers[asked] = std::move(who);
@@ -468,13 +505,13 @@ namespace CB::feature::controller::pathlog {
         {
             RE::BSPathingRequest* asked = builder->request.get();
             if (!g_answer || !asked) return std::nullopt;
-            hky::nav::LinkKinds kinds = 0;
-            std::string         name;
+            hky::nav::NavQuery query;
+            std::string        name;
             {
                 std::scoped_lock lock(g_askersLock);
                 const auto       it = g_askers.find(asked);
                 if (it == g_askers.end() || !it->second.shadow) return std::nullopt;
-                kinds = it->second.kinds, name = it->second.name;
+                query = it->second.query, name = it->second.name;
             }
             const RE::NiPoint3 a = asked->start.location.location, b = asked->goal.location.location;
             if (!std::isfinite(b.x) || std::fabs(b.x) > 1.0e7f || std::fabs(b.y) > 1.0e7f) return std::nullopt;
@@ -483,7 +520,7 @@ namespace CB::feature::controller::pathlog {
             if (!world || !world->own || !map) return std::nullopt;
             constexpr float kCell = 4096.0f;
             if (!world->own->HasCell(static_cast<int>(std::floor(a.x / kCell)), static_cast<int>(std::floor(a.y / kCell)))) return std::nullopt;
-            const hky::nav::PathResult ours = world->own->FindPath({ a.x, a.y, a.z }, { b.x, b.y, b.z }, { 64.0f, 64.0f, 128.0f }, kinds);
+            const hky::nav::PathResult ours = world->own->FindPath({ a.x, a.y, a.z }, { b.x, b.y, b.z }, { 64.0f, 64.0f, 128.0f }, query);
             /// @note Only a whole way: ours then writes the path from where it stands. A part way would have the engine plan from a floor
             ///       ours cannot lead to (Lydia 2026-12-19: asked from 1000 below and 750 away, the end of a way that went nowhere).
             /// @note The decision is HKY's (nav::PlanRequest), so the follower sim offline makes the same one; here it is applied.
@@ -630,7 +667,7 @@ namespace CB::feature::controller::pathlog {
             constexpr float kCell = 4096.0f;
             const auto      has   = [&](const RE::NiPoint3& p) { return world->own->HasCell(static_cast<int>(std::floor(p.x / kCell)), static_cast<int>(std::floor(p.y / kCell))); };
             if (!has(at) || !has(to)) return check;
-            const hky::nav::PathResult  ours = world->own->FindPath({ at.x, at.y, at.z }, { to.x, to.y, to.z }, { 64.0f, 64.0f, 128.0f }, KindsOf(actor));
+            const hky::nav::PathResult  ours = world->own->FindPath({ at.x, at.y, at.z }, { to.x, to.y, to.z }, { 64.0f, 64.0f, 128.0f }, QueryOf(actor));
             const hky::nav::RequestPlan plan = hky::nav::PlanRequest(ours);
             /// @note Off her floor: our whole way takes a link, or ends on our layer from a start on the game's floor. Both on our layer
             ///       with no link between (beside him on the roof) is her floor.

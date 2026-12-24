@@ -221,7 +221,7 @@ namespace CB::feature::controller::through {
         if (!s.goes) return;
         const ph::Vec3 v = s.way.Leaves();
         state.vx = v.x, state.vy = v.y, state.desiredYaw = std::numeric_limits<float>::quiet_NaN();
-        in.mode = move::Mode::Orient, in.haveStick = in.haveTarget = in.turnInPlace = in.carve = in.snap = false, in.carveDir = 0, in.stickRate = 0.0f;
+        in.mode = move::Mode::Orient, in.haveStick = in.haveTarget = in.turnInPlace = in.carve = in.snap = false, in.stickRate = 0.0f;
     }
 
     void Face(move::State& state, float heading, float dt)

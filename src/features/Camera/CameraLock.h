@@ -18,7 +18,7 @@ namespace CB::feature::camera::lock {
 
     enum class Mode : std::uint8_t { Off, PovKey, CustomKey, Automatic };
 
-    /// @brief settings.ini [Camera], edited live from the menu.
+    /// @brief player.ini [Camera], edited live from the menu.
     struct Settings {
         Mode       mode            = Mode::PovKey;   ///< iLockMode: 0 off, 1 POV key, 2 custom key, 3 automatic
         int        maxTargets      = 3;              ///< iMaxTargetsToBlend: combatants framed on top of the player
@@ -33,11 +33,11 @@ namespace CB::feature::camera::lock {
         bool       markers         = true;           ///< bTargetMarkers: TrueHUD markers over the framed targets (TargetMarkers.h)
     };
 
-    /// @brief The settings now. Thread-safe; read from settings.ini once.
+    /// @brief The settings now. Thread-safe; read once (player.ini, then the build's settings.ini).
     Settings Current();
     /// @brief Use `s` from the next frame on, without saving it.
     void Set(const Settings& s);
-    /// @brief Writes the settings to settings.ini [Camera]; false when the file could not be written.
+    /// @brief Writes the settings to player.ini [Camera]; false when the file could not be written.
     bool Save();
 
     /// @brief A combatant to frame: where its body is, how big, how close (for ranking).

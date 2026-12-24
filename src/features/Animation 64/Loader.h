@@ -7,7 +7,7 @@ class IAnimationClipLoader;
 class hkbContext;
 
 /// @file
-/// @brief The clip loader at 64 bits ([Animation64] bLoader, AE only): AnimationFileManagerSingleton's five
+/// @brief The clip loader at 64 bits (the experiment anim64.loader, AE only): AnimationFileManagerSingleton's five
 ///        IAnimationClipLoader slots, the resolver, triple lookup and binder below them, ported from the exe with the
 ///        binding index 64-bit throughout. Everything they reach below is already 32-bit or keyed by CRC triple.
 
