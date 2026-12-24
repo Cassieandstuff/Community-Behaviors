@@ -62,14 +62,14 @@ namespace CB::core::debug {
     }  // namespace
 
     void InstallTrace() {
-        if (!FlagOn("runtime_trace")) return;
+        if (!debug::On("logs.runtime-trace")) return;
 
         std::string warn;
         const auto entries = hky::compile::trace::LoadRuntimeWatch(
             "Data/community_behaviors/probes", &warn);
         if (!warn.empty()) LOG_WARN("Community Behaviors: runtime-trace watch load: {}", warn);
         if (entries.empty()) {
-            LOG_INFO("Community Behaviors: [Debug] bRuntimeTrace ON but no probe defines a `watch:` list — runtime trace idle.");
+            LOG_INFO("Community Behaviors: logs.runtime-trace is on but no probe defines a `watch:` list — runtime trace idle.");
             return;
         }
 

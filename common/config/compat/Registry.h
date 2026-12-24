@@ -21,7 +21,7 @@ namespace CB::config::compat {
     /// @brief One thing CB does when a mod is found.
     struct Action {
         enum class Kind {
-            DisableFeature,   ///< `text` is a DebugFlags id; the flag reads as off whatever settings.ini says
+            DisableFeature,   ///< `text` is a flag or debug list id; it reads as off whatever the ini files say
             Notice,           ///< `text` is the sentence shown to the user (log, config page, the converter)
         };
         Kind             kind;

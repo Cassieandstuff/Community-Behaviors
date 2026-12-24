@@ -111,41 +111,9 @@ namespace CB::feature::controller::affordance {
         }
     }
 
-    namespace {
-        std::atomic<bool>& OwnFlag()
-        {
-            static std::atomic<bool> on{ core::debug::FlagOn("char_affordances") };
-            return on;
-        }
-        std::atomic<bool>& PaintFlag()
-        {
-            static std::atomic<bool> on{ core::debug::FlagOn("char_debug_affordances") };
-            return on;
-        }
-    }
+    bool On() { return true; }
 
-    bool OwnOn() { return OwnFlag().load(std::memory_order_relaxed); }
-    bool On() { return OwnOn() || launch::On() || rail::On(); }
-
-    void SetOn(bool on)
-    {
-        if (OwnFlag().exchange(on, std::memory_order_relaxed) == on) return;
-        core::debug::SetValue("Character", "bAffordances", on ? "true" : "false");
-        LOG_INFO("config: the affordance ring is {}", on ? "on" : "off");
-        if (!On()) {
-            std::scoped_lock lock(R().lock);
-            R().ring.Clear();
-        }
-    }
-
-    bool PaintOn() { return PaintFlag().load(std::memory_order_relaxed); }
-
-    void SetPaint(bool on)
-    {
-        if (PaintFlag().exchange(on, std::memory_order_relaxed) == on) return;
-        core::debug::SetValue("Character", "bDebugAffordances", on ? "true" : "false");
-        LOG_INFO("config: affordance painting is {}", on ? "on" : "off");
-    }
+    bool PaintOn() { return core::debug::On("parkour.affordances"); }
 
     lc::TraversalResult Check(const Hull& hull, float x, float y, float z, float heading, float speed, float reach, bool measureEdge)
     {
@@ -351,7 +319,6 @@ namespace CB::feature::controller::affordance {
 
     void HandHolds(const lc::HandBody& body, float inset, const lc::HandTunables& t, std::vector<lc::HandHold>& out)
     {
-        if (!On()) return;
         Ring&            r = R();
         std::scoped_lock lock(r.lock);
         lc::HoldsOf(r.ring, body, inset, out, t);

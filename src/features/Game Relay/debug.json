@@ -1,0 +1,7 @@
+{
+  "entries": [
+    { "id": "logs.relay-conditions", "group": "Logs", "kind": "log", "default": false,
+      "label": "game conditions",
+      "help": "Log each CBGameRelayCondition's first result for each character, then every change, with its expression and the actor's form ID. The conditions work either way. Read at launch." }
+  ]
+}

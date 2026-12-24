@@ -3,10 +3,10 @@
 #include <masher/Masher.h>
 
 /// @file
-/// @brief Advanced Input (bAdvancedInput): CB reads every input event at the game's one dispatch point, before any
+/// @brief Advanced Input: CB reads every input event at the game's one dispatch point, before any
 ///        sink (PlayerControls, menus, the camera) sees it, into its own buffer. This is the query side.
-/// @note  The buffer is MASHER's (libs-MASHER): CB's copy keeps it only while bAdvancedInput is on (core/ui/UiInput.cpp
-///        initialises MASHER); off, every query answers its idle value and Frame() stays 0. Every event still reaches
+/// @note  The buffer is MASHER's (libs-MASHER): CB's copy always keeps it (core/ui/UiInput.cpp
+///        initialises MASHER). Every event still reaches
 ///        the game unchanged.
 /// @note  Thread-safe: the buffer is written on the main thread and read from anywhere (the movement frame runs on
 ///        job threads). Times are real seconds (steady clock), not game time.

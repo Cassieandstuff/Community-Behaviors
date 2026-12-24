@@ -38,6 +38,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <fstream>
 #include <functional>   // std::function — skeleton-compile tasks fanned across the pool (stage 2)
 #include <memory>
 #include <mutex>        // guard the shard merges into m_skeletonServe / m_skeletons (stage 2)
@@ -688,6 +689,13 @@ namespace CB {
         m_initCv.wait(lk, [this] { return m_ready.load(std::memory_order_acquire); });
     }
 
+    bool Resolver::WaitReadyFor(std::chrono::milliseconds limit) const
+    {
+        if (m_ready.load(std::memory_order_acquire)) return true;
+        std::unique_lock<std::mutex> lk(m_initMutex);
+        return m_initCv.wait_for(lk, limit, [this] { return m_ready.load(std::memory_order_acquire); });
+    }
+
     void Resolver::CompileAll(const std::function<void(std::size_t, std::size_t)>& progress)
     {
         // m_sources is immutable after Init(); snapshot its keys, then warm each through
@@ -1035,6 +1043,24 @@ namespace CB {
         LOG_INFO("Resolver: {} animation patch(es) on {} clip(s), {} of them compiled only for it.", bound, byClip.size(), added);
     }
 
+    std::size_t Resolver::PlaceNewAnimations(const std::filesystem::path& dataRoot)
+    {
+        namespace fs = std::filesystem;
+        std::scoped_lock lock(m_placedMutex);
+        for (const NativeAnim& a : m_nativeAnims) {
+            if (a.patchedOnly) continue;
+            const fs::path  out = dataRoot / fs::path(a.outKey);
+            std::error_code ec;
+            if (fs::exists(out, ec) || ec) continue;
+            fs::create_directories(out.parent_path(), ec);
+            /// @note Empty, never read: every graph open waits for the warm-up (WaitForCompile), which writes the clip
+            ///       first. Opening it here is all the scan needs.
+            if (std::ofstream(out, std::ios::binary)) m_placed.push_back(a.outKey);
+            else LOG_WARN("Community Behaviors: could not create '{}' before the game's file scan - it A-poses until the next launch.", out.string());
+        }
+        return m_placed.size();
+    }
+
     std::size_t Resolver::WriteNativeAnimations(const std::filesystem::path& dataRoot,
                                                 const AnimExecutor* exec,
                                                 const std::function<void()>* onUnit) const
@@ -1239,6 +1265,18 @@ namespace CB {
             else LOG_WARN("Community Behaviors: could not remove orphaned compiled animation '{}': {}", p.string(), rec.message());
         }
         SaveAnimLedger(ledgerPath, header, next);
+
+        /// @note A file PlaceNewAnimations created and nothing wrote would hide an archive's copy of the clip, and load as
+        ///       nothing: removed, so the clip is missing until a later launch compiles it.
+        {
+            std::scoped_lock lock(m_placedMutex);
+            for (const auto& key : m_placed) {
+                const fs::path  p = dataRoot / fs::path(key);
+                std::error_code ec;
+                if (fs::file_size(p, ec) != 0 || ec) continue;
+                if (fs::remove(p, ec)) LOG_WARN("Community Behaviors: '{}' was not compiled - its empty placeholder is removed.", p.string());
+            }
+        }
 
         const std::size_t w = written.load(std::memory_order_relaxed);
         const std::size_t fl = failed.load(std::memory_order_relaxed);
@@ -2119,8 +2157,14 @@ namespace CB {
             for (const auto& [stem, n] : nullMarkers) m_nullMarkers[stem] += n;   // m_mutex is held
             for (const auto& skipped : graph.skippedLayers)
                 LOG_ERROR("Community Behaviors: skipping mod '{}' for '{}', the others still merge: {}", skipped.stem, key, skipped.why);
-            /// @note Havok indexes a missing state as -1 and crashes when the transition is checked or taken; the merge
-            ///       can't tell which mod should have kept the state, so it is named, not repaired.
+            /// @note Havok indexes a missing state as -1 and crashes when the transition is checked or taken. The layer that
+            ///       deleted a state may name where its transitions go (`redirect`); one heading nowhere is dropped by the
+            ///       merge, and named here so the missing redirect stays visible. A missing start state can't be dropped.
+            for (const auto& r : graph.redirected) LOG_INFO("Community Behaviors: '{}': {}", key, hky::decompile::Describe(r));
+            for (const auto& e : graph.redirectErrors) LOG_ERROR("Community Behaviors: '{}': {}", key, e);
+            for (const auto& dropped : graph.droppedTransitions)
+                LOG_ERROR("Community Behaviors: '{}': {} - the transition is dropped (no mod has the state, and none redirects it)", key,
+                          hky::decompile::Describe(dropped));
             for (const auto& missing : graph.missingStates)
                 LOG_ERROR("Community Behaviors: '{}': {} (the game crashes when Havok checks it)", key, hky::decompile::Describe(missing));
             hky::decompile::GraphEdit edit(graph, *reg);

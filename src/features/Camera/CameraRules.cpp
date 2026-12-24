@@ -38,12 +38,6 @@ namespace CB::feature::camera::rules {
 
         constexpr const char* kRulesDir = "Data/SKSE/Plugins/Community Behaviors/Camera";
 
-        bool On()
-        {
-            static const bool on = core::debug::FlagOn("camera_rules");
-            return on;
-        }
-
         /// @note Only the camera's update steps it (one thread), but Reload may come from a menu.
         struct Table {
             std::mutex                           lock;
@@ -78,7 +72,6 @@ namespace CB::feature::camera::rules {
 
         void LoadAtStartup()
         {
-            if (!On()) return;
             auto             set = Load();
             std::scoped_lock guard(T().lock);
             T().rules = std::move(set);
@@ -93,7 +86,6 @@ namespace CB::feature::camera::rules {
     Result Step(RE::Actor& player, float dt)
     {
         Result out;
-        if (!On()) return out;
         Table&           t = T();
         std::scoped_lock guard(t.lock);
         if (!t.rules) return out;
@@ -133,7 +125,6 @@ namespace CB::feature::camera::rules {
 
     void Reload()
     {
-        if (!On()) return;
         auto             set = Load();
         std::scoped_lock guard(T().lock);
         T().rules = std::move(set);

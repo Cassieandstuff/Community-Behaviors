@@ -22,12 +22,21 @@
 # (find_package CONFIG, for HKY-SDK and VFS). Link `cb::CB-API`.
 # ============================================================================
 cmake_minimum_required(VERSION 3.25)
+
+# CB_COMMONLIB_SOURCE_DIR compiles a CommonLibSSE-NG checkout in place of the commonlibsse-ng port (Home sets it to a
+# topic's CommonLib worktree). Read before project(): vcpkg installs the manifest there, and the port is its default
+# feature, so a source build doesn't also compile the port.
+set(CB_COMMONLIB_SOURCE_DIR "" CACHE PATH "A CommonLibSSE-NG source tree to compile instead of the commonlibsse-ng port")
+if(CB_COMMONLIB_SOURCE_DIR)
+    set(VCPKG_MANIFEST_NO_DEFAULT_FEATURES ON)
+endif()
+
 project(CommunityBehaviors VERSION 0.5.2 LANGUAGES CXX C
         DESCRIPTION "Community Behaviors — runtime Havok behavior-graph compiler")
 
 # The language level, the directory-wide definitions and CommonLibSSE-NG's options: everything CommonLib compiles
-# under, in one file a prebuilt CommonLib is built with too (see the CommonLibSSE-NG section below).
-include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/CommonLibConfig.cmake")
+# under, in the one file the commonlibsse-ng port compiles it with too (see the CommonLibSSE-NG section below).
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ports/commonlibsse-ng/CommonLibConfig.cmake")
 
 # CMAKE_CURRENT_SOURCE_DIR (not CMAKE_SOURCE_DIR) so the CB cmake/ modules resolve even when CB is
 # add_subdirectory'd into another project (consumed mode — CMAKE_SOURCE_DIR would be the consumer's root).
@@ -49,13 +58,13 @@ endif()
 # the class schema, units, compile/decompile/merge, rules, relay (hky::core) and the locomotion model
 # (hky::locomotion). It also owns schema/ (compiled into hky::core) and its version (HKY_SCHEMA_VERSION), and ships its
 # debug probes (hky_builder_probes).
-# Local builds point FETCHCONTENT_SOURCE_DIR_HKY-SDK at a checkout. The engine's tests (engine-tests) build here too
-# when CB is top-level, so one ctest covers both.
+# Local builds point FETCHCONTENT_SOURCE_DIR_HKY-SDK at a checkout. The engine's tests (engine-tests) build and run in
+# HKY-SDK's own build; here only with -DCB_BUILD_HKY_TESTS=ON, so a test file's mistake can't fail the plugin's build.
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/SctSources.cmake")   # sct_collect_sources() — the underscore-exclusion source glob
 include(FetchContent)
-if(CB_STANDALONE)
-    set(HKY_BUILD_TESTS ON CACHE BOOL "Build HKY-SDK's tests" FORCE)
-endif()
+option(CB_BUILD_HKY_TESTS "Also build HKY-SDK's tests (engine-tests) in this tree" OFF)
+# FORCE: a tree configured before this option kept HKY_BUILD_TESTS ON in its cache.
+set(HKY_BUILD_TESTS ${CB_BUILD_HKY_TESTS} CACHE BOOL "Build HKY-SDK's tests" FORCE)
 # hky::nav: the game's navmeshes as Detour tiles, built per loaded cell for parkour's ways (needs recastnavigation).
 set(HKY_BUILD_NAV ON CACHE BOOL "Build hky::nav, navmeshes over Recast & Detour" FORCE)
 FetchContent_Declare(HKY-SDK
@@ -79,23 +88,17 @@ endif()
 # ════════════════════════════════════════════════════════════════════════════════
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
-# ── CommonLibSSE-NG: vendored as a git submodule (lib/commonlibsse-ng, alandtse `ng` branch) ──
-# Single source of truth — no env var, no network fetch. `git submodule update --init --recursive`. Its options are in
-# cmake/CommonLibConfig.cmake.
-# CB_COMMONLIB_PREFIX names a prebuilt CommonLib instead: the install tree of this same submodule commit, compiled under
-# cmake/CommonLibConfig.cmake with this toolchain, triplet and configuration (Home's shared prebuilt store makes one per
-# such key and sets this). Empty, the default: compile the submodule here.
-set(CB_COMMONLIB_PREFIX "" CACHE PATH "A prebuilt CommonLibSSE-NG install tree (empty: compile lib/commonlibsse-ng)")
-if(CB_COMMONLIB_PREFIX)
-    message(STATUS "CommonLibSSE-NG: prebuilt at ${CB_COMMONLIB_PREFIX}")
-    # The exported target links Microsoft::DirectXTK, which CommonLib's package config doesn't find itself.
-    find_package(directxtk CONFIG REQUIRED)
-    # find_package caches the folder it found and never searches again, so a new prefix would keep loading the old one.
-    unset(CommonLibSSE_DIR CACHE)
-    find_package(CommonLibSSE CONFIG REQUIRED PATHS "${CB_COMMONLIB_PREFIX}" NO_DEFAULT_PATH)
+# ── CommonLibSSE-NG: the private MIT tree, from the overlay port cmake/ports/commonlibsse-ng ──
+# vcpkg builds it once per port version, triplet and toolchain and keeps it in its binary cache; the port pins the commit
+# and compiles it under cmake/ports/commonlibsse-ng/CommonLibConfig.cmake. Reading the private repository needs git
+# credentials for github.com/Cassieandstuff.
+# CB_COMMONLIB_SOURCE_DIR (set at the top) compiles a checkout here instead, under the same settings.
+if(CB_COMMONLIB_SOURCE_DIR)
+    message(STATUS "CommonLibSSE-NG: source at ${CB_COMMONLIB_SOURCE_DIR}")
+    add_subdirectory("${CB_COMMONLIB_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/CommonLibSSE")
 else()
-    message(STATUS "CommonLibSSE-NG: submodule at lib/commonlibsse-ng")
-    add_subdirectory(lib/commonlibsse-ng "${CMAKE_BINARY_DIR}/CommonLibSSE")
+    find_package(CommonLibSSE CONFIG REQUIRED)
+    message(STATUS "CommonLibSSE-NG: port at ${CommonLibSSE_DIR}")
 endif()
 
 include(CommonLibSSE)   # add_commonlibsse_plugin() — SHARED lib + generated version-data TU
@@ -192,6 +195,46 @@ add_dependencies(cb_schema_shim_asm cb_engine_registry)
 add_dependencies(CommunityBehaviors cb_engine_registry)
 target_sources(CommunityBehaviors PRIVATE "${_cb_engine_reg}" "${_cb_identity}" "${_cb_shim_cpp}" $<TARGET_OBJECTS:cb_schema_shim_asm>)
 target_include_directories(CommunityBehaviors PRIVATE "${_cb_gen_dir}")
+
+# The one debug list and the settings.ini a build ships (cmake/DebugList.cmake): kFlags plus every src/**/debug.json,
+# data/settings/values.json and this round's data/settings/round.json. Every source is a dependency, so the check that
+# each FlagOn / On names a listed id runs on every change.
+# CB_SHIP_SETTINGS puts settings.ini in the deploy stage, where every deploy replaces the installed one. Off until the
+# user has seen which of their own keys it would drop.
+option(CB_SHIP_SETTINGS "Ship the generated settings.ini with the mod (every deploy replaces the installed one)" OFF)
+file(GLOB_RECURSE _cb_debug_inputs CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/*debug.json"
+     "${CMAKE_SOURCE_DIR}/src/*.cpp" "${CMAKE_SOURCE_DIR}/src/*.h")
+set(_cb_debug_list "${_cb_gen_dir}/core/debug/DebugList.gen.h")
+set(_cb_settings_ini "${_cb_gen_dir}/settings.ini")
+set(_cb_debug_stamp "${_cb_gen_dir}/core/debug/DebugList.stamp")
+set(_cb_ship_settings "")
+if(CB_SHIP_SETTINGS)
+    # The bundle stage (CB_HKY_STAGE, set below) mirrors Data, so the deploy puts it at Data/SKSE/Plugins/Community Behaviors.
+    set(_cb_ship_settings COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/packed-hky/SKSE/Plugins/Community Behaviors"
+                          COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_cb_settings_ini}"
+                                  "${CMAKE_BINARY_DIR}/packed-hky/SKSE/Plugins/Community Behaviors/settings.ini")
+endif()
+add_custom_command(
+    OUTPUT  "${_cb_debug_stamp}"
+    BYPRODUCTS "${_cb_debug_list}" "${_cb_settings_ini}"
+    COMMAND "${CMAKE_COMMAND}"
+            "-DFLAGS_H=${CMAKE_SOURCE_DIR}/src/core/debug/DebugFlags.h"
+            "-DVALUES_JSON=${CMAKE_SOURCE_DIR}/data/settings/values.json"
+            "-DPLAYER_JSON=${CMAKE_SOURCE_DIR}/data/settings/player.json"
+            "-DROUND_JSON=${CMAKE_SOURCE_DIR}/data/settings/round.json"
+            "-DSRC_ROOT=${CMAKE_SOURCE_DIR}/src"
+            "-DOUT_H=${_cb_debug_list}"
+            "-DOUT_INI=${_cb_settings_ini}"
+            -P "${CMAKE_SOURCE_DIR}/cmake/DebugList.cmake"
+    ${_cb_ship_settings}
+    COMMAND "${CMAKE_COMMAND}" -E touch "${_cb_debug_stamp}"
+    DEPENDS ${_cb_debug_inputs} "${CMAKE_SOURCE_DIR}/cmake/DebugList.cmake"
+            "${CMAKE_SOURCE_DIR}/data/settings/values.json" "${CMAKE_SOURCE_DIR}/data/settings/round.json"
+            "${CMAKE_SOURCE_DIR}/data/settings/player.json"
+    COMMENT "Generating the debug list and settings.ini (cmake/DebugList.cmake)"
+    VERBATIM)
+add_custom_target(cb_debug_list DEPENDS "${_cb_debug_stamp}")
+add_dependencies(CommunityBehaviors cb_debug_list)
 
 # hky::core + hky::locomotion = HKY-SDK, the engine; feature-sdk = the graph-feature SDK
 # (<feature-sdk/FeatureRegistry.h>); config = the config scanner; ryml = YAML front-end;

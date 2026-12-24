@@ -174,7 +174,7 @@ namespace CB::feature::controller::charge {
 
     bool On()
     {
-        static const bool on = dbg::FlagOn("shout_movement") && dbg::FlagOn("shout_charge_jump") && dbg::FlagOn("char_ground_states");
+        static const bool on = dbg::FlagOn("shout_charge_jump");
         return on;
     }
 

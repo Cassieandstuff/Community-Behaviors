@@ -9,7 +9,7 @@
 #include <string_view>
 
 /// @file
-/// @brief Door meshes turned into hinged ones as the game loads them (physics_doors). Once per mesh file, on the shared
+/// @brief Door meshes turned into hinged ones as the game loads them (the experiment doors.physics). Once per mesh file, on the shared
 ///        template every placed copy is cloned from: the hinge is read from the mesh's Open sequence, the panel's body is
 ///        given mass, the handles are added, and the mesh's own animation is taken off.
 /// @note  Files are untouched: a mesh or texture replacer keeps working, and the hinge is the replacer's.

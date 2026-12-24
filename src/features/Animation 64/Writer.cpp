@@ -17,7 +17,7 @@
 #include <vector>
 
 /// @file
-/// @brief LoadClips' index stamp at 64 bits ([Animation64] bLoader): after LoadClips binds a graph's clips to the
+/// @brief LoadClips' index stamp at 64 bits (the experiment anim64.loader): after LoadClips binds a graph's clips to the
 ///        character's roster, each clip it stamped gets its full roster position in the 64-bit slot (LoadClips truncates
 ///        the position to the 16-bit field).
 /// @note  The position is found as LoadClips finds it, so the two agree by construction: the roster keyed by each name's
@@ -97,7 +97,7 @@ namespace CB::feature::widen {
                          disagreed, stamped);
         }
 
-        [[maybe_unused]] const bool s_subscribed = StampClips::Subscribe(&OnStampClips, hooks::Priority::Last, "Animation64", "animation64_loader");
+        [[maybe_unused]] const bool s_subscribed = StampClips::Subscribe(&OnStampClips, hooks::Priority::Last, "Animation64", "anim64.loader");
 
     }  // namespace
 

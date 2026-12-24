@@ -22,22 +22,7 @@ namespace CB::feature::controller::launch {
         constexpr float kMaxSlope = 0.94f;
     }
 
-    namespace {
-        std::atomic<bool>& OnFlag()
-        {
-            static std::atomic<bool> on{ core::debug::FlagOn("char_solved_launch") };
-            return on;
-        }
-    }
-
-    bool On() { return OnFlag().load(std::memory_order_relaxed); }
-
-    void SetOn(bool on)
-    {
-        if (OnFlag().exchange(on, std::memory_order_relaxed) == on) return;
-        core::debug::SetValue("Character", "bSolvedLaunch", on ? "true" : "false");
-        LOG_INFO("config: solved launches are {}", on ? "on" : "off");
-    }
+    bool On() { return true; }
 
     lc::LaunchTunables Tunables(const ::bhkCharacterController& ctrl, const Hull& hull, float jumpSpeed, float pressWindow)
     {

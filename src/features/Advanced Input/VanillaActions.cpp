@@ -165,7 +165,7 @@ namespace CB::feature::input {
             return taken;
         }
 
-        [[maybe_unused]] const bool s_hook = DoAction::Subscribe(&OnDoAction, hooks::Priority::Normal, "Advanced Input attack buffer", "adv_input");
+        [[maybe_unused]] const bool s_hook = DoAction::Subscribe(&OnDoAction, hooks::Priority::Normal, "Advanced Input attack buffer");
 
     }  // namespace
 

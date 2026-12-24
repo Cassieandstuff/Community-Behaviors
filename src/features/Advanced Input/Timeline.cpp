@@ -148,7 +148,7 @@ namespace CB::feature::input {
             WriteSince(player);
         }
 
-        [[maybe_unused]] const bool s_dispatch = core::ui::AfterInputDispatch(&Poll, "Advanced Input timeline", "adv_input");
+        [[maybe_unused]] const bool s_dispatch = core::ui::AfterInputDispatch(&Poll, "Advanced Input timeline");
 
     }  // namespace
 

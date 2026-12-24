@@ -1,0 +1,10 @@
+{
+  "entries": [
+    { "id": "doors.physics", "group": "Doors", "kind": "experiment", "default": false, "owner": "sequencer-doors",
+      "label": "a door with physics",
+      "help": "The farmhouse door (Sleeping Giant Inn, most Jarls' longhouses) is a simulated body on a hinge instead of an animation: opening it swings it by a motor, walking into it pushes it, closing it latches it shut. It makes no sound. Needs a full restart. AE only.",
+      "a": "a door with physics, on a hinge",
+      "b": "the animated door",
+      "look": "opening, walking into and closing a farmhouse door: whether it swings and latches believably, and never traps her" }
+  ]
+}

@@ -15,13 +15,9 @@
 
 namespace CB::feature::controller::launch {
 
-    /// @brief Whether solved launches run: [Character] bSolvedLaunch (char_solved_launch) at launch, then SetOn; for the
-    ///        player.
+    /// @brief Solved launches always run (their toggle is gone, round 2).
+    /// @note  Kept for the callers that still ask (CharStateWrapper, CharWall, CharAffordance); each drops the check as it is next edited.
     bool On();
-
-    /// @brief Switch solved launches from the next step, and write [Character] bSolvedLaunch.
-    /// @note  A press held for its takeoff when they go off is dropped, its wind-up ended (CharStateWrapper).
-    void SetOn(bool on);
 
     /// @brief The trigger's numbers for `ctrl`: its jump's budget and gravity, the press window (fJumpWindup), and
     ///        settings.ini [Character] fLaunchClearance and fLaunchAutoSpeed (0 = no launch without a

@@ -3,7 +3,7 @@
 #include <cstdint>
 
 /// @file
-/// @brief The Whirlwind Sprint charge jump (shout_charge_jump, under shout_movement and char_ground_states): landing with
+/// @brief The Whirlwind Sprint charge jump (shout_charge_jump, a player setting): landing with
 ///        Jump held, and holding it fChargeJumpDelay longer, charges a launch straight up, its height set by how far the
 ///        charge got.
 /// @note  Split by thread. The physics step (CharStateWrapper) runs the charge: it asks WordMax once at the landing that
@@ -39,7 +39,7 @@ namespace CB::feature::controller::charge {
     };
     const Tunables& Tune();
 
-    /// @brief Whether the charge jump is switched on (shout_movement and shout_charge_jump).
+    /// @brief Whether the charge jump is switched on (shout_charge_jump).
     bool On();
 
     /// @brief The highest word a charge started now reaches: 0 = no charge (fewer than two of Whirlwind Sprint's words

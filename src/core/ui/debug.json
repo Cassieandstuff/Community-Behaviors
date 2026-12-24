@@ -1,0 +1,7 @@
+{
+  "entries": [
+    { "id": "tools.ui-test-prompt", "group": "Tools", "kind": "tool", "default": false,
+      "label": "UI test prompt",
+      "help": "Show a Yes/No prompt over the game at start-up (AE only): the game gets no input and a cursor is drawn until it is answered. Enter and Escape answer No. For trying the UI host's input path. Read at launch." }
+  ]
+}

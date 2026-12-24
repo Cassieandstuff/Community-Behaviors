@@ -4,6 +4,7 @@
 #include "CharTravel.h"
 #include "features/Sequence/SequenceModifier.h"
 #include <platform/bench/Bench.h>
+#include <platform/game/DefaultObjects.h>
 #include <platform/game/Movement.h>
 #include <platform/hooks/Override.h>
 
@@ -21,9 +22,6 @@
 #include <string>
 #include <string_view>
 #include <thread>
-
-/// @note windows.h's GetObject macro (GetObjectW) would rename BGSDefaultObjectManager::GetObject.
-#undef GetObject
 
 /// @file
 /// @brief The engine's own path requests and the paths it builds for them, written to the log and changed in nothing
@@ -131,11 +129,7 @@ namespace CB::feature::controller::pathlog {
         /// @brief Whether `actor` is a human NPC where the player is: the same worldspace outside, the same cell inside.
         bool Shadowed(RE::Actor* actor)
         {
-            static RE::BGSKeyword* const npcKey = [] {
-                auto* objects = RE::BGSDefaultObjectManager::GetSingleton();
-                auto** slot   = objects ? objects->GetObject<RE::BGSKeyword>(RE::DefaultObjectID::kKeywordNPC) : nullptr;
-                return slot ? *slot : nullptr;
-            }();
+            static RE::BGSKeyword* const npcKey = platform::game::DefaultObjectOf<RE::BGSKeyword>(platform::game::kKeywordNPC);
             auto* player = RE::PlayerCharacter::GetSingleton();
             if (!player || actor == player || !npcKey) return false;
             const RE::TESRace* race = actor->GetRace();
@@ -163,13 +157,23 @@ namespace CB::feature::controller::pathlog {
             return sum;
         }
 
+        /// @note The member is `unk2A8` on the MIT CommonLib and `navMeshInfoMap` upstream (the same field, renamed).
+        template <class Data>
+        RE::NavMeshInfoMap* NavMeshInfoMapOf(Data& data)
+        {
+            if constexpr (requires { data.navMeshInfoMap; })
+                return data.navMeshInfoMap;
+            else
+                return data.unk2A8;
+        }
+
         /// @brief The game's map of navmesh infos (its one NAVI form): TES holds it once pathing has used it; else the data handler's NAVI
         ///        form. Null before either is there.
         /// @note  Asked each time, not kept: TES makes it lazily, so an early ask may find none.
         RE::NavMeshInfoMap* InfoMap()
         {
             if (auto* tes = RE::TES::GetSingleton())
-                if (RE::NavMeshInfoMap* map = tes->GetRuntimeData2().navMeshInfoMap) return map;
+                if (RE::NavMeshInfoMap* map = NavMeshInfoMapOf(tes->GetRuntimeData2())) return map;
             auto* data = RE::TESDataHandler::GetSingleton();
             if (!data) return nullptr;
             auto& forms = data->GetFormArray<RE::NavMeshInfoMap>();

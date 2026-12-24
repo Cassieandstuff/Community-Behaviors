@@ -18,6 +18,7 @@
 #include "CharMoveRules.h"
 #include "CharSpeedProfile.h"
 
+#include <platform/game/DefaultObjects.h>
 #include <platform/profile/Hitch.h>
 #include <features/Camera/Camera.h>
 #include <features/Camera/CameraLock.h>
@@ -36,9 +37,6 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
-
-/// @note windows.h's GetObject macro (GetObjectW) would rename BGSDefaultObjectManager::GetObject.
-#undef GetObject
 
 /// @file
 /// @brief The frame drivers. The player's (char_movement_model): each frame the engine computes its frame from
@@ -949,11 +947,7 @@ namespace CB::feature::controller {
             if (!actor || actor == RE::PlayerCharacter::GetSingleton() || !actor->Is(RE::FormType::ActorCharacter)) return nullptr;
             const auto& mc = actor->GetActorRuntimeData().movementController;
             if (!mc || static_cast<void*>(mc.get()) != controller) return nullptr;
-            static RE::BGSKeyword* const npcKey = [] {
-                auto* objects = RE::BGSDefaultObjectManager::GetSingleton();
-                auto** slot   = objects ? objects->GetObject<RE::BGSKeyword>(RE::DefaultObjectID::kKeywordNPC) : nullptr;
-                return slot ? *slot : nullptr;
-            }();
+            static RE::BGSKeyword* const npcKey = platform::game::DefaultObjectOf<RE::BGSKeyword>(platform::game::kKeywordNPC);
             const RE::TESRace* race = actor->GetRace();
             if (!npcKey || !race || !race->HasKeyword(npcKey)) return nullptr;
             const auto* character = reinterpret_cast<const ::bhkCharacterController*>(actor->GetCharController());
