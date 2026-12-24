@@ -158,7 +158,7 @@ namespace CB::feature::controller::motion {
     public:
         /// @note Each row's child holds a reference (raw pointers: the constructors and the destructor count them by hand).
         /// @note  Each character runs its own clone (cloneNode). Per-character state lives in a table keyed by character
-        ///        (generate) rather than here: while the dead blend kept owned state in the node, random actors vanished
+        ///        (generate) rather than here: while the blend kept owned state in the node, random actors vanished
         ///        (suspected cause, not proven). A pointer the copy constructor copies is shared by every clone.
         ::hkArray<PoseSearchChild>          m_children;       ///< +0x48
         ::hkReferencedObject*               m_rootBone;       ///< +0x58 hkbBoneIndexArray, the loaded file's
@@ -184,7 +184,7 @@ namespace CB::feature::controller::motion {
         ::hkReal                            m_blendTimeLand;     ///< +0xd4
         ::hkReal                            m_blendTimeJump;     ///< +0xd8
         ::hkReal                            m_blendTimeAir;      ///< +0xdc
-        ::hkReal                            m_blendDecay;        ///< +0xe0
+        ::hkReal                            m_blendDecay;        ///< +0xe0, unread: the dead blend's
         ::hkInt32                           m_selectedIndex;  ///< +0xe4, output: the child playing
         ::hkInt32                           m_currentIndex;   ///< +0xe8, the child playing, clamped into range
         ::hkReal                            m_selectedTime;   ///< +0xec, output: seconds into it
@@ -245,9 +245,7 @@ namespace CB::feature::controller::motion {
     private:
         /// @brief m_selectedIndex clamped into [0, last child].
         int computeCurrentIndex() const;
-        /// @brief Cross the output pose from the switched-from child's extrapolated motion into the live child's.
-        void deadBlend(const ::hkbContext& context, ::hkbGeneratorOutput& output);
-        /// @brief The crossfade (settings.ini [Character] bMMCrossfade) in place of deadBlend.
+        /// @brief Fades the output from the child the matcher left into the playing child's.
         void crossFade(const ::hkbContext& context, const ::hkbGeneratorOutput** activeChildrenOutput, ::hkbGeneratorOutput& output);
     };
     HKY_LAYOUT_CHECK(PoseSearchGenerator, hky::layout::CBPoseSearchGenerator);
@@ -258,7 +256,7 @@ namespace CB::feature::controller::motion {
     /// @param vz the character's vertical speed, game units/s
     float SituationBlendTime(const PoseSearchGenerator& node, bool airborne, bool justLanded, float vz);
 
-    /// @brief Seconds left in the newest dead blend (0 when none runs), for the HUD.
+    /// @brief Seconds left in the crossfade (0 when none runs), for the HUD.
     /// @note  One value for every instance: motion matching plays the node for the player alone.
     float BlendRemaining();
 

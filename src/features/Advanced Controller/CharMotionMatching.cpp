@@ -603,6 +603,7 @@ namespace CB::feature {
             float              liveFor = 0.0f;
             int                pushed = -1;     ///< the foot she last stood on alone, as LastDown has it: the one that pushed her off
             std::uint32_t      windupClipGen = 0;   ///< the jump wind-up (ch::takeoff::Generation) the playing clip was switched to for
+            bool               airbornePick  = false;   ///< the pick was made with the chooser airborne, as it still is
         };
         constexpr float  kDatabaseRetry = 1.0f;   ///< seconds between asking for a database not built yet
         /// @brief Seconds unused before a slot is dropped (its node gone).
@@ -633,6 +634,7 @@ namespace CB::feature {
             to.rateVelocity  = from.rateVelocity;
             to.before        = from.before;
             to.windupClipGen = from.windupClipGen;
+            to.airbornePick  = from.airbornePick;
             to.pushed        = from.pushed;
             to.fromClip = from.fromClip, to.fromTime = from.fromTime, to.fromFor = from.fromFor;
         }
@@ -1784,13 +1786,22 @@ namespace CB::feature {
         }
         /// @note The wind-up launches once the clip switched to for it (a search made with the chooser airborne) reaches
         ///       its takeoff; a clip that never takes off (an in-air one) launches at once, since waiting shows nothing.
+        /// @note The clip asked is the one the graph shows next (nextClip): on the update that switches, `clip` is still the one
+        ///       she leaves, and an idle or a walk never takes off, which launched her two frames into every wind-up.
         if (isPlayer && !s.part) {
             const std::uint32_t gen = ch::takeoff::Generation();
+            if (in[kMovementMode] != 1) s.airbornePick = false;
+            else if (step.switched) s.airbornePick = true;
             if (gen == 0) s.windupClipGen = 0;
             else if (step.switched && in[kMovementMode] == 1) s.windupClipGen = gen;
-            if (gen != 0 && s.windupClipGen == gen && s.playingClip >= 0 && s.playingClip < static_cast<int>(db.clips.size())) {
-                const Clip& c = db.clips[s.playingClip];
-                if (c.takeoff < 0.0f || s.playingTime >= c.takeoff) ch::takeoff::Ready(gen);
+            /// @note The chooser may be airborne before the wind-up starts (a hang that is busy), its jump picked already: with nothing left to
+            ///       switch to, that pick is the wind-up's. Only while its takeoff is ahead: any other is about to be left.
+            else if (s.windupClipGen != gen && s.airbornePick && step.nextClip >= 0 && step.nextClip < static_cast<int>(db.clips.size()) &&
+                     step.nextTime < db.clips[step.nextClip].takeoff)
+                s.windupClipGen = gen;
+            if (gen != 0 && s.windupClipGen == gen && step.nextClip >= 0 && step.nextClip < static_cast<int>(db.clips.size())) {
+                const Clip& c = db.clips[step.nextClip];
+                if (c.takeoff < 0.0f || step.nextTime >= c.takeoff) ch::takeoff::Ready(gen);
             }
         }
         /// @note Every switch hands the blend its time, as GASP's Get_MMBlendTime picks it at the search; a new child blends

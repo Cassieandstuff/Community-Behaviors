@@ -16,12 +16,6 @@
       "help": "How long the stick's direction is remembered for a buffered attack (seconds)." },
     { "section": "Camera", "key": "bBlockRecenter", "default": "true",
       "help": "While blocking, the camera eases in behind the body." },
-    { "section": "Character", "key": "bMMCrossfade", "default": "true",
-      "help": "A motion matching switch crossfades the outgoing clip's live pose into the new one. False = the dead blend." },
-    { "section": "Character", "key": "bPoseSearchKeepChildrenActive", "default": "true", "ship": "false",
-      "help": "Every pose search child stays active (each costs a full sample every frame)." },
-    { "section": "Character", "key": "bPoseSearchPinAnimations", "default": "true",
-      "help": "With only the playing child active, the node keeps every child's animation loaded itself. False = the stock selector's streaming." },
     { "section": "Shouts", "key": "fShoutBlendTime", "default": "0.15",
       "help": "How long a shout's upper-body layer blends in and out (seconds, 0 to 5)." }
   ]
