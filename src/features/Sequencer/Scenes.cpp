@@ -32,6 +32,7 @@ namespace CB::feature::sequencer {
             std::string         role;
             bool                lead   = false;
             bool                synced = false;   ///< StartScene put this actor under animation; the end gives it back
+            bool                graphless = false;   ///< SceneMember::placed: joined and marked from the start, never notified
             bool                joined = false;
             bool                marked = false;
             bool                left   = false;
@@ -44,7 +45,8 @@ namespace CB::feature::sequencer {
             std::vector<Member> members;
             std::string         doneEvent, abortEvent;
             Clock::time_point   started;
-            float               walked   = 0.0f;   ///< seconds since the marks were placed, by the lead's clock
+            RE::FormID          clock    = 0;      ///< whose steps time the walk: the lead, or the first member with a graph
+            float               walked   = 0.0f;   ///< seconds since the marks were placed, by `clock`'s steps
             bool                aligned  = false;
             bool                released = false;
             bool                ending   = false;
@@ -108,7 +110,7 @@ namespace CB::feature::sequencer {
             for (const Member& m : scene.members) {
                 const RE::NiPointer<RE::TESObjectREFR> ref = m.handle.get();
                 if (!ref) continue;
-                if (!m.left) ref->NotifyAnimationGraph(event);
+                if (!m.left && !m.graphless) ref->NotifyAnimationGraph(event);
                 if (m.synced)
                     if (auto* actor = ref->As<RE::Actor>()) Animate(actor, false);
             }
@@ -133,7 +135,7 @@ namespace CB::feature::sequencer {
                 m.walk.endWS   = m.lead || lead == scene.members.end() ? m.startWS
                                                                         : loc::MarkTarget(lead->startWS, lead->mark, m.mark, m.startWS);
                 m.walk.lerp    = 0.0f;
-                m.walk.atMark  = false;
+                m.walk.atMark  = m.graphless;
             }
             scene.aligned = true;
         }
@@ -158,6 +160,7 @@ namespace CB::feature::sequencer {
     bool StartScene(const std::vector<SceneMember>& members, const hky::compile::SharedBehavior& shared, std::int32_t route)
     {
         if (members.empty() || shared.routeVariable.empty()) return false;
+        if (std::all_of(members.begin(), members.end(), [](const SceneMember& m) { return m.placed.has_value(); })) return false;
         std::uint32_t id = 0;
         {
             Registry&        r = R();
@@ -175,7 +178,14 @@ namespace CB::feature::sequencer {
                 mm.id     = m.ref->GetFormID();
                 mm.role   = m.role;
                 mm.lead   = m.lead;
-                mm.synced = !m.lead && m.ref->Is(RE::FormType::ActorCharacter);
+                mm.synced = !m.lead && !m.placed && m.ref->Is(RE::FormType::ActorCharacter);
+                if (m.placed) {
+                    mm.graphless = true;
+                    mm.joined    = true;
+                    mm.marked    = true;
+                    mm.startWS   = *m.placed;
+                }
+                if (!m.placed && (m.lead || !scene.clock)) scene.clock = mm.id;
                 scene.members.push_back(std::move(mm));
                 r.sceneOf[m.ref->GetFormID()] = id;
             }
@@ -188,6 +198,7 @@ namespace CB::feature::sequencer {
         std::stable_partition(order.begin(), order.end(), [](const SceneMember* m) { return m->lead; });
         bool refused = false;
         for (const SceneMember* m : order) {
+            if (m->placed) continue;
             m->ref->SetGraphVariableInt(routeVariable, route);
             if (!m->lead)
                 if (auto* actor = m->ref->As<RE::Actor>()) Animate(actor, true);
@@ -250,7 +261,7 @@ namespace CB::feature::sequencer {
         }
         if (!scene->released) {
             me->walk.Step(dt, getToMarkTime, worldNow, threshold);
-            if (me->lead) scene->walked += dt;
+            if (me->id == scene->clock) scene->walked += dt;
             scene->released = std::all_of(scene->members.begin(), scene->members.end(), [](const Member& m) { return m.walk.atMark; }) ||
                               scene->walked > getToMarkTime + kWalkGrace;
         }

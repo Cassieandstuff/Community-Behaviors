@@ -1,13 +1,7 @@
 #include "PCH.h"
 
+#include "DoorOverlay.h"
 #include "HingedMesh.h"
-
-/// @note TrueHUD's narrow GetModuleHandle (see TargetMarkers.cpp).
-#pragma push_macro("GetModuleHandle")
-#undef GetModuleHandle
-#define GetModuleHandle GetModuleHandleA
-#include <external/TrueHUD/TrueHUDAPI.h>
-#pragma pop_macro("GetModuleHandle")
 
 #include <BSHavok/bhkRigidBody.h>
 #include <BSHavok/bhkWorld.h>
@@ -30,6 +24,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 /// @file
 /// @brief The physics door test (the experiment doors.physics): a hinged mesh's door (HingedMesh.h) is a keyframed body while it is latched,
@@ -67,8 +62,6 @@ namespace CB::feature::doors {
             bool                              motorOn    = false;
         };
         std::unordered_map<RE::FormID, Door> g_doors;
-
-        TRUEHUD_API::IVTrueHUD3* g_draw = nullptr;
 
         template <class R, class... A>
         R Engine(const engine::Symbol& symbol, A... args)
@@ -275,15 +268,25 @@ namespace CB::feature::doors {
             }
         }
 
-        void DrawHandles(const Door& door)
+        DoorDrawing DrawingOf(const Door& door)
         {
+            DoorDrawing d;
             for (const auto& child : door.panel->GetChildren())
-                if (child && std::string_view(child->name.c_str()).starts_with(kHandlePrefix))
-                    g_draw->DrawSphere(child->world.translate, 4.0f, 8, 0.0f, 0x00FF00FF);
+                if (child && std::string_view(child->name.c_str()).starts_with(kHandlePrefix)) d.handles.push_back(child->world.translate);
+            const auto& h = door.mesh->hinge;
+            /// @note The hinge's axis is in the panel's parent space, as MakeHinge hands it to the constraint.
+            const RE::NiPoint3 axis{ h.axis[0], h.axis[1], h.axis[2] };
+            d.pivot    = door.panel->world.translate;
+            d.axis     = door.panel->parent ? door.panel->parent->world.rotate * axis : axis;
+            d.reach    = door.panel->worldBound.radius;
+            d.angle    = AngleOf(door);
+            d.maxAngle = h.maxAngle;
+            return d;
         }
 
         void Tick(float dt)
         {
+            std::vector<DoorDrawing> drawings;
             for (auto it = g_doors.begin(); it != g_doors.end();) {
                 Door&                                  door = it->second;
                 const RE::NiPointer<RE::TESObjectREFR> ref  = door.ref.get();
@@ -300,9 +303,10 @@ namespace CB::feature::doors {
                     door.drive = {};
                 }
                 if (door.constraint) Drive(door, it->first, dt);
-                if (g_draw) DrawHandles(door);
+                if (DrawingOn()) drawings.push_back(DrawingOf(door));
                 ++it;
             }
+            if (DrawingOn()) PublishDoors(std::move(drawings));
         }
 
         /// @brief Actor::Update in PlayerCharacter's own vtable: the game thread, once a frame, not while paused.
@@ -344,9 +348,7 @@ namespace CB::feature::doors {
             if (!core::debug::On(kFlag)) return;
             static LoadedSink sink;
             RE::ScriptEventSourceHolder::GetSingleton()->AddEventSink<RE::TESObjectLoadedEvent>(&sink);
-            if (::GetModuleHandleW(L"TrueHUD.dll"))
-                g_draw = static_cast<TRUEHUD_API::IVTrueHUD3*>(TRUEHUD_API::RequestPluginAPI(TRUEHUD_API::InterfaceVersion::V3));
-            LOG_INFO("[doors] physics door test on; handles {}", g_draw ? "drawn by TrueHUD" : "only logged (no TrueHUD)");
+            LOG_INFO("[doors] physics door test on; handles {}", DrawingOn() ? "drawn on the overlay" : "only logged ([Doors] bDrawHandles is off)");
         }
 
         [[maybe_unused]] const bool s_start    = platform::startup::OnDataLoaded(&Start, "physics doors");
