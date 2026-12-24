@@ -247,29 +247,11 @@ namespace CB::feature::controller::itemreach {
             return since;
         }
 
-        /// @brief The player's shoulders, arm lengths and hands. False without her third-person skeleton.
+        /// @brief Body for the player, her weapons on their way back counting as away: she goes to the item meanwhile (Ready waits for the hand itself).
         bool BodyOf(RE::PlayerCharacter& player, lc::ReachBody& out)
         {
-            RE::NiAVObject* root = player.Get3D(false);
-            if (!root) return false;
-            static const RE::BSFixedString kBones[2][3] = {
-                { "NPC L UpperArm [LUar]", "NPC L Forearm [LLar]", "NPC L Hand [LHnd]" },
-                { "NPC R UpperArm [RUar]", "NPC R Forearm [RLar]", "NPC R Hand [RHnd]" },
-            };
-            for (std::size_t h = 0; h < 2; ++h) {
-                const RE::NiAVObject* upper = root->GetObjectByName(kBones[h][0]);
-                const RE::NiAVObject* fore  = root->GetObjectByName(kBones[h][1]);
-                const RE::NiAVObject* hand  = root->GetObjectByName(kBones[h][2]);
-                if (!upper || !fore || !hand) return false;
-                out.shoulder[h] = V(upper->world.translate);
-                out.arm[h]      = (fore->world.translate - upper->world.translate).Length() + (hand->world.translate - fore->world.translate).Length() +
-                             kPalm * hand->world.scale;
-            }
-            out.feet   = V(player.GetPosition());
-            out.facing = player.GetAngleZ();
-            /// @note Weapons on their way back count as away: she goes to the item meanwhile (Ready waits for the hand itself).
-            out.free   = FreeHands(player, Drawn(player) && !Puts());
-            out.top    = out.feet.z + player.GetHeight();
+            if (!Body(player, out)) return false;
+            if (Puts()) out.free = FreeHands(player, false);
             return true;
         }
 
@@ -1067,6 +1049,30 @@ namespace CB::feature::controller::itemreach {
     {
         const Phase phase = g_phase.load(std::memory_order_acquire);
         return phase == Phase::Frees || phase == Phase::Reaches || phase == Phase::Rises;
+    }
+
+    bool Body(RE::Actor& actor, hky::locomotion::ReachBody& out)
+    {
+        RE::NiAVObject* root = actor.Get3D(false);
+        if (!root) return false;
+        static const RE::BSFixedString kBones[2][3] = {
+            { "NPC L UpperArm [LUar]", "NPC L Forearm [LLar]", "NPC L Hand [LHnd]" },
+            { "NPC R UpperArm [RUar]", "NPC R Forearm [RLar]", "NPC R Hand [RHnd]" },
+        };
+        for (std::size_t h = 0; h < 2; ++h) {
+            const RE::NiAVObject* upper = root->GetObjectByName(kBones[h][0]);
+            const RE::NiAVObject* fore  = root->GetObjectByName(kBones[h][1]);
+            const RE::NiAVObject* hand  = root->GetObjectByName(kBones[h][2]);
+            if (!upper || !fore || !hand) return false;
+            out.shoulder[h] = V(upper->world.translate);
+            out.arm[h]      = (fore->world.translate - upper->world.translate).Length() + (hand->world.translate - fore->world.translate).Length() +
+                         kPalm * hand->world.scale;
+        }
+        out.feet   = V(actor.GetPosition());
+        out.facing = actor.GetAngleZ();
+        out.free   = FreeHands(actor, Drawn(actor));
+        out.top    = out.feet.z + actor.GetHeight();
+        return true;
     }
 
     bool Claims() { return g_phase.load(std::memory_order_acquire) != Phase::Idle || g_claims.load(std::memory_order_acquire); }

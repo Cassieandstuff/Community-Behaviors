@@ -18,8 +18,13 @@
 ///        could be carried off at a distance (grabPickRef), and cannot say which of the two it named.
 
 #include <hky/locomotion/Hands.h>
+#include <hky/locomotion/Reach.h>
 
 #include <array>
+
+namespace RE {
+    class Actor;
+}
 
 namespace CB::feature::controller::itemreach {
 
@@ -41,5 +46,10 @@ namespace CB::feature::controller::itemreach {
     ///        arm off what it holds then, the other one included: on a ledge she would have neither on it. Any thread.
     /// @note  Longer than Busy at both ends: a stick pushed as she rises ends the pickup, and the hand is on its way to her hip for 0.8 s yet.
     bool Claims();
+
+    /// @brief What a reach needs of `actor`, read off its skeleton as last drawn, whatever it is doing: the shoulders, how long each arm is to the
+    ///        palm, and which hands hold nothing. False without a third-person skeleton.
+    /// @note  Drawn after hand IK: an arm that was driven may have its collarbone turned, and so its shoulder moved, by the solve.
+    bool Body(RE::Actor& actor, hky::locomotion::ReachBody& out);
 
 }  // namespace CB::feature::controller::itemreach
