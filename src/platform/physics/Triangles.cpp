@@ -2,6 +2,8 @@
 
 #include "platform/physics/Triangles.h"
 
+#include "platform/physics/HavokThread.h"
+
 #include <Common/Base/Memory/Router/hkMemoryRouter.h>
 #include <Physics/Collide/Agent/Collidable/hkpCollidable.h>
 #include <Physics/Collide/Shape/Convex/Triangle/hkpTriangleShape.h>
@@ -24,6 +26,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <mutex>
+#include <string>
+#include <unordered_set>
 #include <utility>
 
 namespace CB::platform::physics {
@@ -265,6 +270,18 @@ namespace CB::platform::physics {
             bool                           m_land = false, m_open = false, m_inLand = false;
         };
 
+        /// @brief Whether this thread may call into Havok: it has a router, the game's or one given it here (HavokThread).
+        /// @note  Without one nothing is read, said once a caller: an unread mesh is better than a crash.
+        bool HavokReady(const char* caller)
+        {
+            if (HavokThread("CommunityBehaviors")) return true;
+            static std::mutex                      mutex;
+            static std::unordered_set<std::string> said;
+            std::scoped_lock                       lock(mutex);
+            if (said.insert(caller).second) LOG_WARN("physics: '{}' reads nothing: this thread has no Havok memory router, and none could be made", caller);
+            return false;
+        }
+
         bool Fixed(const ::hkpCollidable& body)
         {
             const ::hkpRigidBody* rigid = ::hkpGetRigidBody(&body);
@@ -303,7 +320,7 @@ namespace CB::platform::physics {
         out.clear();
         if (sources) sources->clear();
         TriangleReport report;
-        if (!world) return report;
+        if (!world || !HavokReady(tag.Zone()->name)) return report;
         CB_ZONE_AT(zone, tag.Zone());
         QueryTimer  timer(tag.Stats());
         const auto  from  = std::chrono::steady_clock::now();
@@ -363,7 +380,7 @@ namespace CB::platform::physics {
         out.clear();
         closed = false;
         TriangleReport report;
-        if (!entity || !world) return report;
+        if (!entity || !world || !HavokReady("ReadBodyTriangles")) return report;
         const auto from = std::chrono::steady_clock::now();
         {
             const ::bhkWorldLock   lock(const_cast<::hkpWorld*>(world), 0);
@@ -384,7 +401,7 @@ namespace CB::platform::physics {
 
     bool ReadBodyBox(const ::hkpEntity* entity, const ::hkpWorld* world, ph::Transform& frame, ph::Vec3& lo, ph::Vec3& hi)
     {
-        if (!entity || !world) return false;
+        if (!entity || !world || !HavokReady("ReadBodyBox")) return false;
         const ::bhkWorldLock   lock(const_cast<::hkpWorld*>(world), 0);
         const ::hkpCollidable* body = entity->getCollidable();
         if (!body || !body->getShape()) return false;
