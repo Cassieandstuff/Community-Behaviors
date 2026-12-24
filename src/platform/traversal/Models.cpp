@@ -3,7 +3,6 @@
 #include "platform/traversal/Traversal.h"
 
 #include "core/debug/Settings.h"
-#include "core/discover/ServeKey.h"
 #include "platform/physics/Triangles.h"
 
 #include <hky/locomotion/BakeCache.h>
@@ -74,7 +73,7 @@ namespace CB::platform::traversal {
         }
 
         struct State {
-            lc::ModelProvider provider{ { std::filesystem::path("Data") / CB::core::discover::kConsolidatedCacheDir / "traversal",
+            lc::ModelProvider provider{ { std::filesystem::path("Data") / lc::kBakeCacheFolder,
                                           static_cast<std::size_t>((std::max)(1, std::atoi(CB::core::debug::Value("Traversal", "iModelsKept", "256").c_str()))), false,
                                           true } };
             std::mutex                                     mutex;
@@ -105,7 +104,7 @@ namespace CB::platform::traversal {
                 s.started = true;
             }
             std::error_code ec;
-            std::filesystem::create_directories(std::filesystem::path("Data") / CB::core::discover::kConsolidatedCacheDir / "traversal", ec);
+            std::filesystem::create_directories(std::filesystem::path("Data") / lc::kBakeCacheFolder, ec);
             std::string why;
             if (!s.provider.Open(&why)) LOG_WARN("traversal: the bake cache's index doesn't read ({}): every model is made from its collision", why);
             else LOG_INFO("traversal: the bake cache holds {} model part(s)", s.provider.Indexed());
