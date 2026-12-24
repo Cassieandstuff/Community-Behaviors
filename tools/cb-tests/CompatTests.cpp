@@ -3,8 +3,10 @@
 
 #include "TestSupport.h"
 
+#include <config/compat/LateHooks.h>
 #include <config/compat/Registry.h>
 
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -82,11 +84,35 @@ void MatchChecks() {
     Check(reg::Match(only("truedirectionalmovement.dll")).empty(), "matching never folds case: the probe decides");
 }
 
+/// @brief A module caught hooking too late is remembered: the same file stands CB down at the next launch, a changed or
+///        gone one is forgotten.
+void LateHookChecks() {
+    const std::vector<reg::LateHook> hooks{ { "Same.dll", "00000000000000aa" }, { "Changed.dll", "00000000000000bb" },
+                                            { "Gone.dll", "00000000000000cc" } };
+    const auto now = [](std::string_view file) -> std::optional<std::string> {
+        if (file == "Same.dll") return std::string("00000000000000aa");
+        if (file == "Changed.dll") return std::string("00000000000000ff");
+        return std::nullopt;
+    };
+    const auto check = reg::CheckLateHooks(hooks, now);
+    Check(check.still.size() == 1 && check.still[0].file == "Same.dll", "the same file, unchanged, still stands CB down");
+    Check(check.dropped.size() == 2 && check.dropped[0].file == "Changed.dll" && check.dropped[1].file == "Gone.dll",
+          "a changed file and a gone one are forgotten");
+
+    const auto parsed = reg::ParseLateHooks(reg::FormatLateHooks(hooks));
+    Check(parsed.size() == 3 && parsed[1].file == "Changed.dll" && parsed[1].hash == "00000000000000bb", "the file reads back what was written");
+    Check(reg::ParseLateHooks("# a comment\r\n\nNoTab.dll\n\tnofile\nA.dll\tff\r\n").size() == 1, "comments, blanks and broken lines are skipped");
+
+    const auto again = reg::RememberLateHook(hooks, { "Same.dll", "1111111111111111" });
+    Check(again.size() == 3 && again.back().file == "Same.dll" && again.back().hash == "1111111111111111", "one file keeps one entry");
+}
+
 }  // namespace
 
 void RunCompatTests() {
     TableChecks();
     MatchChecks();
+    LateHookChecks();
 }
 
 }  // namespace CB::config::tests

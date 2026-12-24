@@ -8,6 +8,7 @@
 #include "platform/hooks/registry/Registry.h"
 #include "platform/hooks/takeover/Takeover.h"
 
+#include <config/compat/LateHooks.h>
 #include <hky/codec/Fnv1a.h>
 
 #include <algorithm>
@@ -15,6 +16,8 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <iterator>
+#include <optional>
 #include <mutex>
 #include <string>
 
@@ -28,6 +31,9 @@ namespace CB::core::bootstrap::compat {
         namespace eng = CB::platform::hooks::engine;
 
         constexpr const char* kPluginsDir = "Data/SKSE/Plugins";
+        /// @brief The modules caught hooking too late to stand down (config/compat/LateHooks.h): in CB's settings folder,
+        ///        not its cache, so deleting the cache to rebuild it doesn't forget them.
+        constexpr const char* kLateHooksFile = "Data/SKSE/Plugins/Community Behaviors/late-hooks.txt";
 
         std::vector<reg::Finding> g_findings;
 
@@ -175,6 +181,61 @@ namespace CB::core::bootstrap::compat {
 
         std::string Bounded(const char* s, std::size_t n) { return std::string(s, strnlen(s, n)); }
 
+        /// @return FNV-1a 64 of the file's bytes as 16 hex digits, or nullopt when it can't be read.
+        std::optional<std::string> FileHash(const std::filesystem::path& file)
+        {
+            std::error_code ec;
+            const auto      size = std::filesystem::file_size(file, ec);
+            if (ec) return std::nullopt;
+            std::ifstream             in(file, std::ios::binary);
+            std::vector<std::uint8_t> bytes(size);
+            if (!in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size))) return std::nullopt;
+            return std::format("{:016x}", hky::codec::Fnv1a64(bytes.data(), bytes.size()));
+        }
+
+        std::vector<reg::LateHook> ReadLateHooks()
+        {
+            std::ifstream in(kLateHooksFile, std::ios::binary);
+            if (!in) return {};
+            const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            return reg::ParseLateHooks(text);
+        }
+
+        void WriteLateHooks(const std::vector<reg::LateHook>& hooks)
+        {
+            std::error_code ec;
+            if (hooks.empty()) {
+                std::filesystem::remove(kLateHooksFile, ec);
+                return;
+            }
+            std::filesystem::create_directories(std::filesystem::path(kLateHooksFile).parent_path(), ec);
+            std::ofstream out(kLateHooksFile, std::ios::binary | std::ios::trunc);
+            out << reg::FormatLateHooks(hooks);
+            if (!out) LOG_ERROR("compat: could not write {} — the next launch won't know the mod", kLateHooksFile);
+        }
+
+        /// @brief The modules an earlier launch caught too late: one still installed unchanged stands CB down like a listed
+        ///        mod; one gone or changed is forgotten, and the sites are checked again as normal.
+        /// @return the message lines for the ones still installed; empty when none is.
+        std::string RememberedLateHooks()
+        {
+            const auto hooks = ReadLateHooks();
+            if (hooks.empty()) return {};
+            const auto check = reg::CheckLateHooks(hooks, [](std::string_view file) {
+                return FileHash(std::filesystem::path(kPluginsDir) / std::filesystem::path(std::string(file)));
+            });
+            for (const auto& h : check.dropped)
+                LOG_INFO("compat: {} (caught hooking too late on an earlier launch) is gone or changed — checked again as normal", h.file);
+            if (!check.dropped.empty()) WriteLateHooks(check.still);
+            std::string lines;
+            for (const auto& h : check.still) {
+                LOG_ERROR("compat: {} found [caught on an earlier launch hooking where graphs are put together; same file, {}]", h.file, h.hash);
+                lines += std::format("\n\n{}\nAn earlier launch caught it hooking where the game puts behavior graphs together (that "
+                                     "launch's log has its snapshot).", h.file);
+            }
+            return lines;
+        }
+
         /// @brief Everything needed to add the module to the registry from a log alone. Never a copy of the file.
         std::string Snapshot(HMODULE mod, const std::vector<std::string>& sites)
         {
@@ -183,12 +244,7 @@ namespace CB::core::bootstrap::compat {
             std::error_code ec;
             const auto size = std::filesystem::file_size(file, ec);
             out += ec ? std::format("\n  size: unreadable ({})", ec.message()) : std::format("\n  size: {} bytes", size);
-            if (!ec) {
-                std::ifstream in(file, std::ios::binary);
-                std::vector<std::uint8_t> bytes(size);
-                if (in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size)))
-                    out += std::format("\n  FNV-1a 64: {:016x}", hky::codec::Fnv1a64(bytes.data(), bytes.size()));
-            }
+            if (const auto hash = FileHash(file)) out += "\n  FNV-1a 64: " + *hash;
             out += "\n  version: " + VersionOf(file);
             if (const auto* v = reinterpret_cast<const SksePluginVersion*>(::GetProcAddress(mod, "SKSEPlugin_Version")))
                 out += std::format("\n  SKSE plugin: '{}' by '{}', version {} (record {})", Bounded(v->name, sizeof v->name),
@@ -208,10 +264,8 @@ namespace CB::core::bootstrap::compat {
     Verdict Preflight()
     {
         g_findings = reg::Match(&ScanPresent);
-        if (g_findings.empty()) {
+        if (g_findings.empty())
             LOG_INFO("compat: none of the {} mods CB knows it clashes with are in {}.", reg::Entries().size(), kPluginsDir);
-            return Verdict::Go;
-        }
         std::string banned;
         for (const reg::Finding& f : g_findings) {
             const reg::Entry& e = *f.entry;
@@ -238,6 +292,7 @@ namespace CB::core::bootstrap::compat {
                 }
             }
         }
+        banned += RememberedLateHooks();
         if (banned.empty()) return Verdict::Go;
         Show("These mods change what behavior graphs are made of while the game runs, which Community Behaviors does not "
              "work beside. Graphs are put together by Community Behaviors' compiler, before they load." + banned + Tail());
@@ -312,6 +367,16 @@ namespace CB::core::bootstrap::compat {
                     from = end + 1;
                 }
                 names += "\n  " + PathOf(mod).filename().string();
+                /// @note Only this finding is remembered: the file can never stand CB down for something not at the sites.
+                if (late) {
+                    const std::string name = PathOf(mod).filename().string();
+                    if (const auto hash = FileHash(std::filesystem::path(kPluginsDir) / name)) {
+                        WriteLateHooks(reg::RememberLateHook(ReadLateHooks(), { name, *hash }));
+                        LOG_ERROR("compat: {} remembered in {}: the next launch stands down while it is installed", name, kLateHooksFile);
+                    } else {
+                        LOG_ERROR("compat: {} is not in {} — it can't be remembered for the next launch", name, kPluginsDir);
+                    }
+                }
             } else {
                 names += "\n  an unknown hook (in no module)";
             }
@@ -325,8 +390,9 @@ namespace CB::core::bootstrap::compat {
             LOG_ERROR("compat: found after the game loaded its animation data — Community Behaviors can't switch itself off "
                       "cleanly now and keeps running");
             /// @note The game's window is up by now, where a Windows message box can hide behind it: the game's own box.
-            const std::string text = what + "\n\nIt hooked too late for Community Behaviors to switch itself off cleanly. Remove "
-                                            "it and start the game again.\nDetails are in " + PluginLogger::g_logPath.string() + ".";
+            const std::string text = what + "\n\nIt was found too late for Community Behaviors to switch itself off now. From the next "
+                                            "start, Community Behaviors stays off while it is installed.\nDetails are in " +
+                                     PluginLogger::g_logPath.string() + ".";
             RE::DebugMessageBox(text.c_str());
             return;
         }

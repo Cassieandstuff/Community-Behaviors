@@ -114,6 +114,7 @@ features/                    authored FEATURE BUNDLES as data — not code (that
 include/ + API/              the public CB-API facade (<CB-API.h>) + its INTERFACE target and drift-gate
                              (cb-api-check). Consumed by Skyrim Content Tools (FetchContent, API-only, pinned by
                              commit) — a change there bumps its pin. Nothing private goes in include/.
+  CB-Components.h            the public C header other plugins send variables and events to the compiler with (an SKSE message)
 ```
 
 ## Namespacing (follows the folder) — directive
