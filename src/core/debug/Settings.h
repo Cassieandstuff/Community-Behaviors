@@ -40,6 +40,10 @@ namespace CB::core::debug {
     /// @brief `[section] key` (a non-flag value) from the file it belongs to, or `def` when none holds it.
     std::string Value(std::string_view section, std::string_view key, std::string_view def = {});
 
+    /// @brief Logs what settings said before the log opened (player.ini started, debug.ini dropped, an unknown flag):
+    ///        call once, right after the log opens.
+    void LogPending();
+
     /// @brief Saves `[section] key`: a player key to player.ini (removed there when `value` is its default), anything else
     ///        to debug.ini. settings.ini is never written.
     /// @note A flag already read keeps its value until the next launch: FlagOn callers cache.

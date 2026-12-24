@@ -98,12 +98,38 @@ namespace CB::core::debug {
             return s.loaded ? s.ini.GetValue(std::string(section).c_str(), std::string(key).c_str(), nullptr) : nullptr;
         }
 
+        /// @brief Lines said before the log opens, kept for LogPending.
+        /// @note  Settings can be read during the DLL's static initialization (a feature's namespace-scope initializer), before
+        ///        SKSEPluginLoad opens the log, and LOG_* drops a line said then. Function-local, so it exists whenever that is.
+        struct Pending {
+            std::mutex                                lock;
+            std::vector<std::pair<bool, std::string>> lines;  ///< (is an error, text)
+        };
+
+        Pending& PendingLines()
+        {
+            static Pending p;
+            return p;
+        }
+
+        void Say(bool error, std::string text)
+        {
+            if (PluginLogger::g_logger) {
+                if (error) LOG_ERROR("{}", text);
+                else LOG_INFO("{}", text);
+                return;
+            }
+            Pending&         p = PendingLines();
+            std::scoped_lock guard(p.lock);
+            p.lines.emplace_back(error, std::move(text));
+        }
+
         bool Save(Store& s, const char* path)
         {
             std::error_code ec;
             std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
             if (s.ini.SaveFile(path) < 0) {
-                LOG_ERROR("Community Behaviors: could not write {}.", path);
+                Say(true, std::format("Community Behaviors: could not write {}.", path));
                 return false;
             }
             s.loaded = true;
@@ -118,8 +144,8 @@ namespace CB::core::debug {
             /// @note The build's settings.ini holds none of the player's picks: they were in the hand-kept file it replaced.
             ///       So the deploy that brings player.ini must not also ship the ini (flags-round2.md, the order).
             if (s.settingsByBuild)
-                LOG_ERROR("Community Behaviors: player.ini is missing and settings.ini is the build's - your camera, dodge and shout "
-                          "settings from before could not be carried over (player.ini starts empty; set them again in the menu).");
+                Say(true, std::string("Community Behaviors: player.ini is missing and settings.ini is the build's - your camera, dodge and shout "
+                          "settings from before could not be carried over (player.ini starts empty; set them again in the menu)."));
             std::size_t copied = 0;
             for (const PlayerKey& p : kPlayerKeys) {
                 const char* v = Get(s.settings, p.section, p.key);
@@ -128,7 +154,7 @@ namespace CB::core::debug {
                 ++copied;
             }
             if (Save(s.player, kPlayerPath))
-                LOG_INFO("Community Behaviors: player.ini started from settings.ini with {} value(s) that differ from the defaults.", copied);
+                Say(false, std::format("Community Behaviors: player.ini started from settings.ini with {} value(s) that differ from the defaults.", copied));
         }
 
         State& Loaded()
@@ -148,7 +174,7 @@ namespace CB::core::debug {
                     st->debug.loaded = st->debug.ini.LoadFile(kDebugPath) >= 0;
                     const char* over = Get(st->debug, "Round", "sSettings");
                     if (!over || st->stamp != over) {
-                        LOG_INFO("Community Behaviors: debug.ini was written over another settings.ini - its choices are dropped.");
+                        Say(false, "Community Behaviors: debug.ini was written over another settings.ini - its choices are dropped.");
                         st->debug.ini.Reset();
                         st->debug.loaded = false;
                         std::filesystem::remove(kDebugPath, ec);
@@ -204,7 +230,7 @@ namespace CB::core::debug {
     {
         const auto it = std::ranges::find(kFlags, id, &Flag::id);
         if (it == kFlags.end()) {
-            LOG_ERROR("Community Behaviors: no debug flag '{}' in kFlags — reading it as off.", id);
+            Say(true, std::format("Community Behaviors: no debug flag '{}' in kFlags — reading it as off.", id));
             return false;
         }
         if (!ForcedOffReason(id).empty()) return false;
@@ -260,6 +286,17 @@ namespace CB::core::debug {
         State&           s = Loaded();
         std::scoped_lock guard(s.lock);
         return Lookup(s, section, key).value_or(std::string(def));
+    }
+
+    void LogPending()
+    {
+        Pending&         p = PendingLines();
+        std::scoped_lock guard(p.lock);
+        for (const auto& [error, text] : p.lines) {
+            if (error) LOG_ERROR("{}", text);
+            else LOG_INFO("{}", text);
+        }
+        p.lines.clear();
     }
 
     bool SetValue(std::string_view section, std::string_view key, std::string_view value)

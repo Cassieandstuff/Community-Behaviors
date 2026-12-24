@@ -591,6 +591,8 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
     SKSE::Init(a_skse);
     PluginLogger::Init("CommunityBehaviors", "Community Behaviors");
+    /// @note Settings may already have been read during static initialization, with no log to say so.
+    CB::core::debug::LogPending();
     /// @note Before the first FlagOn of any hook or feature: a mod found here switches the flags it clashes with off.
     CB::core::bootstrap::compat::Preflight();
     CB::g_mainThreadId = ::GetCurrentThreadId();   // main thread — for the compile-gate thread diagnostic
