@@ -170,14 +170,14 @@ namespace CB::feature::controller::cells {
             lc::NavCellSettings settings;
             settings.workers = static_cast<int>(n), settings.loop = &s.pool->loop;
             lc::NavCellSources sources;
-            sources.model = [](int model) {
+            sources.model = [](int model, float weight) {
                 State& st = S();
                 std::pair<std::string, std::string> key;
                 {
                     std::lock_guard lock(st.lock);
                     key = st.models[static_cast<std::size_t>(model)];
                 }
-                lc::NavSourced<lc::MeshModel> got = CB::platform::nav::ModelFor(key.first, key.second);
+                lc::NavSourced<lc::MeshModel> got = CB::platform::nav::ModelFor(key.first, key.second, weight);
                 if (got.value) {
                     float r = 0.0f;
                     for (const auto& node : got.value->place.nodes) r = (std::max)(r, std::hypot(node.at.x, node.at.y, node.at.z));

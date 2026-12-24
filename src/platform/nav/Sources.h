@@ -20,7 +20,8 @@ namespace CB::platform::nav {
     /// @brief A model's mesh for navigation, byte-exact names as world::Body gives them.
     /// @param part "" for the model's fixed parts as one, in the reference's root frame (a whole-model bake, or the fixed bodies'
     ///        collision put together); else that part alone, in its node's frame (a keyframed or dynamic body)
-    hky::locomotion::NavSourced<hky::locomotion::MeshModel> ModelFor(std::string_view model, std::string_view part);
+    /// @param weight how much waits for it (NavCellSources::model): read the heaviest first, so a missing shell or wall is in before barrels
+    hky::locomotion::NavSourced<hky::locomotion::MeshModel> ModelFor(std::string_view model, std::string_view part, float weight);
 
     /// @brief The cell's ground, water and author volumes over its grid square and NavCellSettings::border round it, with no placed mesh
     ///        painted in. None: an interior with no land.

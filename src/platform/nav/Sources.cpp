@@ -8,7 +8,7 @@
 
 namespace CB::platform::nav {
 
-    hky::locomotion::NavSourced<hky::locomotion::MeshModel> ModelFor(std::string_view, std::string_view) { return {}; }
+    hky::locomotion::NavSourced<hky::locomotion::MeshModel> ModelFor(std::string_view, std::string_view, float) { return {}; }
 
     hky::locomotion::NavSourced<hky::locomotion::CellField> FieldFor(RE::FormID) { return {}; }
 
