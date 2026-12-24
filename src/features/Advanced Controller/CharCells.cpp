@@ -1,7 +1,6 @@
 #include "PCH.h"
 
 #include "CharCells.h"
-#include "CharTravel.h"
 
 #include "core/debug/Settings.h"
 #include "platform/nav/Sources.h"
@@ -29,6 +28,11 @@
 /// @brief CharCells: the world hook's listener, the cells' builder and its sources. Needs pose-search's CB 931484ed (platform/world),
 ///        traversal's CB d0c5c092 (platform/traversal: the sources, BodyBox) and HKY 2b5bcfd, e85cfd1, 4e3c91d (through NavCells): it
 ///        builds in the wave.
+
+/// @note Declared here, not by CharTravel.h: that brings Travel.h's Hold, which cannot meet Hop.h's (NavCells.h) in one source.
+namespace CB::feature::controller::travel {
+    bool Follows(const hky::nav::Link& link);
+}
 
 namespace CB::feature::controller::cells {
 
