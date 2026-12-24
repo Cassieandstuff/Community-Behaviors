@@ -171,8 +171,8 @@ namespace CB::feature::sequencer {
         const char* animation = rows[row].m_animation.cString();
         if (!Bind(context.m_character, clone, animation ? animation : "")) {
             if (!(m_state & kWarnedBind))
-                LOG_WARN("[clip-cluster] '{}': project '{}' has no roster entry for '{}' - it plays nothing", NameOf(*this),
-                         project, animation ? animation : "");
+                LOG_WARN("[clip-cluster] '{}': project '{}' has no roster entry for '{}' (its folder is in no Characters\\ "
+                         "file of the project) - it plays nothing", NameOf(*this), project, animation ? animation : "");
             m_state |= kWarnedBind;
             return;
         }

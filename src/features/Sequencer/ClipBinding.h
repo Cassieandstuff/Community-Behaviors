@@ -8,8 +8,9 @@ class hkbClipGenerator;
 
 /// @file
 /// @brief Clip binding at run time: a clip CB places in front of a character binds per character, by that character's
-///        own roster, instead of through the engine's LoadClips stamp on a template every project shares. The roster
-///        entries are CB's compile's (the clip registration: author roster drops, dynamic clip folders, cluster rows).
+///        own roster, instead of through the engine's LoadClips stamp on a template every project shares. The roster is
+///        its project's, from the folders its characters' `Characters\` files list (CB's compile): a clip outside them
+///        does not bind.
 
 namespace CB::feature::sequencer {
 

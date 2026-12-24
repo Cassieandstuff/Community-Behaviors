@@ -582,6 +582,8 @@ namespace CB {
                     for (const std::string& c : characters) {
                         if (const auto it = foldersOf.find(c); it != foldersOf.end())
                             folders.insert(folders.end(), it->second.begin(), it->second.end());
+                        else if (!charWinner.contains(c))
+                            LOG_INFO("Resolver: '{}' names character '{}', which no bundle holds.", projUnit, c);
                         else
                             LOG_ERROR("Resolver: character '{}' of '{}' has no roster file ({}): it adds no animation to its "
                                       "project's roster.", c, projUnit, hc::RosterFileOfCharacter(c).value_or("?"));
@@ -2027,20 +2029,27 @@ namespace CB {
         if (const std::vector<std::string>* roster = RosterOf(key)) {
             names = *roster;
         } else {
-            LOG_ERROR("Resolver: character '{}' is in no project's roster - it is served with none.", key);
+            LOG_WARN("Resolver: character '{}' is in no bundle project's roster - it is served with none.", key);
             names.clear();
         }
-        /// @note Exact-case union, as the author roster's.
-        std::size_t dynamic = 0;
-        for (const std::string& n : DynamicClipRoster(hky::compile::ProjectRootOf(key)))
-            if (std::find(names.begin(), names.end(), n) == names.end()) { names.push_back(n); ++dynamic; }
-        if (dynamic) LOG_INFO("Resolver: rostered {} dynamic clip(s) into character '{}'.", dynamic, key);
-        /// @note Exact-case union, as the author roster's; a cluster animation is Meshes-rooted, so every project
-        ///       reaches the one file.
-        std::size_t clusters = 0;
-        for (const std::string& n : ClusterRoster(key))
-            if (std::find(names.begin(), names.end(), n) == names.end()) { names.push_back(n); ++clusters; }
-        if (clusters) LOG_INFO("Resolver: rostered {} clip cluster animation(s) into character '{}'.", clusters, key);
+        /// @note Dynamic and cluster clips add no entry: each is checked against the roster, which binds a clip by its file
+        ///       name (ClipSlotKey, the last entry winning) and must name the clip's own file (CanonicalAnimPath: a
+        ///       Meshes-rooted cluster animation and a roster's `..\` entry for it are one file).
+        const std::string root = hky::compile::ProjectRootOf(key);
+        std::unordered_map<std::string, const std::string*> bound;   ///< slot -> the entry the engine binds
+        for (const std::string& n : names) bound[hky::codec::resource::ClipSlotKey(n)] = &n;
+        const auto check = [&](const char* what, const std::vector<std::string>& clips) {
+            for (const std::string& c : clips) {
+                const auto it = bound.find(hky::codec::resource::ClipSlotKey(c));
+                if (it == bound.end())
+                    LOG_WARN("Resolver: character '{}': {} '{}' is not rostered (no folder its Characters\\ file lists holds it) "
+                             "- it plays nothing.", key, what, c);
+                else if (hky::animdata::CanonicalAnimPath(root, *it->second) != hky::animdata::CanonicalAnimPath(root, c))
+                    LOG_WARN("Resolver: character '{}': {} '{}' binds '{}', another file of the same name.", key, what, c, *it->second);
+            }
+        };
+        check("dynamic clip", DynamicClipRoster(root));
+        check("clip cluster animation", ClusterRoster(key));
 
         /// @note Cache-qualify the character's main behavior reference when CB serves that behavior, so the
         ///       redirected load reaches CB's compiled graph instead of the vanilla file.
