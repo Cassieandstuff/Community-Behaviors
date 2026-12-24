@@ -1,6 +1,5 @@
 #pragma once
 
-#include <hky/locomotion/NavCells.h>
 #include <hky/nav/NavMesh.h>
 #include <hky/runtime/Physics.h>
 
@@ -14,6 +13,10 @@
 ///        its own, read where it comes to rest. What moves without resting is round 4's.
 /// @note  Until D1c, our own tiles go into a navmesh of their own (Tiles), with the game's floor under them, beside the height field's,
 ///        so one run can compare the two.
+
+/// @note NavCellBuild only declared: NavCells.h reaches the hop rules' Hold (Hop.h), and the files that include this one also include the
+///       height field's (NavGrid.h): the two cannot meet in one source.
+namespace hky::locomotion { struct NavCellBuild; }
 
 namespace CB::feature::controller::cells {
 

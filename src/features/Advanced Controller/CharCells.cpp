@@ -6,6 +6,8 @@
 #include "platform/nav/Sources.h"
 #include "platform/world/World.h"
 
+#include <hky/locomotion/NavCells.h>
+
 #include <hky/exec/Parallel.h>
 
 #include <algorithm>
@@ -199,7 +201,8 @@ namespace CB::feature::controller::cells {
                 return cell ? CB::platform::nav::FieldFor(cell) : lc::NavSourced<lc::CellField>{};
             };
             sources.grid = [](const lc::NavCellKey&, const lc::NavCellBuild& b) -> std::optional<hn::SolidGrid> {
-                return lc::NavCellGrid(b.field.get(), b, 4096.0f, 4, -32768.0f, 32768.0f);
+                if (b.key.interior || !b.place) return std::nullopt;
+                return lc::NavCellGrid(b.field.get(), *b.place, b.key.x, b.key.y, b.unknown, 4096.0f, 4, -32768.0f, 32768.0f);
             };
             sources.log = [](const std::string& line) { LOG_INFO("{}", line); };
             sources.threadStart = [] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); };
