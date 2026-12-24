@@ -1828,7 +1828,15 @@ namespace CB::feature {
                         ch::hang::Reaim(hull, std::hypot(t.vx, t.vy) * kGameUnitsPerHavok, *t.gather);
                         LeapNow(c, t, hull, fv, *t.gather, dt, "walked off, winding up");
                         left = true;
-                    } else EnterAirborne(c, t, AirEntry::WalkedOff, fv, vz), plain = Plain::WalkedOff;
+                    } else {
+                        EnterAirborne(c, t, AirEntry::WalkedOff, fv, vz), plain = Plain::WalkedOff;
+                        /// @note Jump pressed on the very step she walks off counts, as it does in the coyote time just after.
+                        if (want == ::HK_CHARACTER_JUMPING && !t.charging && t.route.launch.waiting < 0.0f) {
+                            if (LogBudget()) LOG_INFO("ground states: jump on the step she walked off - a coyote jump");
+                            Launch(c, t, AirEntry::Jumped, fv, dt);
+                            plain = Plain::Jump, left = true;
+                        }
+                    }
                     grounded = false;
                 } else if (fv.ground != ch::Ground::Airborne) {
                     /// @note Any ground under the feet keeps the character Grounded; how much it holds them up is the
