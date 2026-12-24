@@ -17,7 +17,7 @@
 ///        in a dodge chains the next; a clip's `Cancel:Dodge` track above 0.5 lifts those two waits. The direction is
 ///        the one the player meant at the press: the newest firm stick within fStickMemory before it, each read with
 ///        its own instant's camera (Actions.h's input history), else the stick when sent. Stamina is charged only when a graph answers the event.
-/// @note  Settings live in settings.ini [Dodge], edited live from SKSE Menu Framework (features/Advanced Controller
+/// @note  Settings live in player.ini [Dodge], edited live from SKSE Menu Framework (features/Advanced Controller
 ///        CharConfigMenu, the one translation unit that includes the framework).
 
 namespace CB::feature::dodge {
@@ -39,11 +39,11 @@ namespace CB::feature::dodge {
         bool                                 graphBuffer     = true;
     };
 
-    /// @brief The settings in use: settings.ini [Dodge] as read at first use, then as Set. Thread-safe.
+    /// @brief The settings in use: player.ini [Dodge] as read at first use, then as Set. Thread-safe.
     Settings Current();
     /// @brief Use `s` from the next input dispatch on; nothing is written until Save. Thread-safe.
     void Set(const Settings& s);
-    /// @brief Write the settings in use to settings.ini [Dodge]. Thread-safe.
+    /// @brief Write the settings in use to player.ini [Dodge]. Thread-safe.
     bool Save();
 
     /// @brief Whether Sprint is the dodge's button (iTrigger 0 while the dodge input runs); then `held` says whether it

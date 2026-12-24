@@ -48,7 +48,7 @@ namespace CB::feature::widen {
         namespace hooks = CB::platform::hooks;
 
         constexpr const char* kWho  = "Animation64";
-        constexpr const char* kFlag = "animation64_loader";
+        constexpr const char* kFlag = "anim64.loader";
 
         template <class T>
         T& At(void* base, std::ptrdiff_t offset)

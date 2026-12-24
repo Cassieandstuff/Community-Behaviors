@@ -62,7 +62,7 @@ namespace CB::feature::camera::tracks {
             s.settings.fov      = ReadBool("bAuthoredFov", d.fov);
             s.settings.shoulder = ReadBool("bAuthoredShoulder", d.shoulder);
             s.settings.settle   = (std::max)(0.0f, ReadFloat("fAuthoredSettle", d.settle));
-            LOG_INFO("camera tracks: boom {}, fov {}, shoulder {}, settle {:.2f} s (settings.ini [Camera])", s.settings.boom, s.settings.fov,
+            LOG_INFO("camera tracks: boom {}, fov {}, shoulder {}, settle {:.2f} s (player.ini [Camera])", s.settings.boom, s.settings.fov,
                      s.settings.shoulder, s.settings.settle);
         }
 
@@ -101,7 +101,7 @@ namespace CB::feature::camera::tracks {
         ok = core::debug::SetValue(kSection, "bAuthoredFov", now.fov ? "true" : "false") && ok;
         ok = core::debug::SetValue(kSection, "bAuthoredShoulder", now.shoulder ? "true" : "false") && ok;
         ok = core::debug::SetValue(kSection, "fAuthoredSettle", std::format("{:g}", now.settle)) && ok;
-        LOG_INFO("camera tracks: saved to settings.ini [Camera]{}", ok ? "" : " (with errors)");
+        LOG_INFO("camera tracks: saved to player.ini [Camera]{}", ok ? "" : " (with errors)");
         return ok;
     }
 

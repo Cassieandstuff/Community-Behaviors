@@ -1,0 +1,19 @@
+{
+  "entries": [
+    { "id": "feet.foot-ik", "group": "Feet", "kind": "experiment", "default": false, "owner": "stability",
+      "label": "our foot IK",
+      "help": "Every character with foot IK data runs CB's driver: CB bends the legs and the spine, vanilla still finds each foot's ground target, rolls the foot and sinks the body. Its three parts are below. Read at launch.",
+      "a": "CB's FABRIK legs, spine bend and ground tilt",
+      "b": "vanilla's foot IK (12-13: never actually worked quite right)",
+      "look": "feet on stairs and slopes, and horses on hills: which plants the feet without sliding or floating" },
+    { "id": "feet.foot-ik-legs", "group": "Feet", "kind": "tool", "default": true,
+      "label": "our foot IK: FABRIK legs",
+      "help": "With our foot IK: each leg bends with FABRIK over its whole chain, the knee one way within the data's range. Off = vanilla's two-joint bend, and no spine bend. Read at launch." },
+    { "id": "feet.foot-ik-body", "group": "Feet", "kind": "tool", "default": true,
+      "label": "our foot IK: spine bend",
+      "help": "With our foot IK and its legs: a creature with a hind and a fore anchor bends its spine so its fore end follows its legs, at most 10 degrees a joint past the animation. Read at launch." },
+    { "id": "feet.foot-ik-tilt", "group": "Feet", "kind": "tool", "default": true,
+      "label": "our foot IK: ground tilt",
+      "help": "With our foot IK: a creature with a hind and a fore anchor tilts toward the slope between its hooves. Off = vanilla's tilt. Read at launch." }
+  ]
+}

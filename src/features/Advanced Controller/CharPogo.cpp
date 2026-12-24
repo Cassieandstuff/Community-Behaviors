@@ -21,7 +21,7 @@
 #include <cstdint>
 
 /// @file
-/// @brief The floating hull under char_pogo (Box3D's dynamic mover, ported onto the proxy): the managed controller's
+/// @brief The floating hull (Box3D's dynamic mover, ported onto the proxy): the managed controller's
 ///        collision shape rides Lift above its feet, so it clears what lies within step height under it and the ground
 ///        states' pogo spring carries the feet over it.
 /// @note  The player's hull is a list shape (FUN_140ea4020 builds it when the actor's 3D has a collision object): the
@@ -405,10 +405,10 @@ namespace CB::feature {
 
         /// @note Priority::First on the integrate: outermost, so the hull is back before the step query or anything else
         ///       sees the step.
-        [[maybe_unused]] const bool s_get = GetPosition::Subscribe(&OnGetPosition, platform::hooks::Priority::Normal, "CharPogo", "char_pogo");
-        [[maybe_unused]] const bool s_set = SetPosition::Subscribe(&OnSetPosition, platform::hooks::Priority::Normal, "CharPogo", "char_pogo");
+        [[maybe_unused]] const bool s_get = GetPosition::Subscribe(&OnGetPosition, platform::hooks::Priority::Normal, "CharPogo");
+        [[maybe_unused]] const bool s_set = SetPosition::Subscribe(&OnSetPosition, platform::hooks::Priority::Normal, "CharPogo");
         [[maybe_unused]] const bool s_integrate =
-            Integrate::Subscribe(&OnIntegrate, platform::hooks::Priority::First, "CharPogo", "char_pogo");
+            Integrate::Subscribe(&OnIntegrate, platform::hooks::Priority::First, "CharPogo");
 
     }  // namespace
 

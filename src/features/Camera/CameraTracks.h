@@ -8,7 +8,7 @@
 
 namespace CB::feature::camera::tracks {
 
-    /// @brief settings.ini [Camera], edited live from the menu. A switch turned off reads its tracks as unwritten.
+    /// @brief player.ini [Camera], edited live from the menu. A switch turned off reads its tracks as unwritten.
     struct Settings {
         bool  boom     = true;   ///< bAuthoredBoom
         bool  fov      = true;   ///< bAuthoredFov
@@ -16,13 +16,13 @@ namespace CB::feature::camera::tracks {
         float settle   = 0.15f;  ///< fAuthoredSettle: seconds a jump in an authored value eases over
     };
 
-    /// @brief The settings now. Thread-safe; read from settings.ini once.
+    /// @brief The settings now. Thread-safe; read once (player.ini, then the build's settings.ini).
     Settings Current();
 
     /// @brief Use `s` from the next frame on, without saving it.
     void Set(const Settings& s);
 
-    /// @brief Writes the settings to settings.ini [Camera]; false when the file could not be written.
+    /// @brief Writes the settings to player.ini [Camera]; false when the file could not be written.
     bool Save();
 
     /// @brief This frame's authored offsets, jumps smoothed.

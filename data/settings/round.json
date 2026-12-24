@@ -1,0 +1,19 @@
+{
+  "round": "2",
+  "set": {
+    "logs.hitches": true,
+    "logs.controller-load": true,
+
+    "adv_input": true,
+    "char_ground_states": true,
+    "char_motion_matching": true,
+    "char_movement_model": true,
+    "npc_controller": true,
+
+
+    "hands.item-box": true,
+    "text.item": true,
+    "logs.float-slots": true,
+    "feet.foot-ik-tilt": false
+  }
+}

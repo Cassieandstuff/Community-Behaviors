@@ -23,6 +23,10 @@ namespace RE { class PlayerCharacter; }
 /// @note  The payload is written before every send, so the graph reads an action's variables only when it takes the
 ///        transition. It reads the request: the input at the press (what the player asked for, the stick already turned
 ///        into a world heading by the camera of that instant) and the input now.
+/// @note  Every ask and its outcome goes into the player's action history under the action's moment id (Timeline.h
+///        RecordAction): Asked at the press (with the stick it meant), Refused once at its first wait (RefuseReason),
+///        Expired when its window runs out or a newer press replaces it (ExpireReason), Taken when a graph answers.
+///        ReleaseAction gives the newest held ask its release time. The history only records: the slot still sends.
 /// @note  Main thread only, but ActionStatus.
 
 namespace CB::feature::input {
@@ -103,6 +107,8 @@ namespace CB::feature::input {
         ///        `CBTook.<Name>`: that uses the press up, charges its costs and marks the timeline. Never retried by code.
         /// @note  `window` does not apply: the graph's rule is the window; an untaken press is dropped after a second.
         bool  graph       = false;
+        /// @brief The ask is in the history already (the key's own press recorded it): no second Asked entry.
+        bool  recorded    = false;
     };
 
     /// @brief The action was asked for now: the input is captured and the request takes the slot by priority.

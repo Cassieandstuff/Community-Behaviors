@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file
-/// @brief The player's thu'um pool (thuum_pool, under shout_movement): vanilla's shout cooldown turned into a debt that
+/// @brief The player's thu'um pool (thuum_pool, a player setting): vanilla's shout cooldown turned into a debt that
 ///        shouts add to and that drains on its own, against a capacity that grows with the dragon souls collected.
 /// @note  The debt lives in vanilla's own timer, HighProcessData::voiceRecoveryTime, so everything that reads it (the
 ///        compass meter, TrueHUD's shout emblem) follows. A released shout's cooldown (its word's recovery time, already
@@ -28,7 +28,7 @@ namespace CB::feature::shouts::pool {
     };
     const Tunables& Tune();
 
-    /// @brief Whether the pool is switched on (shout_movement and thuum_pool).
+    /// @brief Whether the pool is switched on (thuum_pool).
     bool On();
 
     /// @brief Seconds of cooldown the pool holds. Any thread.

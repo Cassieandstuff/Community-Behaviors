@@ -163,7 +163,7 @@ namespace CB::core::ui {
         if (Installed()) return;
         Installed() = true;
         std::erase_if(Afters(), [](const After& a) {
-            if (a.flag.empty() || core::debug::FlagOn(a.flag)) return false;
+            if (a.flag.empty() || core::debug::On(a.flag)) return false;
             LOG_INFO("input: '{}' is off by its flag {}", a.who, a.flag);
             return true;
         });
@@ -172,11 +172,10 @@ namespace CB::core::ui {
         masher::Options o;
         o.name       = "Community Behaviors";
         o.log        = &Log;
-        o.buffer     = core::debug::FlagOn("adv_input");
+        o.buffer     = true;
         o.wantsInput = &WantsInput;
         o.taken      = &Translate;
         if (!Afters().empty()) o.afterDispatch = &RunAfters;
-        if (!o.buffer) LOG_INFO("input: bAdvancedInput is off - no key buffer (Advanced Input's queries stay idle)");
         masher::Init(o);
     }
 

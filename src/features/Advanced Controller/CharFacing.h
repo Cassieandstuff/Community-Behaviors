@@ -1,6 +1,6 @@
 #pragma once
 
-#include <hky/locomotion/Movement.h>
+#include <hky/locomotion/Intent.h>
 
 /// @file
 /// @brief The player's frame driver (CharFacing): each frame it steps the movement model (CharMovementModel) and hands
@@ -30,6 +30,10 @@ namespace CB::feature::controller {
     bool CurrentSpeed(FrameSpeed& out);
     /// @brief `actor`'s, the same.
     bool CurrentSpeed(RE::FormID actor, FrameSpeed& out);
+
+    /// @brief What `actor` asked for in its latest frame: the player's stick (hky::locomotion::StickIntent) or an NPC's
+    ///        AI (hky::locomotion::AiIntent). False as CurrentSpeed is. Thread-safe.
+    bool CurrentIntent(RE::FormID actor, hky::locomotion::Intent& out);
 
     using hky::locomotion::WrapPi;
 

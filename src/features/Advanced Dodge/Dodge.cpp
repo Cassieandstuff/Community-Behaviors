@@ -2,6 +2,7 @@
 
 #include "Dodge.h"
 
+#include <platform/game/Player.h>
 #include <platform/hooks/VirtualSlot.h>
 #include <core/debug/Settings.h>
 #include <features/Advanced Controller/CharMovementModel.h>
@@ -30,7 +31,7 @@ namespace CB::feature::dodge {
         namespace dbg   = CB::core::debug;
 
         constexpr std::string_view kSection = "Dodge";
-        /// @brief SKSE's key code convention for settings.ini: scan codes below it, mouse buttons from it.
+        /// @brief SKSE's key code convention for the ini files: scan codes below it, mouse buttons from it.
         constexpr std::uint32_t    kMouseBase = 256;
         constexpr float            kRadToDeg  = 57.2957795f;
 
@@ -212,7 +213,7 @@ namespace CB::feature::dodge {
         struct SprintSlot {
             static constexpr const char* name = "SprintHandler::ProcessButton";
             static REL::VariantID        Table() { return RE::VTABLE_SprintHandler[0]; }
-            static std::size_t           Index() { return REL::Module::IsAtLeast(SKSE::RUNTIME_SSE_1_7_99) ? 6 : 4; }
+            static std::size_t           Index() { return platform::game::PlayerInputHandler_ProcessButtonSlot(); }
         };
         using Sprint = platform::hooks::VirtualSlot<SprintSlot, void(RE::SprintHandler*, RE::ButtonEvent*, RE::PlayerControlsData*)>;
 
@@ -226,7 +227,7 @@ namespace CB::feature::dodge {
             if (event->IsDown()) {
                 ours = input::ButtonDown(input::kAttackLeft);
                 if (ours) g_meant = true;
-                else g_before = player->GetPlayerFlags().isSprinting, g_sprintAt = Now();
+                else g_before = platform::game::PlayerFlagsOf(player).isSprinting, g_sprintAt = Now();
             }
             if (!ours) return next(handler, event, data);
             if (event->IsUp()) ours = false;
@@ -240,20 +241,14 @@ namespace CB::feature::dodge {
             static bool      was   = false;
             const bool       held  = input::ButtonDown(input::kAttackLeft), late = held && !was && now - g_sprintAt < kLate;
             was = held;
-            if (late) player->GetPlayerFlags().isSprinting = g_before, g_sprintAt = -1.0e9;
+            if (late) platform::game::PlayerFlagsOf(player).isSprinting = g_before, g_sprintAt = -1.0e9;
             return std::exchange(g_meant, false) || late;
         }
 
         void Tick()
         {
-            /// @note Without Advanced Input's buffer no key ever reads down.
-            static const bool haveInput = [] {
-                const bool on = dbg::FlagOn("adv_input");
-                if (!on) LOG_WARN("dodge: bAdvancedDodge needs bAdvancedInput (its key buffer) - no dodge input");
-                return on;
-            }();
             auto* player = RE::PlayerCharacter::GetSingleton();
-            if (!haveInput || !player) return;
+            if (!player) return;
             const Settings     s        = Snapshot();
             const double       now      = Now();
             auto*              controls = RE::PlayerControls::GetSingleton();

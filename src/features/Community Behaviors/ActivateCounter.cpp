@@ -14,7 +14,7 @@
 /// @file
 /// @brief The cell table's proof feature: counts hkbClipGenerator::activate calls by wrapping its cell, logging at every
 ///        power of two. It observes only (always calls `next`), so the game runs exactly as without it.
-/// @note  With [Debug] bTracy, also every clip's activate and deactivate per frame, and the clip loader calls they make,
+/// @note  With the debug list's tools.tracy, also every clip's activate and deactivate per frame, and the clip loader calls they make,
 ///        as Tracy plots; each call is the zone of its subscriber here.
 
 namespace CB::feature {
@@ -37,7 +37,7 @@ namespace CB::feature {
         }
 
         [[maybe_unused]] const bool s_subscribed =
-            Activate::Subscribe(&OnActivate, platform::hooks::Priority::Normal, "ActivateCounter", "havok_activate_counter");
+            Activate::Subscribe(&OnActivate, platform::hooks::Priority::Normal, "ActivateCounter");
 
         /// @brief Clip activates and deactivates since the last present, and the clip loader calls among them.
         struct Churn {
@@ -72,11 +72,11 @@ namespace CB::feature {
             CB_PLOT("Clip loader unloads / frame", g_churn.unloads.exchange(0, std::memory_order_relaxed));
         }
 
-        /// @note Under the "tracy" flag: with the profiler off these hooks are not attached at all.
+        /// @note Under tools.tracy: with the profiler off these hooks are not attached at all.
         [[maybe_unused]] const bool s_churnSubscribed =
-            (Activate::Subscribe(&OnChurnActivate, platform::hooks::Priority::First, "Clip activate", "tracy"),
-             Deactivate::Subscribe(&OnChurnDeactivate, platform::hooks::Priority::First, "Clip deactivate", "tracy"),
-             platform::game::PresentCall::Subscribe(&OnChurnPresent, platform::hooks::Priority::Normal, "Clip churn plots", "tracy"), true);
+            (Activate::Subscribe(&OnChurnActivate, platform::hooks::Priority::First, "Clip activate", "tools.tracy"),
+             Deactivate::Subscribe(&OnChurnDeactivate, platform::hooks::Priority::First, "Clip deactivate", "tools.tracy"),
+             platform::game::PresentCall::Subscribe(&OnChurnPresent, platform::hooks::Priority::Normal, "Clip churn plots", "tools.tracy"), true);
 
     }  // namespace
 

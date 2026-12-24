@@ -1,0 +1,8 @@
+{
+  "entries": [
+    { "id": "text.locomotion", "group": "Text", "kind": "text", "default": false,
+      "label": "locomotion", "help": "Whether CB's graph is served (the watermark), and the player's SpeedSampled, Speed, Direction and TurnDelta." },
+    { "id": "logs.runtime-trace", "group": "Logs", "kind": "log", "default": false,
+      "label": "graph variable trace", "help": "Log the player's watched graph variables every frame (the probes' watch list)." }
+  ]
+}

@@ -45,7 +45,8 @@ namespace CB::feature::controller::move {
     /// @brief The frame's half of Current, for `actor`.
     void Publish(RE::FormID actor, const Snapshot& snap);
 
-    /// @brief Whether the movement model runs (char_movement_model).
+    /// @brief Whether the movement model runs: always, unless the compatibility list switched it off (a mod that turns the
+    ///        body, TDM). Its toggle is gone (round 2); CharFacing and CharSprint drop their flag reads in controller's change.
     bool On();
 
 }  // namespace CB::feature::controller::move

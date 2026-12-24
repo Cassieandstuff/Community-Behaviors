@@ -54,7 +54,4 @@ namespace CB::feature::handik {
     };
     ArmReport LastArms();
 
-    /// @brief settings.ini [HandIk] bEnable.
-    bool HandIkOn();
-
 }  // namespace CB::feature::handik

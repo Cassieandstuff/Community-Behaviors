@@ -24,6 +24,7 @@
 
 #include <features/Advanced Dodge/Dodge.h>
 #include <features/Advanced Input/Input.h>
+#include <features/Advanced Input/History.h>
 #include <features/Advanced Input/Timeline.h>
 #include "features/Hand IK/HandIk.h"
 #include <features/Camera/CameraLock.h>
@@ -171,14 +172,16 @@ namespace CB::feature::controller::config {
             return changed;
         }
 
-        /// @brief Advanced Dodge's settings, live; Save writes settings.ini [Dodge].
+        /// @brief Advanced Dodge's settings, live; Save writes player.ini [Dodge].
         void __stdcall RenderDodge()
         {
             ImGuiMCP::TextWrapped("How the player asks to dodge and what it costs. The dodge goes where the move input points, "
                                   "relative to the camera, as one of 8 ways around the body (no input: a backstep). Changes apply "
-                                  "at once; Save writes settings.ini [Dodge]. Needs bAdvancedDodge and bAdvancedInput.");
+                                  "at once; Save keeps them in player.ini, which no update replaces. Advanced Dodge is on the Settings page.");
             ImGuiMCP::Text("Last: %s", dodge::Status().c_str());
             ImGuiMCP::Text("Timeline: %s", input::TimelineStatus().c_str());
+            ImGuiMCP::TextWrapped("History: %s", input::HistoryStatus().c_str());
+            ImGuiMCP::Text("Every actor: %s", input::ActorHistoryStatus().c_str());
             ImGuiMCP::Separator();
 
             dodge::Settings s       = dodge::Current();
@@ -238,21 +241,14 @@ namespace CB::feature::controller::config {
             bool on = hud::On();
             if (ImGuiMCP::Checkbox("Character controller debug HUD", &on)) hud::SetOn(on);
             ImGuiMCP::TextDisabled("Draws the player's capsule, floor rays, velocities, predicted path and motion matching state.");
-            ImGuiMCP::TextDisabled("Saved to settings.ini [Character] bDebugHud.");
+            ImGuiMCP::TextDisabled("Every drawing and line of it; each one alone is on the Debug page.");
 
             /// @note Parkour's heading in the HUD's parkour orange (CharDebugHud's kParkour).
             ImGuiMCP::Separator();
             ImGuiMCP::TextColored(ImGuiMCP::ImVec4{ 1.0f, 0.47f, 0.0f, 1.0f }, "Parkour");
-            bool launches = launch::On();
-            if (ImGuiMCP::Checkbox("Solved launches", &launches)) launch::SetOn(launches);
-            ImGuiMCP::TextDisabled("Jumps at a fence or low wall leave where their arc clears it; the stick held straight at one a moment goes over with no press, at any gait.");
-            ImGuiMCP::TextDisabled("Needs Ground States. Saved to settings.ini [Character] bSolvedLaunch.");
             bool parkour = rail::On();
             if (ImGuiMCP::Checkbox("Parkour (beams and ledges)", &parkour)) rail::SetOn(parkour);
             ImGuiMCP::TextDisabled("On a ledge: the stick goes along it, or by hand to another in reach; at the wall it climbs, away from it goes down. Jump goes up to what is over her, or leaps on; Sneak, or the left trigger with the stick away from the wall, lets go.");
-            bool over = stride::On();
-            if (ImGuiMCP::Checkbox("Runs over low things", &over)) stride::SetOn(over);
-            ImGuiMCP::TextDisabled("The stick held at what is about knee high in her way a moment, at any gait: on to it, from one to the next and off again, without losing her speed. What a step walks up is walked. Saved to [Character] bRunOver.");
             bool foot = controller::motion::FreeFoot();
             if (ImGuiMCP::Checkbox("Lands on the free foot", &foot)) controller::motion::SetFreeFoot(foot);
             ImGuiMCP::TextDisabled("A jump comes down on the other foot than it pushed off with, as a stride does. Off: whichever clip is nearest. Saved to [Character] bFreeFoot.");
@@ -267,9 +263,6 @@ namespace CB::feature::controller::config {
             float flow = rail::FlowSet();
             if (ImGuiMCP::SliderFloat("Flow", &flow, 0.0f, 1.0f, "%.2f")) rail::SetFlow(flow);
             ImGuiMCP::TextDisabled("What Jump goes for off a top or a ledge. 1: what takes her on fastest the way the stick points. 0: the next thing there is.");
-            bool trigger = careful::On();
-            if (ImGuiMCP::Checkbox("Left trigger: careful", &trigger)) careful::SetOn(trigger);
-            ImGuiMCP::TextDisabled("Left Attack held with weapons away: she walks, Jump takes the next thing there is, and pushing into an edge takes her down it. It no longer draws them. Saved to [Character] bCarefulTrigger.");
             bool chase = travel::Chase() == travel::Chasers::Everyone;
             if (ImGuiMCP::Checkbox("Everyone near comes after her (test)", &chase)) travel::SetChase(chase ? travel::Chasers::Everyone : travel::Chasers::Nobody);
             if (ImGuiMCP::Button("Everyone near to where she stands now")) travel::CallHere();
@@ -281,13 +274,6 @@ namespace CB::feature::controller::config {
             ImGuiMCP::TextDisabled("Puts them round her and has them come after her. Send them home before saving: a save keeps them.");
             ImGuiMCP::TextDisabled("%s", travel::Words().c_str());
             ImGuiMCP::TextDisabled("By the same nodes as hers, up and over things. Needs Parkour and [Character] bNpcController. Off again with every launch.");
-            bool ring = affordance::OwnOn();
-            if (ImGuiMCP::Checkbox("Affordance ring", &ring)) affordance::SetOn(ring);
-            ImGuiMCP::TextDisabled(launches ? "Runs anyway while solved launches are on. Saved to [Character] bAffordances."
-                                            : "Finds fences and tops along the predicted path. Saved to [Character] bAffordances.");
-            bool paint = affordance::PaintOn();
-            if (ImGuiMCP::Checkbox("Paint affordances", &paint)) affordance::SetPaint(paint);
-            ImGuiMCP::TextDisabled("Draws the ring's edges in orange on the debug HUD. Saved to [Character] bDebugAffordances.");
 
             bool meshEdges = mesh::On();
             if (ImGuiMCP::Checkbox("Show the mesh's own edges (test)", &meshEdges)) mesh::SetOn(meshEdges);
@@ -432,12 +418,12 @@ namespace CB::feature::controller::config {
             ImGuiMCP::TextDisabled("Tops come from the affordance ring, walls from a few rays out of each shoulder. Needs Advanced Locomotion.");
         }
 
-        /// @brief CB's camera zoom and the rule files, live; Save writes settings.ini [Camera].
+        /// @brief CB's camera zoom and the rule files, live; Save writes player.ini [Camera].
         void __stdcall RenderCamera()
         {
-            ImGuiMCP::TextWrapped("CB's camera zoom (needs bCamera). The preferred distance is where the camera sits when no camera "
+            ImGuiMCP::TextWrapped("CB's camera zoom (the Camera setting). The preferred distance is where the camera sits when no camera "
                                   "rule changes the zoom, and where it returns when one lets go. Changes apply at once; Save writes "
-                                  "settings.ini [Camera].");
+                                  "player.ini [Camera], which no update replaces.");
             ImGuiMCP::Separator();
             camera::zoom::Settings s       = camera::zoom::Current();
             bool                   changed = false;
@@ -482,7 +468,6 @@ namespace CB::feature::controller::config {
             if (ls.mode == camera::lock::Mode::CustomKey) {
                 lockEdit |= EditKey("Lock key", ls.keyboardKey, Capture::KeyboardOrMouse);
                 lockEdit |= EditKey("Lock gamepad button", ls.gamepadKey, Capture::Gamepad);
-                ImGuiMCP::TextDisabled("Needs Advanced Input (settings.ini [Input] bAdvancedInput).");
             }
             lockEdit |= ImGuiMCP::SliderInt("Max targets to blend", &ls.maxTargets, 0, 8);
             lockEdit |= ImGuiMCP::SliderFloat("Break time (s)", &ls.breakTime, 0.1f, 3.0f, "%.2f");

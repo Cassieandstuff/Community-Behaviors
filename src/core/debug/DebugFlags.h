@@ -34,6 +34,35 @@ namespace CB::core::debug {
         std::string_view help;     // one-line tooltip
     };
 
+    /// @brief What a debug list entry is (a debug.json's `kind`).
+    enum class EntryKind { drawing, text, log, tool, experiment };
+
+    /// @brief One entry of the debug list: a thing to see, read or log, or an experiment, each switchable on its own.
+    /// @note  Declared in a feature folder's debug.json and joined by cmake/DebugList.cmake into kEntries
+    ///        (DebugList.gen.h). A feature asks `On("<id>")` (core/debug/Settings.h) before it does the work.
+    struct Entry {
+        std::string_view id;      ///< "<group>.<thing>", e.g. "collision.capsule"
+        std::string_view group;   ///< the debug page's group
+        EntryKind        kind;
+        std::string_view label;
+        std::string_view help;    ///< one line
+        bool             defOn;
+        std::string_view owner;   ///< an experiment's: who decides it
+        std::string_view a, b;    ///< an experiment's two sides
+        std::string_view look;    ///< an experiment's: what to look for
+    };
+
+    /// @brief The settings.ini section every entry's key is in (its key is its id). cmake/DebugList.cmake writes the same.
+    inline constexpr std::string_view kListSection = "Debug List";
+
+    /// @brief One of the player's own keys (data/settings/player.json): kept in player.ini, which no deploy touches.
+    /// @note  `def` is the code's default; player.ini holds a key only while its value differs from it.
+    struct PlayerKey {
+        std::string_view section;
+        std::string_view key;
+        std::string_view def;
+    };
+
     // The registry. Array order == display order in the Debug tab.
     /// @note The plugin reads a flag only through FlagOn("<id>") (core/debug/Settings.h), which resolves the row's
     ///       section/key/kind/default — no reader carries its own copy of the strings.
@@ -57,63 +86,6 @@ namespace CB::core::debug {
           "Install the conditional-setdata producer/matcher "
           "engine hooks. Unproven in a shipped build and inert until conditional replacements exist; "
           "off = no engine hooks installed." },
-        { "relay_condition_trace", FlagKind::IniBool, "Debug", "bRelayConditionTrace", false, false,
-          "Game condition trace (CBGameRelayCondition)",
-          "Log each CBGameRelayCondition's first result for each character, then every change, with its expression and "
-          "the actor's form ID. Off = no logging; the conditions work either way." },
-        { "sequencer_disable", FlagKind::MarkerFile, "", "sequencer.disable", false, false,
-          "Serial animation compile",
-          "Compile native animations one at a time instead of across a worker pool — an escape hatch for "
-          "a machine that shows trouble with the parallel compile (its output is byte-identical)." },
-        { "havok_runtime", FlagKind::IniBool, "HavokRuntime", "bEnable", true, true,
-          "Havok runtime takeover",
-          "Run CB's reimplemented Havok behavior runtime in place of vanilla's (per class: [HavokRuntime] "
-          "<Class>=off, or sOnly=<Class>,...): the CB SDK compiled into the plugin." },
-        { "havok_type_registry", FlagKind::IniBool, "HavokRuntime", "bTypeRegistry", true, true,
-          "Havok type registries",
-          "Put CB's type-info, vtable-class and class-name registries in place of Havok's before the game starts it. "
-          "They forward every call to vanilla's code, log each registration and count the loaded objects each class "
-          "finishes (reported at kDataLoaded and after each game loads). Classes in sOwnTypes (default hkbClipGenerator) "
-          "get CB's copy of their vtable on every loaded and cloned object. AE only." },
-        { "animation64_readers", FlagKind::IniBool, "Animation64", "bReaders", false, false,
-          "Animation 64 readers",
-          "Run CB's own readers of the clip's binding index (clip activate/deactivate/isValid/rebind, the offset "
-          "generator's sample, the synchronized clip's sync mark and activation) from the 64-bit slot instead of the "
-          "16-bit field. Same behavior while every index fits 16 bits." },
-        { "animation64_loader", FlagKind::IniBool, "Animation64", "bLoader", false, false,
-          "Animation 64 loader + writer",
-          "Run the clip loader (AnimationFileManagerSingleton's five slots, its resolver, triple lookup and binder) and "
-          "LoadClips' index stamp from the clip's 64-bit slot, and the offset generator's loader calls with it. Same "
-          "behavior while every index fits 16 bits. AE only." },
-        { "animation64_watch", FlagKind::IniBool, "Animation64", "bReaderWatch", false, false,
-          "Animation 64 reader watch",
-          "Hardware watchpoints on the 16-bit binding index of the newest activated clips, logging each instruction that "
-          "touches it (exe = not yet converted). A debug probe: it overwrites every thread's debug registers." },
-        { "havok_activate_counter", FlagKind::IniBool, "Debug", "bHavokActivateCounter", true, true,
-          "Clip activate counter",
-          "Count hkbClipGenerator::activate calls through the Havok runtime's cell table, logging at every power "
-          "of two — the proof that features can override reimplemented Havok functions. Observes only." },
-        { "char_contact_probe", FlagKind::IniBool, "Debug", "bCharContactProbe", false, false,
-          "Player contact probe",
-          "Log the player's character-controller contacts (contact normal, hit triangle face normal, welding, and "
-          "Bethesda's constraint decision) each time the contact set changes. Observes only." },
-        { "char_support_strict", FlagKind::IniBool, "Character", "bStrictSupport", false, false,
-          "Strict ground support",
-          "Only a real supporting contact (a walkable one, or a step the controller accepted) marks a proxy character "
-          "supported; a rejected step or a wall no longer does (Jolt's ground rule). Unproven in game." },
-        { "char_stick_to_floor", FlagKind::IniBool, "Character", "bStickToFloorOnly", false, false,
-          "Stick to floor only after walking off",
-          "OnGround's unsupported down-cast (4x gravity toward a floor below) runs only right after the character "
-          "walked off support (Jolt's StickToFloor); any other unsupported OnGround goes straight to InAir. Unproven "
-          "in game." },
-        { "char_state_wrapper", FlagKind::IniBool, "Character", "bStateWrapper", false, false,
-          "Character state wrappers",
-          "Step 1 of the character controller spec: OnGround, Jumping and InAir run through CB's wrapper states, which "
-          "forward to vanilla and log that they ran for the player. Behaviour stays vanilla. Unproven in game." },
-        { "char_floor_query", FlagKind::IniBool, "Character", "bFloorQueryObserve", false, false,
-          "Floor query (observe)",
-          "Step 2 of the character controller spec: run the ray-footprint floor query for the player after vanilla's "
-          "support check and log its verdict against vanilla's. Observes only. Unproven in game." },
         { "char_ground_states", FlagKind::IniBool, "Character", "bGroundStates", false, false,
           "Ground states in charge",
           "Steps 3, 6 and 7 of the character controller spec: for the player, CB's wrapper states run Grounded / "
@@ -127,19 +99,6 @@ namespace CB::core::debug {
           "momentum kept) plus a full-height push off the ground: straight up running uphill, along the ground's "
           "normal running downhill (as Sonic jumps); walking off meanwhile launches at once. Requires bStateWrapper. "
           "Unproven in game." },
-        { "char_turn_solve", FlagKind::IniBool, "Character", "bTurnSolve", false, false,
-          "Turn solve",
-          "Moving, the velocity turns toward the stick by one unwrapped error (stick and camera together) instead of the "
-          "carve's way-round latch and cone: a spin still circles, a camera turned against a held thumb turns the "
-          "character the camera's way. It pivots when braking through beats arcing round by 0.05 s, once the "
-          "stick has settled. Unproven in game." },
-        { "char_solved_launch", FlagKind::IniBool, "Character", "bSolvedLaunch", false, false,
-          "Solved launches",
-          "For the player under bGroundStates: running at a fence or a low wall the jump can clear, the jump leaves at the "
-          "spot and speed whose arc clears the top by fLaunchClearance (default 6 units): a press up to fJumpWindup early "
-          "is held for that spot. With the stick held straight at one for a moment, at any gait, she vaults it with no press, up to "
-          "100 units high (fLaunchAutoSpeed=0 = never); what her step height walks up is never vaulted. Nothing taller is touched. "
-          "Unproven in game." },
         { "char_parkour", FlagKind::IniBool, "Character", "bParkour", true, true,
           "Parkour (beams)",
           "For the player under bGroundStates: on a top too thin to walk about on (a fence, a beam, a post) she moves along "
@@ -148,31 +107,15 @@ namespace CB::core::debug {
           "any gait, but never onto what her step height walks up. Holding Left Attack (bCarefulTrigger) and pushing off a side or "
           "an end takes her down it; on a ledge, with the stick away from the wall, it lets go. Runs the affordance ring. "
           "Unproven in game." },
-        { "char_careful", FlagKind::IniBool, "Character", "bCarefulTrigger", true, false,
-          "Left trigger: careful",
-          "For the player with her weapons away: holding Left Attack she walks, and a press of Jump off a top or a ledge takes the next "
-          "thing there is, not the leap that carries her on fastest. Pushing into an edge with it held takes her down it (to a hang "
-          "where the fall is long); on a ledge, with the stick away from the wall, she lets go. Left Attack no longer draws the "
-          "weapons then; Ready Weapon does." },
         { "char_free_foot", FlagKind::IniBool, "Character", "bFreeFoot", true, false,
           "Parkour: lands on the free foot",
           "A jump comes down on the other foot than it pushed off with, as a stride does: the pose search is told when a foot is to come down, and "
           "which. Needs an Advanced Locomotion with contact channels. Unproven in game." },
-        { "char_run_over", FlagKind::IniBool, "Character", "bRunOver", true, false,
-          "Parkour: runs over low things",
-          "For the player under bParkour: with the stick held at a low top in her way for a moment, at any gait, she goes on to it by herself "
-          "(a rock, a low fence, up to about knee high), on from one to the next, and off again with the speed she had. What her step height "
-          "walks up (a kerb) is walked, never strided on to. Unproven in game." },
         { "char_through", FlagKind::IniBool, "Character", "bThrough", true, false,
           "Parkour: through openings",
           "For the player under bParkour: running straight at an opening she is too tall for, over an edge at her waist (a market stall, a "
           "window), with the stick held at it for a moment, she rolls through it and drops off the far side. Any gait from a run. "
           "Unproven in game." },
-        { "char_npc_pursuit", FlagKind::IniBool, "Character", "bNpcPursuit", true, false,
-          "NPCs follow their paths",
-          "A managed NPC walking its path heads for a point ahead along it, further the faster it goes, and slows before a bend for what "
-          "the bend lets its body take, rather than straight at the path's next point (which its acceleration carried it past: the drunken "
-          "walk). Off: the engine's own aim. Unproven in game." },
         { "char_hang_graph", FlagKind::IniBool, "Character", "bHangByGraph", true, false,
           "Parkour: her hang through the graph",
           "For the player under bParkour: her catch, her hang and going along a hold play through Advanced Locomotion's step states "
@@ -182,38 +125,12 @@ namespace CB::core::debug {
           "Parkour: leaps on by herself",
           "For the player under bParkour: hanging from a hold with the stick held on where no hand gets any further, she leaps to the "
           "next hold that way as if Jump were pressed. Off, each leap takes a press. Unproven in game." },
-        { "char_affordances", FlagKind::IniBool, "Character", "bAffordances", false, false,
-          "Affordance ring",
-          "For the player: what the world offers near the predicted path (fences and tops, each a ledge's whole front "
-          "edge), found by one traversal check a physics step along the path's legs in turn, kept while it is confirmed "
-          "and near. On with bSolvedLaunch too, whose probe adds to it. Nothing reads it yet but the HUD." },
-        { "char_debug_affordances", FlagKind::IniBool, "Character", "bDebugAffordances", false, false,
-          "Paint affordances",
-          "With bDebugHud: every record in the affordance ring painted orange (its front edge, rails back across its "
-          "top, a fence's back edge), fading as it goes unconfirmed." },
-        { "char_planes", FlagKind::IniBool, "Character", "bPlanes", false, false,
-          "Constraint planes",
-          "Step 4 of the character controller spec: for the player, the proxy's constraint planes follow the spec's "
-          "edge rule and plane parameters instead of Bethesda's per-contact step and wall tests. Unproven in game." },
-        { "char_step_query", FlagKind::IniBool, "Character", "bStepQuery", false, false,
-          "Step query",
-          "Step 5 of the character controller spec: for the player, an up-forward-down sweep steps over obstacles "
-          "within step height when the slide falls short. Unproven in game." },
-        { "char_pogo", FlagKind::IniBool, "Character", "bPogo", false, false,
-          "Floating hull (pogo)",
-          "For the player (and the ridden horse) under bGroundStates: the collision hull floats one step height above "
-          "the feet, and a spring (3 Hz, damping 0.8, Box3D's dynamic mover) holds the feet on the floor the rays find "
-          "under them, so stairs, kerbs and drops within step height are ridden smoothly instead of snapped; it replaces "
-          "the step query and stick-to-floor. The floor is the one under the hull's axis while it is walkable, else the "
-          "walkable ray nearest the feet (ledges, rails). A capsule hull keeps its top: its bottom moves up, and its "
-          "height and radius come from the character file (characterControllerInfo) when it states them; any other hull "
-          "(the horse's) floats whole, its top rising too. Unproven in game." },
         { "adv_input", FlagKind::IniBool, "Input", "bAdvancedInput", false, false,
           "Advanced Input",
           "CB reads every input event before the game does (the dispatch in PollInputDevices) into its own buffer: "
           "each button's press/release times and the sticks and mouse over the last frames, for CB's controller to "
           "query. Passes every event on to the game unchanged. AE only. Unproven in game." },
-        { "adv_dodge", FlagKind::IniBool, "Dodge", "bAdvancedDodge", false, false,
+        { "adv_dodge", FlagKind::IniBool, "Dodge", "bAdvancedDodge", true, true,
           "Advanced Dodge",
           "The player dodges on CB's input: a tap of Sprint (hold to sprint), a key of its own, or a double tap of a "
           "direction ([Dodge] iTrigger 0/1/2, set in SKSE Menu Framework > Community Behaviors > Advanced Dodge). The "
@@ -222,11 +139,7 @@ namespace CB::core::debug {
           "AD_Dodge with AD_Direction (int, 0 = N, 1-8 = F, FR, R, BR, B, BL, L, FL) and AD_Angle (degrees clockwise "
           "from the facing); it waits while the graph's AD_IsDodging is true. Nothing plays until a graph answers "
           "AD_Dodge. Needs bAdvancedInput; the sprint tap needs bMovementModel. AE only. Unproven in game." },
-        { "shout_movement", FlagKind::IniBool, "Shouts", "bShoutMovement", false, false,
-          "Shouts in movement",
-          "The switch for every shout use in CB's movement (the charge jump today); each use has its own switch too. "
-          "Unproven in game." },
-        { "shout_charge_jump", FlagKind::IniBool, "Shouts", "bChargeJump", false, false,
+        { "shout_charge_jump", FlagKind::IniBool, "Shouts", "bChargeJump", true, true,
           "Whirlwind Sprint charge jump",
           "For the player under bGroundStates and bShoutMovement: landing with Jump held, and holding it "
           "fChargeJumpDelay seconds more (default 3), charges a launch straight up, "
@@ -240,7 +153,7 @@ namespace CB::core::debug {
           "fJumpTimeToApex, fJumpVelocityZ and the events JumpChargeStart / Lock / Launch / Cancel / Apex; the charge "
           "plays on the shout layer (iCBShout 1, fShoutUpper and fShoutLegs eased over fShoutBlendTime). The player "
           "says vanilla's own lines: Wuld as the charge starts, Nah or Nah Kest at the launch. Unproven in game." },
-        { "thuum_pool", FlagKind::IniBool, "Shouts", "bThuumPool", false, false,
+        { "thuum_pool", FlagKind::IniBool, "Shouts", "bThuumPool", true, true,
           "Thu'um pool",
           "Under bShoutMovement: vanilla's shout cooldown becomes a pool. Each shout adds its cooldown to a debt "
           "instead of replacing the timer, and you may shout while the debt is under the pool's capacity: "
@@ -250,32 +163,13 @@ namespace CB::core::debug {
           "until it is full; an emptied pool stays empty fThuumDepletedHold seconds first. The compass's shout meter "
           "shows what is left. A charge jump's launch adds the cooldown of the words it reached. The pool is full "
           "after a load. Unproven in game." },
-        { "camera_rules", FlagKind::IniBool, "Camera", "bCameraRules", true, true,
-          "Camera rules",
-          "The rule files in SKSE/Plugins/Community Behaviors/Camera/*.json reshape CB's camera while their Animation Relay "
-          "condition holds: CB's zoom (its range scaled, capped or remapped, a preferred distance to head for), the field of view, the "
-          "shoulder offset and the anchor's lag, eased in and out. Inert with no rule "
-          "files. Needs bCamera. Unproven in game." },
-        { "camera_collide_thin", FlagKind::IniBool, "Camera", "bCollideThinObjects", false, false,
-          "Camera: thin objects block",
-          "Trees, poles and other thin objects pull the camera in like walls. Off, the camera passes them and only "
-          "reacts when it would end up inside one. Needs bCamera. Unproven in game." },
-        { "camera_no_probes", FlagKind::IniBool, "Camera", "bNoProbes", false, false,
-          "Camera: no soft probes",
-          "Turns off the four probes that push the camera away from nearby surfaces and slow the boom before contact, "
-          "leaving only the hard sweep. Needs bCamera. Unproven in game." },
-        { "camera", FlagKind::IniBool, "Camera", "bEnable", false, false,
+        { "camera", FlagKind::IniBool, "Camera", "bEnable", true, true,
           "CB camera",
           "CB drives the third-person camera: it keeps its own world yaw and pitch, so the body never snaps to the "
           "camera and turning the body never swings the camera; it follows a damped anchor (the player plus the "
           "Camera3rd bone's height) with vanilla's shoulder offsets, zoom and pitch zoom, then its own collision. "
           "Off while True Directional Movement or SmoothCam is loaded (they drive the same camera). Mounts, first person, killcams "
           "and furniture stay vanilla. SE and AE. Unproven in game." },
-        { "physics_doors", FlagKind::IniBool, "Doors", "bPhysicsTest", false, false,
-          "Physics door test",
-          "Test: the farmhouse door (Sleeping Giant Inn, most Jarls' longhouses) is a simulated body on a hinge instead "
-          "of an animation. Opening it swings it by a motor, walking into it pushes it, closing it latches it shut. It "
-          "makes no sound: vanilla's door sounds play from the animation. Needs a full restart. AE only. Unproven in game." },
         { "char_movement_model", FlagKind::IniBool, "Character", "bMovementModel", false, false,
           "Movement model (GASP)",
           "The player moves like Unreal's Game Animation Sample character: the velocity accelerates toward the stick "
@@ -291,6 +185,10 @@ namespace CB::core::debug {
           "bAnimationDriven, bSpeedSynced and bIsSynced. Every frame it writes the stick into the player's graph: "
           "iCB_StickDirection (degrees clockwise from the facing, 0-359) and iCB_StickIntensity (0-100). Needs bCamera (in third person); off without it. AE only. "
           "Unproven in game." },
+        { "door_handles", FlagKind::IniBool, "Doors", "bDrawHandles", false, false,
+          "Door handles",
+          "Drawing: on each physics test door (bPhysicsTest), its handles as green rings, its hinge axis as an amber "
+          "line, and its angle against the hinge's limit. Needs a full restart." },
         { "horse_movement_model", FlagKind::IniBool, "Character", "bHorseMovementModel", false, false,
           "Horse movement model",
           "The horse the player rides moves with the player's movement model and the horse's own numbers (900 units/s2 "
@@ -304,26 +202,6 @@ namespace CB::core::debug {
           "holds walk, a half push trot. With bHorseProxyController on too, the horse jumps the moment you press (the "
           "jump clip's own later launch is dropped). Vanilla while mounting, dismounting, rearing or staggering, in dialogue, and "
           "while CB's camera does not drive the view (so needs bCamera with its mounted view). AE only. Unproven in game." },
-        { "char_swim_component", FlagKind::IniBool, "Character", "bSwimComponent", false, false,
-          "Swim component",
-          "While the player or the ridden horse swims (vanilla's swimming state), the movement model eases for water: "
-          "half the acceleration and braking, 60% of the friction, a 1.5x slower body turn, and no grip limit or dig-in "
-          "turns. The player may dive, the horse swims at the surface (as in vanilla, which still moves both vertically). "
-          "Needs bMovementModel or bHorseMovementModel. Unproven in game." },
-        { "char_move_rules", FlagKind::IniBool, "Character", "bMovementRules", true, true,
-          "Movement rules",
-          "The rule files in SKSE/Plugins/Community Behaviors/Movement/*.json change how the player moves while their "
-          "Animation Relay condition holds: speed scales and caps, the fastest gait, acceleration, friction, braking, turn "
-          "rate, the slope's pull, motion-matching tags and graph variables, eased in and out. Inert with no rule files. "
-          "Needs bMovementModel. Unproven in game." },
-        { "horse_proxy_controller", FlagKind::IniBool, "Character", "bHorseProxyController", false, false,
-          "Horses on the proxy controller",
-          "Every mountable race (the horse or mount keyword, flying races excepted) is built on the player's kind of "
-          "character controller, the proxy, instead of the rigid body. Applies to every horse, NPC horses too (they run "
-          "vanilla's proxy logic). With bHorseMovementModel on as well, the horse you ride runs CB's ground layer under "
-          "the player's flags (bStateWrapper, bGroundStates, bPlanes, bStepQuery): its footing is checked under its front "
-          "and hind hooves (grounded when both stand; one end on ground holds it), and it walks up to 55 deg (the "
-          "player 47). Read once as the game starts: changing it needs a restart. Unproven in game." },
         { "npc_controller", FlagKind::IniBool, "Character", "bNpcController", false, false,
           "Human NPCs on the Advanced Controller",
           "Every race with the NPC keyword is built on the proxy controller, and each NPC in high process runs the player's "
@@ -331,31 +209,6 @@ namespace CB::core::debug {
           "bMotionMatching on, those whose graph has the add-on also motion match, and the AI's canned turns at the start "
           "and end of a path stay out of their way. Creatures stay vanilla. Read once as the "
           "game starts: changing it needs a restart. An experiment: costly, and unproven in game." },
-        { "char_sprint_free_out_of_combat", FlagKind::IniBool, "Character", "bSprintNoDrainOutOfCombat", true, true,
-          "Free sprinting out of combat",
-          "The player's sprint costs no stamina while out of combat; in combat it drains as vanilla's. Followers are "
-          "unaffected. AE only. Unproven in game." },
-        { "char_debug_hud", FlagKind::IniBool, "Character", "bDebugHud", false, false,
-          "Character debug HUD",
-          "Draws the player's controller state over the game: the collision shape's capsules (cyan; its box when part of "
-          "it is no capsule), the floor-query rays (green walkable, red steep or "
-          "wall, grey miss), under bPogo the pogo spring from the floating hull down to the floor it stands on (green "
-          "pushing up, blue pulling down, grey at rest; a white cross at the feet), the output, desired and slide (orange) velocity arrows, the stick's direction (yellow arrowhead) and the "
-          "body's facing (white tick) on the ring (needs bMovementModel), the ring and predicted path shaded by support (green "
-          "holds, orange slides, blue airborne), falls "
-          "and jumps included (needs bPredictorObserve), and a text panel (mode, verdict, timers, the movement model's "
-          "speed and cap, the sprint state, iState). Hidden while the game is paused." },
-        { "char_predictor", FlagKind::IniBool, "Character", "bPredictorObserve", false, false,
-          "Trajectory predictor (observe)",
-          "Step 8 of the character controller spec: predict the player's trajectory (1 s ahead) every step and log "
-          "its error against where the player actually went. Under bMovementModel it runs the movement model itself "
-          "from the player's current velocity and facing, the stick held; walking off a ledge or jumping predicts the fall and where it "
-          "lands. Observes only. Unproven in game." },
-        { "char_load_report", FlagKind::IniBool, "Debug", "bLoadReport", true, true,
-          "Controller load report",
-          "Every 30 s, log the frame time beside what the Advanced Controller did per frame: player and NPC trajectory "
-          "predictions and the time they took, floor rays and shape sweeps, and how many NPCs it manages. With bTracy, the same "
-          "numbers plot every frame. Off = no present hook of its own." },
         { "char_motion_matching", FlagKind::IniBool, "Character", "bMotionMatching", false, false,
           "Motion matching (prototype)",
           "Needs the Motion Matching add-on (Motion Matching.hky, the clips, and Motion Matching Wiring.hky, which switches "
@@ -379,54 +232,8 @@ namespace CB::core::debug {
           "matches on (the feature channels' bone sets: the feet and the pelvis) and every bone up their parent chains in "
           "0.3 of the time, the rest in all of it. A pick's stretch of motion stays banned for MM_ReselectTime seconds (default 0.3). Without "
           "the add-on it does nothing. Prototype." },
-        { "foot_ik", FlagKind::IniBool, "FootIk", "bEnable", false, false,
-          "FABRIK foot IK",
-          "CB's foot IK: every character with foot IK data (creatures and people) runs CB's driver. Vanilla still finds "
-          "each foot's ground target, rolls the foot to it and sinks the whole body; CB bends the legs and the spine (the "
-          "three pieces below, each on unless turned off). Logs once per creature the chains and one frame's ankle "
-          "targets. Unproven in game." },
-        { "foot_ik_legs", FlagKind::IniBool, "FootIk", "bLegs", true, true,
-          "Foot IK: FABRIK legs",
-          "With bEnable: each leg bends with FABRIK over its whole chain (a horse's shoulder blade or femur down to the "
-          "hoof), every joint hinging the way the animation bends it and never through straight, the knee one way within "
-          "the data's range. Off = vanilla's two-joint bend (and no spine bend, which needs these legs)." },
-        { "foot_ik_body", FlagKind::IniBool, "FootIk", "bBody", true, true,
-          "Foot IK: spine bend",
-          "With bEnable and bLegs: a creature with a hind and a fore anchor (a horse's pelvis and ribcage) bends its spine "
-          "so the fore end rises or drops by what its legs ask beyond the hind end's; each spine joint folds at most 10 "
-          "degrees past the animation. Vanilla's sink keeps the whole body's height. Off = the spine as animated." },
-        { "foot_ik_tilt", FlagKind::IniBool, "FootIk", "bTilt", true, true,
-          "Foot IK: ground tilt",
-          "With bEnable: a creature with a hind and a fore anchor tilts toward the slope between its hind and fore hooves "
-          "at the graph's align gain (through vanilla's channel into the controller's pitch). Off = vanilla's tilt." },
-        { "hand_ik", FlagKind::IniBool, "HandIk", "bEnable", false, false,
-          "Hand IK and root docking",
-          "CBHandIkModifier: each enabled hand reaches for its bound target, its arm (the character data's "
-          "handIkDriverInfo: shoulder, elbow, wrist) solved with FABRIK after foot IK, fading in and out; with a "
-          "dockWeight the root also travels over dockDuration so the hands land, while the graph drives the actor "
-          "(bAnimationDriven / bIsSynced). Characters without foot IK data get no arm solve yet. Logs each character's "
-          "arms once. Off = the modifier does nothing. Unproven in game." },
-        { "runtime_trace", FlagKind::IniBool, "Debug", "bRuntimeTrace", false, false,
-          "Runtime graph-variable trace",
-          "Log live behavior-graph variable values (the classes/vars a debug/*.yaml probe names via its "
-          "watch: list) per-frame ON CHANGE to a greppable file." },
-        { "float_slots", FlagKind::IniBool, "Debug", "bFloatSlots", false, false,
-          "Animation float slots",
-          "Log every float slot of the player's skeleton (its name and value, - when no clip writes it) when one changes, "
-          "at most four times a second. Third person only." },
-        { "hitch_watch", FlagKind::IniBool, "Debug", "bHitchWatch", true, true,
-          "Hitch watch",
-          "Times every hook subscriber and the background workers. Once a second in which a frame took over 50 ms, the log names "
-          "what the plugin spent and by whom; once a minute, what it spent in all. Off = nothing timed." },
-        { "tracy", FlagKind::IniBool, "Debug", "bTracy", false, false,
-          "Tracy profiler",
-          "Start the Tracy profiler client built into the plugin: zones on every hook subscriber, the warm-up and motion "
-          "matching, plots, and a frame mark per present. It records only while a Tracy 0.13.1 viewer on this machine is "
-          "connected. Off = no profiler thread and no socket." },
-        { "ui_test_modal", FlagKind::IniBool, "Debug", "bUiTestModal", false, false,
-          "UI test prompt",
-          "Show a Yes/No prompt over the game at start-up (AE only): the game gets no input and a cursor is drawn until it "
-          "is answered. Enter and Escape answer No. For trying the UI host's input path. Off = nothing shown." },
     });
 
 }  // namespace CB::core::debug
+
+#include "core/debug/DebugList.gen.h"   // kEntries: every src/**/debug.json (cmake/DebugList.cmake)
