@@ -457,7 +457,18 @@ namespace CB::feature::controller::cells {
             m.vertices.reserve(nav->vertices.size());
             for (const RE::BSNavmeshVertex& v : nav->vertices) m.vertices.push_back({ v.location.x, v.location.y, v.location.z });
             m.triangles.reserve(nav->triangles.size());
-            for (const RE::BSNavmeshTriangle& t : nav->triangles) m.triangles.push_back({ { t.vertices[0], t.vertices[1], t.vertices[2] }, t.triangleFlags.underlying() });
+            /// @note An edge's link bit stays only for a walking join, the game's edge link of kind portal (to another navmesh): a ledge
+            ///       or an enable-disable portal is no floor to walk on. With the bit set, the edge's neighbour slot is the link's index.
+            for (const RE::BSNavmeshTriangle& t : nav->triangles) {
+                std::uint16_t flags = t.triangleFlags.underlying();
+                for (int e = 0; e < 3; ++e) {
+                    const std::uint16_t bit = static_cast<std::uint16_t>(1u << e);
+                    if (!(flags & bit)) continue;
+                    const std::uint16_t at = t.triangles[e];
+                    if (at >= nav->extraEdgeInfo.size() || nav->extraEdgeInfo[at].type.get() != RE::EDGE_EXTRA_INFO_TYPE::kPortal) flags &= static_cast<std::uint16_t>(~bit);
+                }
+                m.triangles.push_back({ { t.vertices[0], t.vertices[1], t.vertices[2] }, flags });
+            }
             out.meshes.push_back(std::move(m));
         }
         return out;
