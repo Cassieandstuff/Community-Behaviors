@@ -37,4 +37,9 @@ namespace CB::feature::controller::itemreach {
     ///        it (by 1 - weight squared): the touch and the hand's own track then never reach what they are asked for. Any thread.
     bool Busy();
 
+    /// @brief Whether a pickup has her or either of her arms: from the press until the last hand is back from behind her hip. Nothing else may take an
+    ///        arm off what it holds then, the other one included: on a ledge she would have neither on it. Any thread.
+    /// @note  Longer than Busy at both ends: a stick pushed as she rises ends the pickup, and the hand is on its way to her hip for 0.8 s yet.
+    bool Claims();
+
 }  // namespace CB::feature::controller::itemreach

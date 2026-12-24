@@ -308,6 +308,9 @@ namespace CB::feature::controller::itemreach {
 
         /// @brief The phase, for who only wants to know whether there is anything to do.
         std::atomic<Phase> g_phase{ Phase::Idle };
+        /// @brief Whether a pickup had her or an arm at the end of the last Tick (Claims).
+        /// @note  The phase is in it too: it goes Idle a moment before the hand it leaves on its way is stated.
+        std::atomic<bool> g_claims{ false };
 
         /// @brief The presses not taken yet, the first one in hand. Main thread only.
         struct Queue {
@@ -967,6 +970,8 @@ namespace CB::feature::controller::itemreach {
             if (b.hand != lc::Hand::None)
                 if (const float weight = Lingers(b.hand, now); weight > 0.0f) aim[static_cast<std::size_t>(b.hand)] = { b.at, weight };
             if (r.active) aim[static_cast<std::size_t>(r.hand)] = { r.at, Outward(r, now) };
+            g_claims.store(g_phase.load(std::memory_order_acquire) != Phase::Idle || r.active || Stows()[0].on || Stows()[1].on || Lingers(b.hand, now) > 0.0f,
+                           std::memory_order_release);
             HandOut&         o = Out();
             std::scoped_lock lock(o.lock);
             o.hand = aim;
@@ -1063,6 +1068,8 @@ namespace CB::feature::controller::itemreach {
         const Phase phase = g_phase.load(std::memory_order_acquire);
         return phase == Phase::Frees || phase == Phase::Reaches || phase == Phase::Rises;
     }
+
+    bool Claims() { return g_phase.load(std::memory_order_acquire) != Phase::Idle || g_claims.load(std::memory_order_acquire); }
 
     void Hands(std::array<hky::locomotion::HandAnswer, 2>& hand)
     {
