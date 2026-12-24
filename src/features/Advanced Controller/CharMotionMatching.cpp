@@ -1784,6 +1784,8 @@ namespace CB::feature {
                 TellOrder(s, *at, timestep, ranOn);
             }
         request.asks = AsksOf(actor, s.hears);
+        if (ch::GroundNote note; isPlayer && !s.part && ch::takeoff::Pending())
+            if (const auto* cc = actor->GetCharController(); cc && ch::PublishedGroundNote(*reinterpret_cast<const ::bhkCharacterController*>(cc), note)) request.pushOffIn = note.jumpIn;
         ps::MatchStep step = s.matcher.Update(db, request, timestep);
         if (const ps::EventAnswer& t = step.taken; t.id) {
             const auto h = std::find_if(s.hears.begin(), s.hears.end(), [&](const Hears& x) { return x.event == t.event; });
@@ -1879,6 +1881,8 @@ namespace CB::feature {
             if (gen != 0 && s.windupClipGen == gen && step.nextClip >= 0 && step.nextClip < static_cast<int>(db.clips.size())) {
                 const Clip& c = db.clips[step.nextClip];
                 if (c.takeoff < 0.0f || step.nextTime >= c.takeoff) ch::takeoff::Ready(gen);
+                /// @note One frame less: the clip shows this speed in the next.
+                else if (request.pushOffIn >= 0.0f) request.rate = ps::PushOffRate(c, step.nextTime, request.pushOffIn - timestep);
             }
         }
         /// @note Every switch hands the blend its time, as GASP's Get_MMBlendTime picks it at the search; a new child blends
