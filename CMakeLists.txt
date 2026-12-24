@@ -69,7 +69,7 @@ set(HKY_BUILD_TESTS ${CB_BUILD_HKY_TESTS} CACHE BOOL "Build HKY-SDK's tests" FOR
 set(HKY_BUILD_NAV ON CACHE BOOL "Build hky::nav, navmeshes over Recast & Detour" FORCE)
 FetchContent_Declare(HKY-SDK
     GIT_REPOSITORY https://github.com/Cassieandstuff/HKY-SDK.git
-    GIT_TAG        f23dd1db5cc76a22297e4bf5159e51b29d669798)
+    GIT_TAG        16da01e0f988b84e317b0b32579c11b14280804d)
 FetchContent_MakeAvailable(HKY-SDK)
 get_property(HKY_SCHEMA_DIR GLOBAL PROPERTY HKY_SCHEMA_SOURCE_DIR)
 
