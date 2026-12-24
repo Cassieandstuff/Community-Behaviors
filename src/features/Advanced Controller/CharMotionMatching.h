@@ -43,6 +43,11 @@ namespace CB::feature::controller::motion {
     bool FreeFoot();
     void SetFreeFoot(bool on);
 
+    /// @brief How far a move's clip may be played off its own pace and way before the log says a clip is missing: everyone's, for the session.
+    /// @note  Thread-safe.
+    hky::locomotion::GapLimits GapLimits();
+    void SetGapLimits(const hky::locomotion::GapLimits& limits);
+
     /// @brief `actor`'s latest query, which its graph's query object is filled from (CharPoseQuery.h).
     /// @note  Called by the predictor each step.
     void Publish(RE::FormID actor, const Query& q);

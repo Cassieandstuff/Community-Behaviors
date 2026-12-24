@@ -301,6 +301,17 @@ namespace CB::feature::controller::config {
             if (ImGuiMCP::SliderFloat("How far she can leap to a place (times now)", &reach, 1.0f, 2.0f, "%.2f")) rail::SetLeapReach(reach);
             ImGuiMCP::TextDisabled("1: her own speed and jump, as before. Above it Jump reaches further, with as much more push as the place needs. Not higher up. For this session.");
 
+            ImGuiMCP::Separator();
+            {
+                auto gap  = controller::motion::GapLimits();
+                bool edit = ImGuiMCP::SliderFloat("A move with no clip that fits: played this much slower at most (times)", &gap.slowest, 0.5f, 1.0f, "%.2f");
+                edit |= ImGuiMCP::SliderFloat("... and this much faster (times)", &gap.fastest, 1.0f, 2.0f, "%.2f");
+                edit |= ImGuiMCP::SliderFloat("... the log says a clip is missing past (units off its way)", &gap.travel, 0.0f, 200.0f, "%.0f");
+                edit |= ImGuiMCP::SliderAngle("... or past (turned from its way)", &gap.bend, 0.0f, 90.0f, "%.0f deg");
+                if (edit) controller::motion::SetGapLimits(gap);
+            }
+            ImGuiMCP::TextDisabled("She always goes. Past these she only goes faster than the clip. For this session.");
+
             /// @note The graph's own variables (0_master's two CBRootOffsetControlsModifiers, and the pose search node's), written for the session.
             ImGuiMCP::Separator();
             ImGuiMCP::TextColored(ImGuiMCP::ImVec4{ 1.0f, 0.47f, 0.0f, 1.0f }, "Root offset");

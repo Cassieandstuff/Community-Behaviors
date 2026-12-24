@@ -1197,8 +1197,27 @@ namespace CB::feature {
             static std::atomic<bool> on{ core::debug::FlagOn("char_free_foot") };
             return on;
         }
+        struct Gap {
+            std::mutex    lock;
+            ps::GapLimits limits;
+        };
+        Gap& GapOf()
+        {
+            static Gap* gap = new Gap;
+            return *gap;
+        }
     }
     bool controller::motion::FreeFoot() { return FreeFootFlag().load(std::memory_order_relaxed); }
+    ps::GapLimits controller::motion::GapLimits()
+    {
+        std::scoped_lock held(GapOf().lock);
+        return GapOf().limits;
+    }
+    void controller::motion::SetGapLimits(const ps::GapLimits& limits)
+    {
+        std::scoped_lock held(GapOf().lock);
+        GapOf().limits = limits;
+    }
     void controller::motion::SetFreeFoot(bool on)
     {
         if (FreeFootFlag().exchange(on, std::memory_order_relaxed) == on) return;
@@ -1682,6 +1701,7 @@ namespace CB::feature {
         /// @note Her path as it is, not aimed from the drawn root: what that adds comes after (CoveringRate).
         /// @note A move an event started goes at its own pace: neither her path nor her speed is what it is for.
         const bool moving = s.matcher.Move().id != 0;
+        if (moving && !s.part) request.rate = s.matcher.Move().RateAt(s.playingTime);
         if (s.speedBound && !moving)
             request.rate = asking ? ps::PathRate(db, s.playingClip, s.playingTime, asking->path, s.rate, s.rateVelocity, timestep)
                                   : ps::NodeRate(db, s.playingClip, s.playingTime, node.m_speed, s.rate, s.rateVelocity, timestep);
@@ -1788,6 +1808,7 @@ namespace CB::feature {
                 TellOrder(s, *at, timestep, ranOn);
             }
         request.asks = AsksOf(actor, s.hears);
+        if (!request.asks.empty()) request.gap = ch::motion::GapLimits();
         if (ch::GroundNote note; isPlayer && !s.part && ch::takeoff::Pending())
             if (const auto* cc = actor->GetCharController(); cc && ch::PublishedGroundNote(*reinterpret_cast<const ::bhkCharacterController*>(cc), note)) request.pushOffIn = note.jumpIn;
         ps::MatchStep step = s.matcher.Update(db, request, timestep);
@@ -1798,7 +1819,17 @@ namespace CB::feature {
                 LOG_INFO("motion matching: '{}' of {} -> clip {} '{}' from {:.2f} s to {:.2f} s, ends {:.0f} short (right {:.0f}, ahead {:.0f}, up {:.0f}, turn {:.0f} deg)",
                          db.events[static_cast<std::size_t>(t.event)].name, actor->GetName(), t.clip, db.clips[static_cast<std::size_t>(t.clip)].name, t.from, t.over, t.gap, t.miss.right,
                          t.miss.ahead, t.miss.up, t.miss.turn * 57.29578f);
+            if (t.fit.Shows(request.gap)) {
+                static std::atomic<int> missing{ 0 };
+                if (missing.fetch_add(1, std::memory_order_relaxed) < 200)
+                    LOG_INFO("motion matching: no clip fits '{}' to {:.0f} right, {:.0f} ahead, {:.0f} up. The nearest, '{}', is carried {:.0f} off its way, turned {:.0f} deg, at x{:.2f} of its speed",
+                             db.events[static_cast<std::size_t>(t.event)].name, t.place.right, t.place.ahead, t.place.up, db.clips[static_cast<std::size_t>(t.clip)].name, t.fit.gap,
+                             t.fit.bend * 57.29578f, t.fit.speed);
+            }
         }
+        /// @note What it plays from now: a move taken on this update has its pace at once, and one that is over none.
+        if (!s.part && s.matcher.Move().id != 0) request.rate = s.matcher.Move().RateAt(step.nextTime);
+        else if (moving && !s.part) request.rate = 1.0f;
         /// @note The wall node's every step, for the player, while its clips do not show in game (2026-12-19): asked or not, searched or not,
         ///       what won, what plays, and the curves it was given. Temporary.
         if (isPlayer && std::any_of(db.databases.begin(), db.databases.end(), [](const ps::PoseDatabase& d) { return d.name == "WR_Run"; })) {
