@@ -104,7 +104,7 @@ namespace CB::feature::controller::wall {
         s.standing     = true;
         in.turnInPlace = true;
         in.stickX = -s.nx, in.stickY = -s.ny;
-        in.carve = false, in.carveDir = 0, in.stickRate = 0.0f, in.snap = false;
+        in.carve = false, in.stickRate = 0.0f, in.snap = false;
     }
 
 }  // namespace CB::feature::controller::wall

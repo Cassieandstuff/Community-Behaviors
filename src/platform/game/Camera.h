@@ -18,4 +18,8 @@ namespace CB::platform::game {
     ///        and fades the player or the actor the camera sits in when `fade`.
     bool PlayerCamera_ApplyCameraCaster(RE::PlayerCamera* camera, RE::NiPoint3* position, bool fade);
 
+    /// @brief Queues a HUD message to the HUD menu: `show` pushes the HUD mode named `message` ("HorseMode", ...), false
+    ///        pops it. Vanilla's mount camera pushes "HorseMode" on entry and pops it on exit.
+    void HUDData_GenerateHUDMessage(const char* message, bool show);
+
 }  // namespace CB::platform::game

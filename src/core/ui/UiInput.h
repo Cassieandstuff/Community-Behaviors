@@ -24,7 +24,7 @@ namespace CB::core::ui {
     /// @return false (and logs) once InstallInput has run: `fn` will never run.
     bool AfterInputDispatch(void (*fn)(), const char* who, std::string_view flag = {});
 
-    /// @brief Joins MASHER: the UI host's taker, Advanced Input's buffer when bAdvancedInput is on, and the
+    /// @brief Joins MASHER: the UI host's taker, Advanced Input's buffer, and the
     ///        AfterInputDispatch subscribers.
     /// @pre   SKSEPluginLoad, once, after the compatibility preflight (it reads flags).
     void InstallInput();

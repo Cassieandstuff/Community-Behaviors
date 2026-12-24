@@ -9,7 +9,7 @@
 
 /// @file
 /// @brief CB's profiling macros over the Tracy client built into the plugin (CMakeLists.txt: tracy_client, v0.13.1).
-/// @note  Off unless settings.ini [Debug] bTracy=true. On, Start() runs the profiler and a Tracy 0.13.1 viewer on this
+/// @note  Off unless the debug list entry tools.tracy is on. On, Start() runs the profiler and a Tracy 0.13.1 viewer on this
 ///        machine records while it is connected. Off, each macro costs one relaxed load and a branch.
 /// @warning The client is built with TRACY_MANUAL_LIFETIME: a Tracy call before StartupProfiler reaches a profiler that
 ///          does not exist. Use these macros, which test On() first, never Tracy's own.
@@ -30,7 +30,7 @@ namespace CB::platform::profile {
     /// @brief Whether the profiler runs.
     [[nodiscard]] inline bool On() noexcept { return detail::g_on.load(std::memory_order_relaxed); }
 
-    /// @brief Starts the profiler when [Debug] bTracy is on; otherwise nothing ever starts.
+    /// @brief Starts the profiler when tools.tracy is on; otherwise nothing ever starts.
     /// @pre Called once, in SKSEPluginLoad, before InstallAll attaches the hooks.
     void Start();
 

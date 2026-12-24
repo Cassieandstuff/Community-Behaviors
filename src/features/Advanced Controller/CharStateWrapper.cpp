@@ -7,6 +7,7 @@
 #include "CharGround.h"
 #include "CharHang.h"
 #include "CharIntent.h"
+#include "CharItemReach.h"
 #include "CharStride.h"
 #include "CharThrough.h"
 #include "CharJumpTakeoff.h"
@@ -43,6 +44,7 @@
 #include <hky/locomotion/Places.h>
 #include <hky/locomotion/Grounding.h>
 #include <hky/locomotion/Route.h>
+#include <hky/locomotion/Walk.h>
 
 #include <algorithm>
 #include <array>
@@ -60,9 +62,8 @@
 /// @file
 /// @brief Steps 1, 3, 6 and 7 of the character controller spec. hkpCharacterStateManager::getState (overridden)
 ///        returns a wrapper for ids 0 to 2 (OnGround, Jumping, InAir); the wrapper's Simulate decides per controller.
-///        Under char_ground_states the player's proxy controller runs CB's ground states (Grounded mapped to OnGround,
-///        Airborne mapped to InAir, Jumping only a request token); every other controller, and the player
-///        without the flag, forwards to the vanilla state.
+///        A managed proxy controller runs CB's ground states (Grounded mapped to OnGround, Airborne mapped to InAir,
+///        Jumping only a request token); every other controller forwards to the vanilla state.
 /// @note Why getState and not registerState: one hkpCharacterStateManager is shared by every controller (created by
 ///       the bhkCharacterControllerCinfo constructor, 0x140e9c960), so a registered state would replace it for every
 ///       actor; the wrapper dispatches per controller instead.
@@ -110,7 +111,7 @@ namespace CB::feature {
 
         /// @brief Game units per Havok unit: bhkWorld::s_worldScaleInverse, which the plugin does not link.
         constexpr float kGameUnitsPerHavok = 69.99125f;
-        /// @brief The pogo's spring (char_pogo), Box3D's dynamic mover numbers.
+        /// @brief The pogo's spring, Box3D's dynamic mover numbers.
         constexpr hky::locomotion::Pogo kPogo{};
         /// @brief G2: how long after walking off a jump request is still honoured (seconds).
         constexpr float kCoyoteTime = 0.1f;
@@ -1546,6 +1547,149 @@ namespace CB::feature {
             return true;
         }
 
+        namespace lc = hky::locomotion;
+
+        /// @brief Which plain walking step CbSimulate took (none: parkour, a charge, a rail, a hang, a travel).
+        enum class Plain : std::uint8_t { None, Ground, Jump, Launch, Left, WalkedOff, Landed, Air };
+
+        const char* Name(Plain p)
+        {
+            constexpr const char* kNames[] = { "-", "ground", "jump", "launch", "left", "walked off", "landed", "air" };
+            return kNames[static_cast<int>(p)];
+        }
+
+        /// @brief The shadow check of the walk (walk-body.md): on each plain walking step of the player's, HKY's StepWalk runs
+        ///        from a copy of this step's Track, on the same verdict, and what it makes is compared with what these ground
+        ///        states made. An experiment in the debug list: it goes when it has read 0 over a round of play, and these
+        ///        states' own walk with it, the game then calling StepWalk.
+        /// @note  The player only: an NPC's ground step follows its path (travel::Pursue) on a speed read after TakeBody.
+        /// @note  Read live: the entry is read again whenever the debug page saves a value (core::debug::Generation), so
+        ///        ticking the box starts and stops the check. Each run counts afresh; its stop logs its counts.
+        struct ShadowRun {
+            std::mutex                 lock;
+            std::atomic<std::uint64_t> generation{ ~std::uint64_t{} };
+            std::atomic<bool>          on{ false };
+            std::atomic<std::uint64_t> steps{ 0 }, misses{ 0 };
+        };
+
+        ShadowRun g_shadow;
+
+        bool WalkShadowOn()
+        {
+            const std::uint64_t generation = core::debug::Generation();
+            if (g_shadow.generation.load(std::memory_order_acquire) == generation) return g_shadow.on.load(std::memory_order_relaxed);
+            std::scoped_lock guard(g_shadow.lock);
+            if (g_shadow.generation.load(std::memory_order_relaxed) != generation) {
+                const bool on  = core::debug::On("walk_shadow");
+                const bool was = g_shadow.on.exchange(on, std::memory_order_relaxed);
+                if (on && !was) {
+                    g_shadow.steps.store(0, std::memory_order_relaxed);
+                    g_shadow.misses.store(0, std::memory_order_relaxed);
+                    LOG_INFO("walk shadow: started, comparing the player's plain walking steps with HKY's StepWalk");
+                } else if (was && !on) {
+                    LOG_INFO("walk shadow: stopped, {} plain steps compared, {} differed", g_shadow.steps.load(std::memory_order_relaxed),
+                             g_shadow.misses.load(std::memory_order_relaxed));
+                }
+                g_shadow.generation.store(generation, std::memory_order_release);
+            }
+            return g_shadow.on.load(std::memory_order_relaxed);
+        }
+
+        hky::physics::Vec3 Vec(const ::hkVector4& v) { return { v(0), v(1), v(2) }; }
+
+        /// @brief A walk's memory as these ground states hold it now. `pogoApplied` is the correction last step's velocity
+        ///        carries, as it was before this step took it out.
+        lc::WalkMemory MemoryOf(const ::bhkCharacterController& c, const Track& t, float pogoApplied)
+        {
+            lc::WalkMemory m;
+            m.grounded    = t.mode == Mode::Grounded;
+            m.walkedOff   = t.entry == AirEntry::WalkedOff && !(c.m_flags & ch::kJumping);
+            m.airTime     = t.airTime;
+            m.spring      = t.springInit;
+            m.vx = t.vx, m.vy = t.vy, m.ax = t.ax, m.ay = t.ay;
+            m.toldX = t.toldX, m.toldY = t.toldY;
+            m.laidOn      = t.laidOn;
+            m.grip        = t.grip;
+            m.sliding     = t.sliding;
+            m.pogoRate    = t.pogoRate;
+            m.pogoApplied = pogoApplied;
+            m.ground      = t.ground;
+            /// @note As RaiseFallApex reads it: a fall start written outside CB is adopted.
+            m.apex = t.fallOwned && c.m_fallStartHeight == t.fallWritten ? t.fallApex : c.m_fallStartHeight;
+            return m;
+        }
+
+        lc::WalkRules RulesOf(const ::bhkCharacterController& c)
+        {
+            lc::WalkRules r;
+            r.stepHeight = c.m_stepHeight;
+            r.walkableZ  = ch::WalkableZ(c);
+            r.jumpHeight = c.m_jumpHeight;
+            static const float falling = IniFloat("fInAirFallingCharGravityMult:HAVOK", 1.35f);
+            r.fallingGravity = falling;
+            r.airControl     = 0.0f;
+            if (c.m_acrobatics > 0.0f) {
+                static const float base = GmstFloat("fJumpMoveBase", 0.0f);
+                static const float mult = GmstFloat("fJumpMoveMult", 0.0f);
+                r.airControl = (c.m_flags & kChaseOrRagdoll) ? 1.0f : c.m_acrobatics * mult + base;
+            }
+            r.coyoteTime     = kCoyoteTime;
+            r.gripFade       = kGripFade;
+            r.enterGap       = ch::FloorTunables{}.footTolerance;
+            r.maxRise        = kStickMaxRise;
+            r.characterLayer = ch::kCharControllerLayer;
+            r.steep          = lc::SteepFace::Grip;
+            return r;
+        }
+
+        /// @brief One step's shadow, taken before the ground states act.
+        struct Shadow {
+            lc::WalkMemory memory;
+            lc::WalkRules  rules;
+            lc::WalkAsk    ask;
+            lc::WalkSense  sense;
+            bool           rail = false;
+        };
+
+        bool Differs(float live, float walk) { return !(std::fabs(live - walk) <= 1.0e-5f * (std::max)(1.0f, std::fabs(live))); }
+
+        /// @brief Runs StepWalk on the shadow and compares it with what this step's ground states left.
+        void CompareShadow(const ::bhkCharacterController& c, const Track& t, Shadow& s, Plain plain, int want)
+        {
+            s.ask.jump   = plain == Plain::Jump;
+            s.ask.launch = plain == Plain::Launch;
+            s.ask.leave  = plain == Plain::Left;
+            s.ask.land   = want == ::HK_CHARACTER_ON_GROUND;
+            const lc::WalkStep out = lc::StepWalk(s.memory, s.rules, s.ask, s.sense);
+            const ::hkVector4& v   = c.m_outVelocity;
+            std::string        why;
+            const auto field = [&](const char* name, float live, float walk) {
+                if (Differs(live, walk)) why += std::format(" {} {:.6f}/{:.6f}", name, live, walk);
+            };
+            field("vx", v(0), out.velocity.x);
+            field("vy", v(1), out.velocity.y);
+            field("vz", v(2), out.velocity.z);
+            if ((t.mode == Mode::Grounded) != s.memory.grounded) why += std::format(" grounded {}/{}", t.mode == Mode::Grounded, s.memory.grounded);
+            if (t.sliding != s.memory.sliding) why += std::format(" sliding {}/{}", t.sliding, s.memory.sliding);
+            field("springX", t.vx, s.memory.vx);
+            field("springY", t.vy, s.memory.vy);
+            field("grip", t.grip, s.memory.grip);
+            field("pogo", t.pogoApplied, s.memory.pogoApplied);
+            field("pogoRate", t.pogoRate, s.memory.pogoRate);
+            field("airTime", t.airTime, s.memory.airTime);
+            /// @note Only an air step reckons the fall: on the ground the live apex may still wait to adopt an outside write.
+            if (out.airStep) field("apex", t.fallApex, s.memory.apex);
+            /// @note A step shadowed before the box was cleared is not counted after the stop logged the run's counts.
+            if (!g_shadow.on.load(std::memory_order_relaxed)) return;
+            const std::uint64_t n      = g_shadow.steps.fetch_add(1, std::memory_order_relaxed) + 1;
+            std::uint64_t       misses = g_shadow.misses.load(std::memory_order_relaxed);
+            if (!why.empty()) {
+                misses = g_shadow.misses.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (misses <= 20) LOG_WARN("walk shadow: step {} ({}, {}) differs:{}", n, Name(plain), lc::Name(out.event), why);
+            }
+            if ((n & (n - 1)) == 0) LOG_INFO("walk shadow: {} plain steps compared, {} differ", n, misses);
+        }
+
         /// @brief CB's Simulate for the player in OnGround / Jumping / InAir.
         /// @note Contract outputs each step: m_outVelocity (Havok units, what the proxy integrates), the committed
         ///       state, kCanJump, kJumping, the support body when Grounded, the fall data (m_fallStartHeight,
@@ -1560,6 +1704,8 @@ namespace CB::feature {
             const int   cur = static_cast<int>(c.m_context.getState());
             const int   previousState = t.init ? t.lastState : -1;
 
+            const ::hkVector4 velocityIn = c.m_outVelocity;
+            const float       pogoIn     = t.init && t.lastState == cur ? t.pogoApplied : 0.0f;
             /// @note The pogo's correction rate moved the feet last step and stops there: the velocity this step reads
             ///       is the body's own (Box3D's relax pass), so a stair never reads as a launch.
             if (t.init && t.lastState == cur && t.pogoApplied != 0.0f) c.m_outVelocity(2) -= t.pogoApplied;
@@ -1638,26 +1784,51 @@ namespace CB::feature {
                 if (ch::rail::On()) ch::rail::Stick(pushing, stick);
                 else if (ch::move::Snapshot snap; ch::move::Current(ch::move::kPlayerId, snap) && snap.input.haveStick)
                     pushing = true, stick = std::atan2(snap.input.stickX, snap.input.stickY);
+                /// @note Led to an item, the stick is not hers: nothing is vaulted or leapt on the way for having been pointed at.
+                if (ch::itemreach::Leads()) pushing = false;
                 ch::intent::Note(pushing, stick, gx, gy);
                 if (ch::rail::On()) ch::stride::Going(hull, gx, gy, pushing, stick, c.m_stepHeight * kGameUnitsPerHavok);
+            }
+            /// @note The walk assumes the pogo, which every ground state runs on a valid hull.
+            const bool shadowed = WalkShadowOn() && pogo && ch::IsPlayer(&c);
+            Shadow     shadow;
+            Plain      plain = Plain::None;
+            if (shadowed) {
+                shadow.memory = MemoryOf(c, t, pogoIn);
+                shadow.rules  = RulesOf(c);
+                float dx = 0.0f, dy = 0.0f, gx, gy, gz;
+                DesiredHorizontal(c, dx, dy);
+                WorldGravity(c, gx, gy, gz);
+                shadow.ask.want         = { dx, dy, 0.0f };
+                shadow.ask.gravity      = { gx, gy, gz };
+                shadow.ask.gravityScale = c.m_gravity;
+                shadow.ask.dt           = dt;
+                shadow.ask.feetUp       = HeightGame(c);
+                shadow.ask.mayLand      = t.overFor <= 0.0f;
+                ::hkVector4 body;
+                c.GetLinearVelocityImpl(body);
+                shadow.sense = { ch::SdkVerdict(fv), Vec(velocityIn), Vec(body), Vec(c.m_surfaceInfo.m_surfaceVelocity) };
+                shadow.rail  = ch::rail::Riding();
             }
             if (hull.valid && ch::IsPlayer(&c) && (ThroughStep(c, t, hull, fv, dt) || HangStep(c, t, hull, fv, dt))) {
             } else if (hull.valid && ch::IsManagedNpc(&c) && TravelStep(c, t, hull, fv, dt)) {
             } else if (id == ::HK_CHARACTER_JUMPING || cur == ::HK_CHARACTER_JUMPING) {
                 /// @note A Jumping state some vanilla state committed (Swimming's jump out of the water): launch.
                 Launch(c, t, previousState == ::HK_CHARACTER_USER_STATE_0 ? AirEntry::OutOfWater : AirEntry::Jumped, fv, dt);
+                plain = Plain::Launch;
             } else if (t.mode != Mode::Airborne) {
                 bool grounded = true, left = false;
                 if (want == ::HK_CHARACTER_IN_AIR) {
                     EnterAirborne(c, t, AirEntry::Launched, fv, vz);
                     grounded = false;
+                    plain    = Plain::Left;
                 } else if (!DecideGround(c, t, fv, vz, dt).grounded) {
                     /// @note Off what she stood on while she wound up: she leaps from here, as a jump does in its coyote time.
                     if (t.gather && hull.valid && ch::IsPlayer(&c)) {
                         ch::hang::Reaim(hull, std::hypot(t.vx, t.vy) * kGameUnitsPerHavok, *t.gather);
                         LeapNow(c, t, hull, fv, *t.gather, dt, "walked off, winding up");
                         left = true;
-                    } else EnterAirborne(c, t, AirEntry::WalkedOff, fv, vz);
+                    } else EnterAirborne(c, t, AirEntry::WalkedOff, fv, vz), plain = Plain::WalkedOff;
                     grounded = false;
                 } else if (fv.ground != ch::Ground::Airborne) {
                     /// @note Any ground under the feet keeps the character Grounded; how much it holds them up is the
@@ -1696,9 +1867,11 @@ namespace CB::feature {
                         if (tookOff && LogBudget()) LOG_INFO("ground states: the jump start took off - launching with {:.3f} s of wind-up left", t.windup);
                         if (t.windup >= 0.0f && (t.windup <= kWindupDone || tookOff)) {
                             Launch(c, t, AirEntry::Jumped, fv, dt);
+                            plain = Plain::Jump;
                         } else {
                             if (ch::Supported(fv)) SetSupportFrom(c, fv);
                             GroundStep(c, t, fv, dt);
+                            plain = Plain::Ground;
                             if (t.windup >= 0.0f) t.windup = (std::max)(0.0f, t.windup - dt);
                         }
                     }
@@ -1720,25 +1893,32 @@ namespace CB::feature {
                     }
                     if (ChargeOnLanding(c) > 0) t.chargeHold = 0.0f;
                     if (ch::Supported(fv)) SetSupportFrom(c, fv);
+                    if (!t.charging) plain = Plain::Landed;
                     GroundStep(c, t, fv, dt, t.charging);
                 } else if (want == ::HK_CHARACTER_ON_GROUND && (fv.supportHits > 0 || fv.stickable)) {
                     /// @note G2: a forced OnGround only onto support within probe depth.
                     if (fv.supportHits == 0 && !pogo) Stick(c, fv.stickDz);
                     EnterGrounded(c, t, Mode::Grounded, "forced", fv, vz);
                     GroundStep(c, t, fv, dt);
+                    plain = Plain::Landed;
                 } else if ((want == ::HK_CHARACTER_JUMPING || t.windup >= 0.0f) && coyote) {
                     /// @note A wind-up the character walked off during launches at once, as a coyote jump.
                     if (LogBudget())
                         LOG_INFO("ground states: coyote jump {:.3f} s after walking off{}", t.airTime, t.windup >= 0.0f ? " (cut the wind-up short)" : "");
                     Launch(c, t, AirEntry::Jumped, fv, dt);
+                    plain = Plain::Jump;
                 } else {
                     if (want == ::HK_CHARACTER_ON_GROUND || want == ::HK_CHARACTER_JUMPING) {
                         if (LogBudget()) LOG_INFO("ground states: dropped request {} in Airborne ({})", want, Name(t.entry));
                     }
+                    /// @note A leap steers her in the air (parkour): no plain step.
+                    if (!t.leaping && !t.leapOver && t.wallIn < 0.0f) plain = Plain::Air;
                     AirStep(c, t, dt, true);
                     if (t.overFor <= 0.0f) ClampLanding(c, fv, dt);
                 }
             }
+
+            if (shadowed && plain != Plain::None && !shadow.rail && !ch::rail::Riding()) CompareShadow(c, t, shadow, plain, want);
 
             /// @note G2 contract: kCanJump from CB's rule (Grounded on walkable ground, or inside the coyote window).
             /// @note Walkable now, not the faded grip (Box3D's Jump needs onGround and walkable): steep ground never
@@ -1803,8 +1983,7 @@ namespace CB::feature {
         /// @brief Whether CB's ground states run `controller` this step.
         bool CbRuns(::bhkCharacterController* controller)
         {
-            static const bool on = core::debug::FlagOn("char_ground_states");
-            if (!on || !controller || !ch::IsManaged(*controller)) return false;
+            if (!controller || !ch::IsManaged(*controller)) return false;
             /// @note The schema shim calls these through their pins; a runtime without one leaves the player to vanilla.
             static const bool pinned = eng::Available(eng::bhkWorld_GetGravity) && eng::Available(eng::hkpCharacterMovementUtil_CalculateMovement);
             if (!pinned) return false;
@@ -1884,7 +2063,7 @@ namespace CB::feature {
         }
 
         [[maybe_unused]] const bool s_subscribed =
-            GetState::Subscribe(&OnGetState, platform::hooks::Priority::Normal, "CharStateWrapper", "char_state_wrapper");
+            GetState::Subscribe(&OnGetState, platform::hooks::Priority::Normal, "CharStateWrapper");
 
     }  // namespace
 

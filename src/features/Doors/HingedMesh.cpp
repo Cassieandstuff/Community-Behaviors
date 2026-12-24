@@ -255,7 +255,7 @@ namespace CB::feature::doors {
             next(self, args, path, root, type);
         }
 
-        [[maybe_unused]] const bool s_postCreate = PostCreate::Subscribe(&OnPostCreate, hooks::Priority::Normal, "Doors", "physics_doors");
+        [[maybe_unused]] const bool s_postCreate = PostCreate::Subscribe(&OnPostCreate, hooks::Priority::Normal, "Doors", "doors.physics");
 
     }  // namespace
 

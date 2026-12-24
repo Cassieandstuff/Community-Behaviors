@@ -14,6 +14,7 @@
 #include <hky/decompile/BehaviorDecompile.h>   // GraphEdit — the merged graph the compile stages edit
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
@@ -99,6 +100,16 @@ namespace CB {
         // Block the caller until Ready(). The compile gate calls this before it uses the resolver, so it
         // never compiles against a half-built Init. Returns immediately once Init has completed.
         void WaitReady() const;
+        /// @brief WaitReady, giving up after `limit`. @return Ready().
+        bool WaitReadyFor(std::chrono::milliseconds limit) const;
+
+        /// @brief Create an empty file at the path of every animation this launch compiles that has no file there yet,
+        ///        so the game's one loose-file scan registers it (CB-17). WriteNativeAnimations then writes over it.
+        /// @pre   Ready(), and the game's archive init (game::BSResource_InitArchives) not yet run.
+        /// @note  A patched vanilla clip (patchedOnly) gets none: it may never be written, and an empty loose file would
+        ///        hide the archive's clip.
+        /// @return how many files were created.
+        std::size_t PlaceNewAnimations(const std::filesystem::path& dataRoot);
 
         // Compile (lazy + cached) and return bytes for a served path — the game's
         // open path (e.g. "meshes\\actors\\character\\behaviors\\0_master.hkx"); any
@@ -150,9 +161,10 @@ namespace CB {
 
         // Compile the bundle-authored native animations (m_nativeAnims — every bare "<name>.hkx" FILE
         // found under an actor's animations\ dir in a .hky, a single-file YAML compile target) into
-        // LOOSE .hkx binaries under Data\meshes\ so the engine's
-        // startup loose scan indexes them (actor animations resolve by crc32(path) against that scan,
-        // NOT via the on-demand Func3 community_behaviors_cache serve — hence loose, not community_behaviors_cache). The
+        // LOOSE .hkx binaries under Data\meshes\, found through the engine's startup loose scan
+        // (actor animations resolve by crc32(path) against that scan, NOT via the on-demand Func3
+        // community_behaviors_cache serve — hence loose). A path new this launch is in the scan only because
+        // PlaceNewAnimations created it first; one left empty here is removed. The
         // clean name is rostered (folded into m_characterAnimNames at Init), so a clip binds it. Called
         // from the warm-up; returns the count written. dataRoot is the Data folder (parent of meshes\).
         // onUnit (optional): called once per animation as it FINISHES (ok/skip/fail alike), for the
@@ -434,6 +446,10 @@ namespace CB {
         /// @brief Collected in Init from opted-in bundles (manifest compile_animations=true) and patched clips. Immutable
         ///        after Init().
         std::vector<NativeAnim> m_nativeAnims;
+        /// @brief The empty files PlaceNewAnimations created (outKeys), for WriteNativeAnimations to remove any it leaves
+        ///        empty.
+        std::vector<std::string> m_placed;
+        mutable std::mutex       m_placedMutex;
         /// @brief m_nativeAnims' path keys, sorted; built on the first CompilesAnimationsUnder call.
         mutable std::vector<std::string> m_nativeAnimKeys;
         mutable std::once_flag           m_nativeAnimKeysOnce;

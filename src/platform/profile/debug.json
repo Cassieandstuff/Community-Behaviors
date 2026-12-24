@@ -1,0 +1,10 @@
+{
+  "entries": [
+    { "id": "logs.hitches", "group": "Logs", "kind": "log", "default": false,
+      "label": "hitches",
+      "help": "Times every hook subscriber and the background workers. Once a second in which a frame took over 50 ms, the log names what the plugin spent and by whom; once a minute, what it spent in all. A menu's pause is no hitch. Read at launch." },
+    { "id": "tools.tracy", "group": "Tools", "kind": "tool", "default": false,
+      "label": "Tracy profiler",
+      "help": "Start the Tracy profiler client built into the plugin: zones on every hook subscriber, the warm-up and motion matching, plots, and a frame mark per present. It records only while a Tracy 0.13.1 viewer on this machine is connected. Read at launch." }
+  ]
+}

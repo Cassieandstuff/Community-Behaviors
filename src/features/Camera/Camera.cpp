@@ -126,7 +126,7 @@ namespace CB::feature::camera {
         ///        retarget, the freeRotation reset and the transition blend.
         void ReleaseMount(RE::PlayerCamera* camera, const char* why)
         {
-            RE::HUDData::GenerateHUDMessage("HorseMode", false);
+            if (hooks::engine::Available(hooks::engine::HUDData_GenerateHUDMessage)) platform::game::HUDData_GenerateHUDMessage("HorseMode", false);
             if (auto* horse = HorseState(camera)) {
                 RE::RefHandle none = 0;
                 horse->SetCameraHandle(none);
@@ -152,8 +152,8 @@ namespace CB::feature::camera {
                 p.orientation.speed = IniFloat("fFreeRotationSpeed:Camera", 3.0f);
                 p.boom.minDistance  = IniFloat("fVanityModeMinDist:Camera", 155.0f);
                 p.boom.maxDistance  = IniFloat("fVanityModeMaxDist:Camera", 600.0f);
-                p.collision.passThin = !core::debug::FlagOn("camera_collide_thin");
-                p.probes.enabled     = !core::debug::FlagOn("camera_no_probes");
+                p.collision.passThin = !core::debug::On("camera.collide-thin");
+                p.probes.enabled     = !core::debug::On("camera.no-probes");
                 LOG_INFO("camera: profile '{}' - look rate {:.2f}, boom {:.0f}..{:.0f}, anchor lag xy {:.2f} s / z {:.2f} s, collision radius {:.0f}",
                          p.name, p.orientation.speed, p.boom.minDistance, p.boom.maxDistance, p.anchor.halflifeXY, p.anchor.halflifeZ,
                          p.collision.radius);
@@ -831,7 +831,8 @@ namespace CB::feature::camera {
     bool ControlYaw(float& yaw)
     {
         const auto* camera = RE::PlayerCamera::GetSingleton();
-        if (!camera || !camera->IsCurrentState(RE::CameraState::kThirdPerson, RE::CameraState::kVRThirdPerson)) return false;
+        const auto* state = camera ? camera->currentState.get() : nullptr;
+        if (!state || (state->id != RE::CameraState::kThirdPerson && state->id != RE::CameraState::kVRThirdPerson)) return false;
         if (Seconds(Clock::now()) - g_at.load(std::memory_order_acquire) > kStale) return false;
         yaw = g_yaw.load(std::memory_order_relaxed);
         return true;

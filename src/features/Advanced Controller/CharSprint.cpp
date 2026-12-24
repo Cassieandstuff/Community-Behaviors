@@ -19,7 +19,8 @@
 ///        (PlayerFlags::isSprinting) stays the player's intent; CB suspends it while strafing past the model's sprint
 ///        cone, blocking or airborne (and restores it after), cancels it on stopping, empty stamina, over-encumbrance or
 ///        an attack, and asks the engine for SprintStart / SprintStop exactly as vanilla does. Also: jumping while
-///        sprinting, and no sprint stamina drain out of combat.
+///        sprinting.
+/// @note  What a sprint costs is the graph's (CBAttributeDrainModifier, a clip's Drain:Stamina track), not this file's.
 /// @note With Advanced Dodge's sprint tap the key is hold-to-sprint instead (dodge::SprintHoldIntent): a tap dodges.
 /// @note Vanilla's ~30 deg prevMoveVec cone is not applied: the model's direction rule (SprintDirectionAllowed) replaces
 ///       it, and CB's forward-only move input would pass it anyway.
@@ -32,8 +33,6 @@ namespace CB::feature::controller::sprint {
         namespace game  = platform::game;
         using Evaluate  = hooks::Override<&game::PlayerCharacter_UpdateSprintRequest>;
         using Jump      = hooks::Override<&game::JumpHandler_ProcessButton>;
-        using Update    = hooks::Override<&game::Actor_UpdateSprint>;
-        using Drain     = hooks::Override<&game::Actor_SprintStaminaDrain>;
 
         /// @brief Below this speed (game units/s) with no stick the player has stopped: the sprint is cancelled.
         constexpr float  kStillSpeed = 10.0f;
@@ -118,12 +117,19 @@ namespace CB::feature::controller::sprint {
             return "";
         }
 
+        /// @brief Whether `player`'s movement drives `player` (vanilla's evaluator works on the controlling actor).
+        /// @note Where Actor_GetControllingActor is not pinned (VR), riding is taken as the one case it hands control on.
+        bool SelfControlled(RE::PlayerCharacter* player)
+        {
+            if (!hooks::engine::Available(hooks::engine::Actor_GetControllingActor)) return !player->IsOnMount();
+            RE::NiPointer<RE::Actor> controlling;
+            return game::Actor_GetControllingActor(player, controlling) && controlling.get() == player;
+        }
+
         void OnEvaluate(Evaluate::Next next, RE::PlayerCharacter* player)
         {
             move::Snapshot snap;
-            RE::NiPointer<RE::Actor> controlling;
-            const bool               mine = move::Current(snap) && player == RE::PlayerCharacter::GetSingleton() &&
-                                             player->GetControllingActor(controlling) && controlling.get() == player;
+            const bool     mine = move::Current(snap) && player == RE::PlayerCharacter::GetSingleton() && SelfControlled(player);
             if (!mine) {
                 /// @note Diagnostic: why vanilla's evaluator ran instead of CB's rules, each time the reason changes.
                 static const char* lastWhy = "";
@@ -146,7 +152,7 @@ namespace CB::feature::controller::sprint {
             r.lastRun = now;
             r.place   = here;
 
-            auto& flags = player->GetPlayerFlags();
+            auto& flags = game::PlayerFlagsOf(player);
             bool  bit   = flags.isSprinting;
             /// @note Hold mode (Advanced Dodge's sprint tap): the held key is the intent and vanilla's toggle is
             ///       overwritten, so a suspend needs no memory: holding on resumes it.
@@ -226,34 +232,6 @@ namespace CB::feature::controller::sprint {
         }
 
         [[maybe_unused]] const bool s_jump = Jump::Subscribe(&OnJump, hooks::Priority::Normal, "CharSprint", "char_movement_model");
-
-        /// @brief Set while Actor_UpdateSprint runs for the player out of combat: its drain is skipped.
-        thread_local bool t_free = false;
-        std::atomic<bool> g_loggedFree{ false };
-
-        void OnUpdate(Update::Next next, RE::Actor* actor)
-        {
-            auto* player = RE::PlayerCharacter::GetSingleton();
-            if (!player || actor != player || player->IsInCombat()) return next(actor);
-            struct Mark {
-                Mark() { t_free = true; }
-                ~Mark() { t_free = false; }
-            } mark;
-            next(actor);
-        }
-
-        float OnDrain(Drain::Next next, float equippedWeight, float deltaTime)
-        {
-            if (!t_free) return next(equippedWeight, deltaTime);
-            bool expected = false;
-            if (g_loggedFree.compare_exchange_strong(expected, true)) LOG_INFO("sprint: out of combat - no stamina drain");
-            return 0.0f;
-        }
-
-        [[maybe_unused]] const bool s_update =
-            Update::Subscribe(&OnUpdate, hooks::Priority::Normal, "CharSprint", "char_sprint_free_out_of_combat");
-        [[maybe_unused]] const bool s_drain =
-            Drain::Subscribe(&OnDrain, hooks::Priority::Normal, "CharSprint", "char_sprint_free_out_of_combat");
 
     }  // namespace
 

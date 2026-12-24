@@ -1,0 +1,7 @@
+{
+  "entries": [
+    { "id": "logs.float-slots", "group": "Logs", "kind": "log", "default": false,
+      "label": "float slots",
+      "help": "Log every float slot of the player's skeleton (its name and value, - when no clip writes it) when one changes, at most four times a second. Third person only. Read at launch." }
+  ]
+}

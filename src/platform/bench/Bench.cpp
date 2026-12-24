@@ -55,7 +55,7 @@ namespace CB::platform::bench {
                 return Reply(sink, write, { { "reset", true } });
             }
             if (!profile::hitch::On())
-                return Reply(sink, write, { { "error", "the hitch watch is off: settings.ini [Debug] bHitchWatch = true, then restart the game" } });
+                return Reply(sink, write, { { "error", "the hitch watch is off: turn on logs.hitches on the Debug page, then restart the game" } });
             Reply(sink, write, Json::parse(profile::hitch::RecentJson(seconds)));
         }
 

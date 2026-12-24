@@ -27,7 +27,7 @@
 #include <vector>
 
 /// @file
-/// @brief The physics door test (physics_doors): a hinged mesh's door (HingedMesh.h) is a keyframed body while it is latched,
+/// @brief The physics door test (the experiment doors.physics): a hinged mesh's door (HingedMesh.h) is a keyframed body while it is latched,
 ///        as vanilla's is, and a simulated one on a limited hinge from the moment it opens until it closes again. A motor
 ///        swings it along the mesh's own curve; left open it is free, and whoever walks into it pushes it.
 /// @note  Everything here runs on the game thread: activation is handed to it, and the doors advance from the player's update.
@@ -45,7 +45,7 @@ namespace CB::feature::doors {
         using Hinge = RE::hkpLimitedHingeConstraintData;
         static_assert(offsetof(Hinge, atoms) == 0x20);
 
-        constexpr std::string_view kFlag = "physics_doors";
+        constexpr std::string_view kFlag = "doors.physics";
 
         constexpr float kMotorTorque    = 150.0f;   ///< N m: swings 25 kg at once, and stalls against someone in the way
         constexpr float kFrictionTorque = 1.5f;     ///< N m: a pushed door coasts to rest
@@ -345,7 +345,7 @@ namespace CB::feature::doors {
 
         void Start()
         {
-            if (!core::debug::FlagOn(kFlag)) return;
+            if (!core::debug::On(kFlag)) return;
             static LoadedSink sink;
             RE::ScriptEventSourceHolder::GetSingleton()->AddEventSink<RE::TESObjectLoadedEvent>(&sink);
             LOG_INFO("[doors] physics door test on; handles {}", DrawingOn() ? "drawn on the overlay" : "only logged ([Doors] bDrawHandles is off)");

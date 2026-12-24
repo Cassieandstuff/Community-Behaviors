@@ -38,6 +38,10 @@ namespace CB::feature::controller::nodes {
         /// @brief The one navmesh outside: the game's floor and our layer over it, for a way through them. The worker builds cells in it
         ///        while others ask: it locks itself.
         std::shared_ptr<const hky::nav::NavWorld> own;
+        /// @brief The navmesh of where she is, for anyone's way (FindPath, Nearest): outside `own`, inside the interior's own navmesh (the
+        ///        game's floor only, no links). Locks itself, as `own`.
+        /// @note  The NPC router keeps to `own`, so nothing indoors is answered by ours: a way here is not an NPC's path.
+        std::shared_ptr<const hky::nav::NavWorld> floor;
         /// @brief Every loaded cell's walls (traversal-cell-build.md step 4b): upright faces of the solids, each a surface of its own.
         std::vector<hky::nav::WallSurface> walls;
         /// @brief Every loaded cell's holds off our own tiles' solids (step 4c), and a hand's reaches between them (indices into `ourHolds`).

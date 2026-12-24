@@ -17,13 +17,13 @@ namespace CB::platform::profile {
         }
 
         [[maybe_unused]] const bool s_frameSubscribed =
-            game::PresentCall::Subscribe(&OnPresent, hooks::Priority::First, "Tracy frame mark", "tracy");
+            game::PresentCall::Subscribe(&OnPresent, hooks::Priority::First, "Tracy frame mark", "tools.tracy");
 
     }  // namespace
 
     void Start()
     {
-        if (!core::debug::FlagOn("tracy")) return;
+        if (!core::debug::On("tools.tracy")) return;
         tracy::StartupProfiler();
         detail::g_on.store(true, std::memory_order_relaxed);
         LOG_INFO("profile: Tracy 0.13.1 started (localhost only) - a viewer of the same version records while connected");

@@ -8,9 +8,6 @@
 
 namespace CB::feature::controller::careful {
 
-    /// @brief [Character] bCarefulTrigger (char_careful) at launch, then SetOn.
-    bool On();
-    void SetOn(bool on);
     /// @brief It is held, and her weapons are away. Any thread.
     bool Held();
 

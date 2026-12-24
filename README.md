@@ -56,9 +56,11 @@ cmake/             helpers (CommonLibSSE, SctSources, codegen, glad)
 
 ## Build
 
-Requires the **Visual Studio 18 2026** toolchain and env `VCPKG_ROOT`. CommonLibSSE-NG is vendored
-as a git submodule ([alandtse fork](https://github.com/alandtse/CommonLibSSE-NG), `ng` branch, full
-SE+AE+VR) at `lib/commonlibsse-ng` — clone with submodules, or initialise them after cloning:
+Requires the **Visual Studio 18 2026** toolchain and env `VCPKG_ROOT`. CommonLibSSE-NG (SE+AE+VR, AE 1.7.x
+included) comes from the vcpkg overlay port `cmake/ports/commonlibsse-ng`, which builds the private
+[Cassieandstuff/CommonLibSSE-NG](https://github.com/Cassieandstuff/CommonLibSSE-NG) at a pinned commit: the
+configure needs git access to it. `-DCB_COMMONLIB_SOURCE_DIR=<checkout>` compiles a local CommonLib instead.
+Initialise the remaining submodule after cloning:
 
 ```bash
 git submodule update --init --recursive

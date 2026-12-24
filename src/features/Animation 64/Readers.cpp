@@ -26,7 +26,7 @@
 #include <cstdio>
 
 /// @file
-/// @brief CB's own readers of the clip's binding index, converted to the 64-bit slot ([Animation64] bReaders): every
+/// @brief CB's own readers of the clip's binding index, converted to the 64-bit slot (the experiment anim64.readers): every
 ///        SDK function that indexes the binding set with it, or gates on it, replaced by a copy that reads
 ///        BindingIndex() instead of the 16-bit mirror.
 /// @note  the SDK stays the byte-matched mirror of vanilla; each copy here is its function as the SDK has it, with only
@@ -54,7 +54,7 @@ namespace CB::feature::widen {
         namespace hooks = CB::platform::hooks;
 
         constexpr const char* kWho  = "Animation64";
-        constexpr const char* kFlag = "animation64_readers";
+        constexpr const char* kFlag = "anim64.readers";
 
         /// @note The clip loader and hkError's instance are mutable globals the link shim leaves unbound: read live.
         ::IAnimationClipLoader* Loader() { return ::g_animationClipLoader; }

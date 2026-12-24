@@ -1,0 +1,308 @@
+{
+  "entries": [
+    {
+      "id": "collision.capsule",
+      "group": "Collision",
+      "kind": "drawing",
+      "default": false,
+      "label": "capsule",
+      "help": "Her collision capsules, or the box of another shape."
+    },
+    {
+      "id": "collision.floating-hull",
+      "group": "Collision",
+      "kind": "drawing",
+      "default": false,
+      "label": "floating hull",
+      "help": "The floating hull's edges."
+    },
+    {
+      "id": "collision.floor-rays",
+      "group": "Collision",
+      "kind": "drawing",
+      "default": false,
+      "label": "floor rays",
+      "help": "The rays down to the floor, colored by what they hit, and the ground rings at her feet."
+    },
+    {
+      "id": "collision.pogo",
+      "group": "Collision",
+      "kind": "drawing",
+      "default": false,
+      "label": "pogo",
+      "help": "The pogo's spring: how far the hull floats over the floor."
+    },
+    {
+      "id": "collision.body-parts",
+      "group": "Collision",
+      "kind": "drawing",
+      "default": false,
+      "label": "body parts",
+      "help": "Her body's own capsules."
+    },
+    {
+      "id": "movement.arrows",
+      "group": "Movement",
+      "kind": "drawing",
+      "default": false,
+      "label": "speed arrows",
+      "help": "Desired velocity, slide and momentum at her chest, and where her weight goes."
+    },
+    {
+      "id": "movement.facing",
+      "group": "Movement",
+      "kind": "drawing",
+      "default": false,
+      "label": "facing",
+      "help": "Her facing, the stick and the desired facing, around her feet."
+    },
+    {
+      "id": "movement.predicted-path",
+      "group": "Movement",
+      "kind": "drawing",
+      "default": false,
+      "label": "predicted path",
+      "help": "Where the controller predicts she goes, and where she would be blocked."
+    },
+    {
+      "id": "movement.past-path",
+      "group": "Movement",
+      "kind": "drawing",
+      "default": false,
+      "label": "past path",
+      "help": "Where she has been."
+    },
+    {
+      "id": "feet.next-footsteps",
+      "group": "Feet",
+      "kind": "drawing",
+      "default": false,
+      "label": "next footsteps",
+      "help": "Where her feet will land."
+    },
+    {
+      "id": "feet.root-offset",
+      "group": "Feet",
+      "kind": "drawing",
+      "default": false,
+      "label": "root offset",
+      "help": "A line from where physics has her to where she is drawn, in a ring of how far that may be."
+    },
+    {
+      "id": "parkour.affordances",
+      "group": "Parkour",
+      "kind": "drawing",
+      "default": false,
+      "label": "edges",
+      "help": "The affordance ring's edges and posts."
+    },
+    {
+      "id": "parkour.mesh-edges",
+      "group": "Parkour",
+      "kind": "drawing",
+      "default": false,
+      "label": "mesh edges",
+      "help": "The collision mesh's own edges near her."
+    },
+    {
+      "id": "parkour.nodes",
+      "group": "Parkour",
+      "kind": "drawing",
+      "default": false,
+      "label": "nodes",
+      "help": "The nodes and her way through them."
+    },
+    {
+      "id": "parkour.spots",
+      "group": "Parkour",
+      "kind": "drawing",
+      "default": false,
+      "label": "spots",
+      "help": "Her body wherever she could stand."
+    },
+    {
+      "id": "parkour.next-move",
+      "group": "Parkour",
+      "kind": "drawing",
+      "default": false,
+      "label": "next move",
+      "help": "The places she weighs, and the move she would take next."
+    },
+    {
+      "id": "parkour.launch",
+      "group": "Parkour",
+      "kind": "drawing",
+      "default": false,
+      "label": "launch",
+      "help": "What she could launch over ahead, and the launch's arc."
+    },
+    {
+      "id": "hands.targets",
+      "group": "Hands",
+      "kind": "drawing",
+      "default": false,
+      "label": "targets",
+      "help": "Where each hand is going: a yellow sphere, larger as its weight rises."
+    },
+    {
+      "id": "text.controller",
+      "group": "Text",
+      "kind": "text",
+      "default": false,
+      "label": "controller",
+      "help": "The controller's lines: ground, speed, momentum, body, pogo, movement and sprint."
+    },
+    {
+      "id": "text.rules",
+      "group": "Text",
+      "kind": "text",
+      "default": false,
+      "label": "rules",
+      "help": "The movement rules holding and what they scale."
+    },
+    {
+      "id": "text.motion-matching",
+      "group": "Text",
+      "kind": "text",
+      "default": false,
+      "label": "motion matching",
+      "help": "The playing clip, its cost and the chooser."
+    },
+    {
+      "id": "text.hands",
+      "group": "Text",
+      "kind": "text",
+      "default": false,
+      "label": "hands",
+      "help": "The hands' weights and the arms' swing."
+    },
+    {
+      "id": "text.parkour",
+      "group": "Text",
+      "kind": "text",
+      "default": false,
+      "label": "parkour",
+      "help": "Affordances, mesh edges, spots, nodes, the next move and what she could launch over."
+    },
+    {
+      "id": "text.feet",
+      "group": "Text",
+      "kind": "text",
+      "default": false,
+      "label": "feet",
+      "help": "The root offset and how close her feet land to where they were told."
+    },
+    {
+      "id": "horses.proxy-controller",
+      "group": "Horses",
+      "kind": "experiment",
+      "default": false,
+      "owner": "stability",
+      "label": "horses on the proxy controller",
+      "help": "Every mountable race (flying races excepted) is built on the player's kind of character controller, the proxy, instead of the rigid body; NPC horses too. With the horse movement model as well, the horse you ride runs CB's ground layer. Read at launch.",
+      "a": "horses on the proxy controller",
+      "b": "vanilla's rigid body controller",
+      "look": "riding up slopes and over rough ground, and NPC horses: which is steadier (11-04: the proxy looked jittery)"
+    },
+    {
+      "id": "npcs.pursuit",
+      "group": "NPCs",
+      "kind": "experiment",
+      "default": true,
+      "owner": "stability",
+      "label": "NPCs follow their paths",
+      "help": "A managed NPC walking its path heads for a point ahead along it, further the faster it goes, and slows before a bend for what the bend lets its body take. Read at launch.",
+      "a": "NPCs steer ahead along their path",
+      "b": "straight at the path's next point, the engine's own aim",
+      "look": "NPCs walking a winding path: whether they stagger past the points (the drunken walk)"
+    },
+    {
+      "id": "swim.component",
+      "group": "Movement",
+      "kind": "experiment",
+      "default": false,
+      "owner": "stability",
+      "label": "swim component",
+      "help": "While the player or the ridden horse swims, the movement model eases for water: half the acceleration and braking, 60% of the friction, a 1.5x slower body turn, and no grip limit or dig-in turns. Read at launch.",
+      "a": "movement eased for water",
+      "b": "the land movement in water, as today",
+      "look": "swimming and turning in water: which feels like water"
+    },
+    {
+      "id": "logs.controller-load",
+      "group": "Logs",
+      "kind": "log",
+      "default": false,
+      "label": "controller load",
+      "help": "Every 30 s, log the frame time beside what the Advanced Controller did per frame: trajectory predictions and their time, floor rays and shape sweeps, and how many NPCs it manages. With Tracy, the same numbers plot every frame. Read at launch."
+    },
+    {
+      "id": "logs.contacts",
+      "group": "Logs",
+      "kind": "log",
+      "default": false,
+      "label": "contacts",
+      "help": "Log the player's character-controller contacts (contact normal, hit triangle face normal, welding, and Bethesda's constraint decision) each time the contact set changes. Read at launch."
+    },
+    {
+      "id": "walk_shadow",
+      "group": "Movement",
+      "kind": "experiment",
+      "default": false,
+      "owner": "controller",
+      "label": "walk shadow check",
+      "help": "Runs HKY's StepWalk beside the ground states for the player and logs each difference (walk-body.md).",
+      "a": "the ground states' own walk (live)",
+      "b": "StepWalk on the same verdict (compared only)",
+      "look": "the CB log's 'walk shadow' lines: the count of plain steps compared and how many differ; 0 over a round of play retires it"
+    },
+    {
+      "id": "hands.item-box",
+      "group": "Hands",
+      "kind": "drawing",
+      "default": false,
+      "label": "item box",
+      "help": "The selected item: its box, the line from the shoulder that would reach, and where the palm would go (green where the arm alone reaches)."
+    },
+    {
+      "id": "text.item",
+      "group": "Text",
+      "kind": "text",
+      "default": false,
+      "label": "item",
+      "help": "The selected item: where a hand would take it, a press's state, and the pickup queue."
+    },
+    {
+      "id": "npcs.roads",
+      "group": "NPCs",
+      "kind": "experiment",
+      "default": true,
+      "owner": "nav-ai",
+      "label": "NPCs prefer roads",
+      "help": "Where CB's router answers a human NPC's path, the game's roads (the navmesh it marks preferred) cost less than the ground off them, so a field is crossed only when it saves a third of the way. Read at launch.",
+      "a": "NPCs prefer roads",
+      "b": "the shortest way, across the field",
+      "look": "the CB log's 'answered' lines: a high road share with A; B takes the field"
+    },
+    {
+      "id": "npcs.walk-talk",
+      "group": "NPCs",
+      "kind": "experiment",
+      "default": false,
+      "owner": "nav-ai",
+      "label": "NPCs face whom they talk to while walking",
+      "help": "A managed NPC talking while it walks turns to its listener, strafing or walking backwards, while the gap and its way are ones those clips cover and it goes no faster than a walk. Off until NPC strafe and backpedal clips are in the NPC databases. Read at launch.",
+      "a": "NPCs turn to whom they talk to while walking",
+      "b": "they keep facing their way",
+      "look": "two NPCs walking side by side in conversation: whether they look at each other"
+    },
+    {
+      "id": "logs.npc-talk",
+      "group": "Logs",
+      "kind": "log",
+      "default": true,
+      "label": "NPC talk",
+      "help": "Logs, when it changes, what the game says about a managed NPC's talk while it moves (the dialogue menu's speaker, the dialogue head-track target, the line's target, the voice timer) and whom that makes its listener. At most 400 lines a session. Read at launch."
+    }
+  ]
+}
