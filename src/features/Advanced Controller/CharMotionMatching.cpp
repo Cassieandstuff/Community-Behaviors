@@ -2028,7 +2028,7 @@ namespace CB::feature {
         Playing                  p;
         if (!PlayingOf(actor, p)) return out;
         if (withMotion) out.motion = ClipMotionOf(p.clip);
-        out.clip = std::move(p.clip), out.time = p.time, out.rate = p.rate, out.traversal = p.traversal;
+        out.clip = std::move(p.clip), out.time = p.time, out.rate = p.rate, out.traversal = p.traversal, out.play = p.play;
         return out;
     }
 
