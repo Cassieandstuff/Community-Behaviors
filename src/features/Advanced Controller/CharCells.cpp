@@ -1,0 +1,349 @@
+#include "PCH.h"
+
+#include "CharCells.h"
+
+#include "core/debug/Settings.h"
+#include "platform/nav/Sources.h"
+#include "platform/world/World.h"
+
+#include <hky/exec/Parallel.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+/// @file
+/// @brief CharCells: the world hook's listener, the cells' builder and its sources. Needs pose-search's CB 931484ed (platform/world) and
+///        traversal's HKY 2b5bcfd, e85cfd1, 4e3c91d (through NavCells): it builds in the wave.
+
+namespace CB::feature::controller::cells {
+
+    namespace {
+        namespace lc    = hky::locomotion;
+        namespace hn    = hky::nav;
+        namespace ph    = hky::physics;
+        namespace world = CB::platform::world;
+
+        /// @brief The builder's own workers, at BELOW_NORMAL, as the loop every parallel part of a build runs through: no loop out-competes
+        ///        the game's threads.
+        class Pool {
+        public:
+            explicit Pool(unsigned n)
+            {
+                loop.workers = n;
+                loop.run     = [this](std::size_t count, std::size_t grain, const hky::exec::RangeBody& body) { Run(count, grain, body); };
+                for (unsigned i = 0; i < n; ++i)
+                    threads.emplace_back([this] {
+                        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                        for (;;) {
+                            std::function<void()> job;
+                            {
+                                std::unique_lock lock(m);
+                                cv.wait(lock, [&] { return stop || !jobs.empty(); });
+                                if (stop && jobs.empty()) return;
+                                job = std::move(jobs.front());
+                                jobs.pop_front();
+                            }
+                            job();
+                        }
+                    });
+            }
+            ~Pool()
+            {
+                {
+                    std::lock_guard lock(m);
+                    stop = true;
+                }
+                cv.notify_all();
+                for (auto& t : threads) t.join();
+            }
+            hky::exec::Loop loop;
+
+        private:
+            /// @note One job a worker, each its worker index for the call, taking ranges from one counter; the caller waits for all.
+            void Run(std::size_t count, std::size_t grain, const hky::exec::RangeBody& body)
+            {
+                grain = (std::max)(grain, std::size_t{ 1 });
+                std::atomic<std::size_t> next{ 0 };
+                std::atomic<unsigned>    left{ loop.workers };
+                std::mutex               dm;
+                std::condition_variable  done;
+                {
+                    std::lock_guard lock(m);
+                    for (unsigned w = 0; w < loop.workers; ++w)
+                        jobs.push_back([&, w] {
+                            for (;;) {
+                                const std::size_t b = next.fetch_add(grain);
+                                if (b >= count) break;
+                                body(b, (std::min)(count, b + grain), w);
+                            }
+                            std::lock_guard l2(dm);
+                            if (--left == 0) done.notify_all();
+                        });
+                }
+                cv.notify_all();
+                std::unique_lock l2(dm);
+                done.wait(l2, [&] { return left.load() == 0; });
+            }
+            std::mutex                        m;
+            std::condition_variable           cv;
+            std::deque<std::function<void()>> jobs;
+            std::vector<std::thread>          threads;
+            bool                              stop = false;
+        };
+
+        struct BodyAt {
+            RE::FormID    ref = 0, cell = 0;
+            std::string   model, part;
+            world::Motion motion = world::Motion::Fixed;
+            ph::Transform place, root;
+        };
+
+        /// @brief A reference's copy of its fixed parts, by ref; a moving body's copy, by its body id (the hook's serials stay below this).
+        constexpr std::uint64_t kRefCopy = 1ull << 63;
+
+        struct State {
+            std::mutex                                               lock;
+            std::unique_ptr<Pool>                                    pool;
+            std::shared_ptr<hn::NavWorld>                            tiles;
+            std::unique_ptr<lc::NavCells>                            cells;
+            std::unordered_map<RE::FormID, lc::NavCellKey>           keyOf;    ///< by attached cell
+            std::unordered_map<world::BodyId, BodyAt>                bodies;
+            std::unordered_map<RE::FormID, std::vector<world::BodyId>> fixedOf;   ///< by ref: its fixed bodies
+            /// @brief Models by (model, part), for the builder's source: index into `models`.
+            std::map<std::pair<std::string, std::string>, int>       modelIndex;
+            std::vector<std::pair<std::string, std::string>>         models;
+            std::unordered_map<int, float>                           radius;   ///< by model: its reach from its origin, once read
+        };
+        State& S()
+        {
+            static auto* s = new State;
+            return *s;
+        }
+
+        int ModelId(State& s, const std::string& model, const std::string& part)
+        {
+            const auto key = std::make_pair(model, part);
+            if (const auto it = s.modelIndex.find(key); it != s.modelIndex.end()) return it->second;
+            s.models.push_back(key);
+            return s.modelIndex[key] = static_cast<int>(s.models.size()) - 1;
+        }
+
+        /// @note A box round a copy before its model is read: its reach once known, else a room's.
+        lc::NavCopy CopyOf(State& s, std::uint64_t id, int model, const ph::Transform& place)
+        {
+            lc::NavCopy c;
+            c.id = id, c.model = model, c.place = place;
+            const auto  it = s.radius.find(model);
+            const float r  = (it != s.radius.end() ? it->second : 256.0f) * (place.scale > 0.0f ? place.scale : 1.0f);
+            c.min = { place.position.x - r, place.position.y - r, place.position.z - r };
+            c.max = { place.position.x + r, place.position.y + r, place.position.z + r };
+            return c;
+        }
+
+        void Make(State& s)
+        {
+            if (s.cells) return;
+            const std::string text = CB::core::debug::Value("Performance", "iNavWorkers", "2");
+            const long        asked = text.empty() ? 2 : std::strtol(text.c_str(), nullptr, 10);
+            const unsigned    n     = static_cast<unsigned>(std::clamp<long>(asked, 1, static_cast<long>(hky::exec::MaxWorkers())));
+            s.pool                  = std::make_unique<Pool>(n);
+            s.tiles                 = std::make_shared<hn::NavWorld>(hn::WorldDesc{ .cellSize = 4096.0f });
+            lc::NavCellSettings settings;
+            settings.workers = static_cast<int>(n), settings.loop = &s.pool->loop;
+            lc::NavCellSources sources;
+            sources.model = [](int model) {
+                State& st = S();
+                std::pair<std::string, std::string> key;
+                {
+                    std::lock_guard lock(st.lock);
+                    key = st.models[static_cast<std::size_t>(model)];
+                }
+                lc::NavSourced<lc::MeshModel> got = CB::platform::nav::ModelFor(key.first, key.second);
+                if (got.value) {
+                    float r = 0.0f;
+                    for (const auto& node : got.value->place.nodes) r = (std::max)(r, std::hypot(node.at.x, node.at.y, node.at.z));
+                    for (const auto& t : got.value->place.surface)
+                        for (const ph::Vec3& p : { t.a, t.b, t.c }) r = (std::max)(r, std::hypot(p.x, p.y, p.z));
+                    std::lock_guard lock(st.lock);
+                    st.radius[model] = r;
+                }
+                return got;
+            };
+            /// @note A cell's field is asked by its form, as the hook named it at attach.
+            sources.field = [](const lc::NavCellKey& key) {
+                RE::FormID cell = 0;
+                {
+                    std::lock_guard lock(S().lock);
+                    for (const auto& [form, k] : S().keyOf)
+                        if (k == key) cell = form;
+                }
+                return cell ? CB::platform::nav::FieldFor(cell) : lc::NavSourced<lc::CellField>{};
+            };
+            sources.grid = [](const lc::NavCellKey&, const lc::NavCellBuild& b) -> std::optional<hn::SolidGrid> {
+                return lc::NavCellGrid(b.field.get(), b, 4096.0f, 4, -32768.0f, 32768.0f);
+            };
+            sources.log = [](const std::string& line) { LOG_INFO("{}", line); };
+            sources.threadStart = [] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); };
+            s.cells = std::make_unique<lc::NavCells>(settings, std::move(sources), s.tiles);
+            LOG_INFO("nav cells: on, {} worker(s) at below normal ([Performance] iNavWorkers {}, iMaxThreads {})", n, asked, hky::exec::MaxWorkers());
+        }
+
+        lc::NavCellKey KeyOfInfo(const world::CellInfo& c)
+        {
+            return c.interior ? lc::NavCellKey{ c.cell, true, 0, 0 } : lc::NavCellKey{ c.space, false, c.x, c.y };
+        }
+
+        class Listener final : public world::Listener {
+        public:
+            void CellAttached(const world::CellInfo& cell) override
+            {
+                State& s = S();
+                std::lock_guard lock(s.lock);
+                Make(s);
+                const lc::NavCellKey key = KeyOfInfo(cell);
+                s.keyOf[cell.cell]       = key;
+                s.cells->Attach(key);
+                if (const auto* player = RE::PlayerCharacter::GetSingleton()) {
+                    const RE::NiPoint3 p = player->GetPosition();
+                    s.cells->Focus({ p.x, p.y, p.z });
+                }
+            }
+            void CellSettled(RE::FormID cell) override
+            {
+                State& s = S();
+                std::lock_guard lock(s.lock);
+                if (const auto it = s.keyOf.find(cell); it != s.keyOf.end() && s.cells) s.cells->Settled(it->second);
+            }
+            void CellDetaching(const world::CellInfo& cell) override
+            {
+                State& s = S();
+                std::lock_guard lock(s.lock);
+                const auto      it = s.keyOf.find(cell.cell);
+                if (it == s.keyOf.end() || !s.cells) return;
+                s.cells->Detach(it->second);
+                if (!it->second.interior) s.tiles->RemoveCell(it->second.x, it->second.y);
+                s.keyOf.erase(it);
+            }
+            void BodyAdded(const world::Body& body) override
+            {
+                State& s = S();
+                std::lock_guard lock(s.lock);
+                const auto      key = s.keyOf.find(body.cell);
+                if (key == s.keyOf.end() || !s.cells) return;
+                s.bodies[body.id] = { body.ref, body.cell, body.model, body.part, body.motion, body.place, body.root };
+                AddAsCopy(s, key->second, body.id);
+            }
+            void BodyRemoved(world::BodyId id) override
+            {
+                State& s = S();
+                std::lock_guard lock(s.lock);
+                if (!s.bodies.count(id) || !s.cells) return;
+                RemoveAsCopy(s, id);
+                s.bodies.erase(id);
+            }
+            void MotionChanged(world::BodyId id, world::Motion motion) override
+            {
+                State& s = S();
+                std::lock_guard lock(s.lock);
+                const auto      it = s.bodies.find(id);
+                if (it == s.bodies.end() || !s.cells) return;
+                const auto key = s.keyOf.find(it->second.cell);
+                RemoveAsCopy(s, id);
+                it->second.motion = motion;
+                if (const auto now = world::World(id)) it->second.place = *now;
+                if (key != s.keyOf.end()) AddAsCopy(s, key->second, id);
+            }
+            void Awake(std::span<const world::BodyId> ids, bool awake) override
+            {
+                if (awake) return;
+                State& s = S();
+                std::lock_guard lock(s.lock);
+                if (!s.cells) return;
+                for (const world::BodyId id : ids) {
+                    const auto it = s.bodies.find(id);
+                    if (it == s.bodies.end() || it->second.motion == world::Motion::Fixed) continue;
+                    const auto now = world::World(id);
+                    if (!now || *now == it->second.place) continue;
+                    it->second.place = *now;
+                    const RE::FormID cell = world::CellAt(now->position);
+                    const auto       key  = s.keyOf.find(cell ? cell : it->second.cell);
+                    if (key == s.keyOf.end()) continue;
+                    it->second.cell     = key->first;
+                    const lc::NavCopy c = CopyOf(s, id, ModelId(s, it->second.model, it->second.part), *now);
+                    s.cells->Move(id, key->second, c.place, c.min, c.max);
+                }
+            }
+
+        private:
+            static void AddAsCopy(State& s, const lc::NavCellKey& key, world::BodyId id)
+            {
+                const BodyAt& b = s.bodies[id];
+                if (b.motion == world::Motion::Fixed) {
+                    auto& fixed = s.fixedOf[b.ref];
+                    fixed.push_back(id);
+                    if (fixed.size() == 1) s.cells->Add(key, CopyOf(s, kRefCopy | b.ref, ModelId(s, b.model, ""), b.root));
+                } else {
+                    s.cells->Add(key, CopyOf(s, id, ModelId(s, b.model, b.part), b.place));
+                }
+            }
+            static void RemoveAsCopy(State& s, world::BodyId id)
+            {
+                const BodyAt& b = s.bodies[id];
+                if (b.motion == world::Motion::Fixed) {
+                    auto& fixed = s.fixedOf[b.ref];
+                    fixed.erase(std::remove(fixed.begin(), fixed.end(), id), fixed.end());
+                    if (fixed.empty()) s.fixedOf.erase(b.ref), s.cells->Remove(kRefCopy | b.ref);
+                } else {
+                    s.cells->Remove(id);
+                }
+            }
+        };
+
+        Listener   g_listener;
+        [[maybe_unused]] const bool g_subscribed = world::Subscribe(&g_listener);
+    }  // namespace
+
+    bool Ready(RE::FormID cell)
+    {
+        State& s = S();
+        std::lock_guard lock(s.lock);
+        const auto      it = s.keyOf.find(cell);
+        return it != s.keyOf.end() && s.cells && s.cells->Ready(it->second);
+    }
+
+    bool ReadyAt(const ph::Vec3& point) { return Ready(world::CellAt(point)); }
+
+    std::shared_ptr<const lc::NavCellBuild> Built(RE::FormID cell)
+    {
+        State& s = S();
+        std::lock_guard lock(s.lock);
+        const auto      it = s.keyOf.find(cell);
+        return it != s.keyOf.end() && s.cells ? s.cells->Built(it->second) : nullptr;
+    }
+
+    std::shared_ptr<const hn::NavWorld> Tiles()
+    {
+        State& s = S();
+        std::lock_guard lock(s.lock);
+        return s.tiles;
+    }
+
+    void SourcesChanged()
+    {
+        State& s = S();
+        std::lock_guard lock(s.lock);
+        if (!s.cells) return;
+        for (const auto& [form, key] : s.keyOf) s.cells->Ask(key);
+    }
+
+}  // namespace CB::feature::controller::cells

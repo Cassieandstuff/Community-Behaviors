@@ -2,6 +2,7 @@
   "note": "The player's own keys: the menu saves them to player.ini, which no deploy touches. default is the code's default today; player.ini keeps only values that differ from it, so a later round's better default still reaches the player.",
   "keys": [
     { "section": "Camera", "key": "bEnable", "default": "true" },
+    { "section": "Performance", "key": "iNavWorkers", "default": "2" },
     { "section": "Dodge", "key": "bAdvancedDodge", "default": "true" },
     { "section": "Shouts", "key": "bChargeJump", "default": "true" },
     { "section": "Shouts", "key": "bThuumPool", "default": "true" },

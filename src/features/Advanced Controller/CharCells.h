@@ -1,0 +1,30 @@
+#pragma once
+
+#include <hky/locomotion/NavCells.h>
+#include <hky/nav/NavMesh.h>
+#include <hky/runtime/Physics.h>
+
+#include <memory>
+
+/// @file
+/// @brief The graph in the game (master plan round 3): the world hook's cells and bodies into HKY's cell builder (NavCells), each loaded
+///        cell's place graph, potentials and links built on workers of our own and published by swap.
+/// @note  `[Performance] iNavWorkers` (the Settings page; default 2, at most iMaxThreads): the builder's workers, at BELOW_NORMAL.
+/// @note  Bodies count at rest only: a reference's fixed bodies are one copy, placed by its root; a keyframed or dynamic body is a copy of
+///        its own, read where it comes to rest. What moves without resting is round 4's.
+/// @note  Until D1c, our own tiles go into a navmesh of their own (Tiles), beside the height field's, so one run can compare the two.
+
+namespace CB::feature::controller::cells {
+
+    /// @brief Whether the cell has its graph built (a cell not ready reads as unknown, never empty).
+    bool Ready(RE::FormID cell);
+    /// @brief The same for the attached cell holding `point` (game units).
+    bool ReadyAt(const hky::physics::Vec3& point);
+    /// @brief The cell's published build; null when not ready.
+    std::shared_ptr<const hky::locomotion::NavCellBuild> Built(RE::FormID cell);
+    /// @brief Our tiles, from the cell field and the links of potentials (D1a); null before the first cell attaches.
+    std::shared_ptr<const hky::nav::NavWorld> Tiles();
+    /// @brief What answered later (a bake read, a cell's land) is in: the cells waiting are asked again now, not after their retry.
+    void SourcesChanged();
+
+}  // namespace CB::feature::controller::cells
