@@ -4,6 +4,7 @@
 
 #include "core/debug/Settings.h"
 #include "platform/nav/Sources.h"
+#include "platform/traversal/Traversal.h"
 #include "platform/world/World.h"
 
 #include <hky/locomotion/NavCells.h>
@@ -24,8 +25,9 @@
 #include <vector>
 
 /// @file
-/// @brief CharCells: the world hook's listener, the cells' builder and its sources. Needs pose-search's CB 931484ed (platform/world) and
-///        traversal's HKY 2b5bcfd, e85cfd1, 4e3c91d (through NavCells): it builds in the wave.
+/// @brief CharCells: the world hook's listener, the cells' builder and its sources. Needs pose-search's CB 931484ed (platform/world),
+///        traversal's CB d0c5c092 (platform/traversal: the sources, BodyBox) and HKY 2b5bcfd, e85cfd1, 4e3c91d (through NavCells): it
+///        builds in the wave.
 
 namespace CB::feature::controller::cells {
 
@@ -113,11 +115,44 @@ namespace CB::feature::controller::cells {
         };
 
         struct BodyAt {
-            RE::FormID    ref = 0, cell = 0;
-            std::string   model, part;
-            world::Motion motion = world::Motion::Fixed;
-            ph::Transform place, root;
+            RE::FormID                     ref = 0, cell = 0;
+            std::string                    model, part;
+            world::Motion                  motion = world::Motion::Fixed;
+            ph::Transform                  place, root;
+            std::optional<lc::OrientedBox> box;   ///< its shape's own box, at `place` (traversal's BodyBox)
         };
+
+        ph::Quat Mul(const ph::Quat& a, const ph::Quat& b)
+        {
+            return { a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x, a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+                     a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z };
+        }
+        ph::Quat Conj(const ph::Quat& q) { return { -q.x, -q.y, -q.z, q.w }; }
+        ph::Vec3 Turn(const ph::Quat& q, const ph::Vec3& v)
+        {
+            const ph::Quat r = Mul(Mul(q, { v.x, v.y, v.z, 0.0f }), Conj(q));
+            return { r.x, r.y, r.z };
+        }
+        /// @brief A box carried from where its body was to where it is.
+        lc::OrientedBox Carried(const lc::OrientedBox& box, const ph::Transform& was, const ph::Transform& now)
+        {
+            const ph::Quat turn = Mul(now.rotation, Conj(was.rotation));
+            const ph::Vec3 off  = Turn(turn, { box.place.position.x - was.position.x, box.place.position.y - was.position.y, box.place.position.z - was.position.z });
+            lc::OrientedBox out = box;
+            out.place.position  = { now.position.x + off.x, now.position.y + off.y, now.position.z + off.z };
+            out.place.rotation  = Mul(turn, box.place.rotation);
+            return out;
+        }
+        /// @brief A box's corners' box.
+        void Grow(const lc::OrientedBox& b, ph::Vec3& lo, ph::Vec3& hi, bool& any)
+        {
+            for (int i = 0; i < 8; ++i) {
+                const ph::Vec3 d = Turn(b.place.rotation, { (i & 1) ? b.half.x : -b.half.x, (i & 2) ? b.half.y : -b.half.y, (i & 4) ? b.half.z : -b.half.z });
+                const ph::Vec3 p{ b.place.position.x + d.x, b.place.position.y + d.y, b.place.position.z + d.z };
+                lo = any ? ph::Vec3{ (std::min)(lo.x, p.x), (std::min)(lo.y, p.y), (std::min)(lo.z, p.z) } : p;
+                hi = any ? ph::Vec3{ (std::max)(hi.x, p.x), (std::max)(hi.y, p.y), (std::max)(hi.z, p.z) } : p, any = true;
+            }
+        }
 
         /// @brief A reference's copy of its fixed parts, by ref; a moving body's copy, by its body id (the hook's serials stay below this).
         constexpr std::uint64_t kRefCopy = 1ull << 63;
@@ -150,15 +185,27 @@ namespace CB::feature::controller::cells {
         }
 
         /// @note A box round a copy before its model is read: its reach once known, else a room's.
-        lc::NavCopy CopyOf(State& s, std::uint64_t id, int model, const ph::Transform& place)
+        /// @note Its parts' boxes when traversal had them (each body's own, oriented: the closing box and, while its model is coming, what
+        ///       reads unknown), else a box round it by its model's reach once read, else a room's.
+        lc::NavCopy CopyOf(State& s, std::uint64_t id, int model, const ph::Transform& place, std::vector<lc::OrientedBox> parts = {})
         {
             lc::NavCopy c;
-            c.id = id, c.model = model, c.place = place;
+            c.id = id, c.model = model, c.place = place, c.parts = std::move(parts);
+            bool any = false;
+            for (const auto& b : c.parts) Grow(b, c.min, c.max, any);
+            if (any) return c;
             const auto  it = s.radius.find(model);
             const float r  = (it != s.radius.end() ? it->second : 256.0f) * (place.scale > 0.0f ? place.scale : 1.0f);
             c.min = { place.position.x - r, place.position.y - r, place.position.z - r };
             c.max = { place.position.x + r, place.position.y + r, place.position.z + r };
             return c;
+        }
+        std::vector<lc::OrientedBox> FixedParts(State& s, RE::FormID ref)
+        {
+            std::vector<lc::OrientedBox> out;
+            for (const world::BodyId id : s.fixedOf[ref])
+                if (const auto& b = s.bodies[id].box) out.push_back(*b);
+            return out;
         }
 
         void Make(State& s)
@@ -206,7 +253,13 @@ namespace CB::feature::controller::cells {
             };
             sources.log = [](const std::string& line) { LOG_INFO("{}", line); };
             sources.threadStart = [] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); };
+            sources.name = [](int model) {
+                std::lock_guard lock(S().lock);
+                const auto& [m, part] = S().models[static_cast<std::size_t>(model)];
+                return part.empty() ? m : m + " (" + part + ")";
+            };
             s.cells = std::make_unique<lc::NavCells>(settings, std::move(sources), s.tiles);
+            CB::platform::traversal::OnSourcesChanged(&SourcesChanged);
             LOG_INFO("nav cells: on, {} worker(s) at below normal ([Performance] iNavWorkers {}, iMaxThreads {})", n, asked, hky::exec::MaxWorkers());
         }
 
@@ -262,7 +315,7 @@ namespace CB::feature::controller::cells {
                 std::lock_guard lock(s.lock);
                 const auto      key = s.keyOf.find(body.cell);
                 if (key == s.keyOf.end() || !s.cells) return;
-                s.bodies[body.id] = { body.ref, body.cell, body.model, body.part, body.motion, body.place, body.root };
+                s.bodies[body.id] = { body.ref, body.cell, body.model, body.part, body.motion, body.place, body.root, CB::platform::traversal::BodyBox(body.id) };
                 AddAsCopy(s, key->second, body.id);
             }
             void BodyRemoved(world::BodyId id) override
@@ -282,7 +335,10 @@ namespace CB::feature::controller::cells {
                 const auto key = s.keyOf.find(it->second.cell);
                 RemoveAsCopy(s, id);
                 it->second.motion = motion;
-                if (const auto now = world::World(id)) it->second.place = *now;
+                if (const auto now = world::World(id)) {
+                    if (it->second.box) it->second.box = Carried(*it->second.box, it->second.place, *now);
+                    it->second.place = *now;
+                }
                 if (key != s.keyOf.end()) AddAsCopy(s, key->second, id);
             }
             void Awake(std::span<const world::BodyId> ids, bool awake) override
@@ -296,12 +352,15 @@ namespace CB::feature::controller::cells {
                     if (it == s.bodies.end() || it->second.motion == world::Motion::Fixed) continue;
                     const auto now = world::World(id);
                     if (!now || *now == it->second.place) continue;
+                    if (it->second.box) it->second.box = Carried(*it->second.box, it->second.place, *now);
                     it->second.place = *now;
                     const RE::FormID cell = world::CellAt(now->position);
                     const auto       key  = s.keyOf.find(cell ? cell : it->second.cell);
                     if (key == s.keyOf.end()) continue;
                     it->second.cell     = key->first;
-                    const lc::NavCopy c = CopyOf(s, id, ModelId(s, it->second.model, it->second.part), *now);
+                    std::vector<lc::OrientedBox> parts;
+                    if (it->second.box) parts.push_back(*it->second.box);
+                    const lc::NavCopy c = CopyOf(s, id, ModelId(s, it->second.model, it->second.part), *now, std::move(parts));
                     s.cells->Move(id, key->second, c.place, c.min, c.max);
                 }
             }
@@ -313,9 +372,13 @@ namespace CB::feature::controller::cells {
                 if (b.motion == world::Motion::Fixed) {
                     auto& fixed = s.fixedOf[b.ref];
                     fixed.push_back(id);
-                    if (fixed.size() == 1) s.cells->Add(key, CopyOf(s, kRefCopy | b.ref, ModelId(s, b.model, ""), b.root));
+                    /// @note Every fixed body of the reference is one copy: one more of its bodies is it again, with that body's box too.
+                    if (fixed.size() > 1) s.cells->Remove(kRefCopy | b.ref);
+                    s.cells->Add(key, CopyOf(s, kRefCopy | b.ref, ModelId(s, b.model, ""), b.root, FixedParts(s, b.ref)));
                 } else {
-                    s.cells->Add(key, CopyOf(s, id, ModelId(s, b.model, b.part), b.place));
+                    std::vector<lc::OrientedBox> parts;
+                    if (b.box) parts.push_back(*b.box);
+                    s.cells->Add(key, CopyOf(s, id, ModelId(s, b.model, b.part), b.place, std::move(parts)));
                 }
             }
             static void RemoveAsCopy(State& s, world::BodyId id)
@@ -324,7 +387,11 @@ namespace CB::feature::controller::cells {
                 if (b.motion == world::Motion::Fixed) {
                     auto& fixed = s.fixedOf[b.ref];
                     fixed.erase(std::remove(fixed.begin(), fixed.end(), id), fixed.end());
-                    if (fixed.empty()) s.fixedOf.erase(b.ref), s.cells->Remove(kRefCopy | b.ref);
+                    s.cells->Remove(kRefCopy | b.ref);
+                    /// @note Its other fixed bodies stay one copy, without this body's box.
+                    if (fixed.empty()) s.fixedOf.erase(b.ref);
+                    else if (const auto key = s.keyOf.find(s.bodies[fixed.front()].cell); key != s.keyOf.end())
+                        s.cells->Add(key->second, CopyOf(s, kRefCopy | b.ref, ModelId(s, b.model, ""), s.bodies[fixed.front()].root, FixedParts(s, b.ref)));
                 } else {
                     s.cells->Remove(id);
                 }
