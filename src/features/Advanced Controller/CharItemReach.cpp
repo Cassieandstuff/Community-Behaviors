@@ -1046,6 +1046,12 @@ namespace CB::feature::controller::itemreach {
 
     bool Leads() { return walk::Leads(); }
 
+    bool Busy()
+    {
+        const Phase phase = g_phase.load(std::memory_order_acquire);
+        return phase == Phase::Frees || phase == Phase::Reaches || phase == Phase::Rises;
+    }
+
     void Hands(std::array<hky::locomotion::HandAnswer, 2>& hand)
     {
         HandOut&         o = Out();

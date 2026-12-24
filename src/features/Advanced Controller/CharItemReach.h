@@ -31,4 +31,9 @@ namespace CB::feature::controller::itemreach {
     ///        goes by what the player means (CharIntent.h) may read it. Any thread.
     bool Leads();
 
+    /// @brief Whether a pickup is hers now, from the moment she stands to take it until its clip is over: her hands then have something to do.
+    /// @note  A free hand that finds a counter to lean on blends the lean pose over the pickup, and that blend scales the clip's float slots with
+    ///        it (by 1 - weight squared): the touch and the hand's own track then never reach what they are asked for. Any thread.
+    bool Busy();
+
 }  // namespace CB::feature::controller::itemreach
