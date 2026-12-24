@@ -1538,6 +1538,8 @@ namespace CB::feature {
                 const float still = leap.wall && !leap.here ? (std::max)(0.0f, away - leap.goAt) / (std::max)(speed, 60.0f) : 0.0f;
                 t.gather = leap, t.gatherLeft = (std::max)(still, onward || hops || speed >= kRuns ? (std::min)(most, kOn) : most), t.gatherTook = 0.0f, t.gatherRuns = runs;
                 if (runs) return wait();
+                /// @note The jump start is played to push off by then (the node reads GroundNote::jumpIn), from this first step of it.
+                t.launchIn = t.gatherLeft, t.launchVz = leap.vz / kGameUnitsPerHavok;
                 ch::takeoff::Begin();
                 ch::rail::Gathering(true);
                 return wait();
