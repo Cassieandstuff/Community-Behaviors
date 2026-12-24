@@ -11,6 +11,9 @@
 #include <cstdint>
 #include <vector>
 
+class hkpEntity;
+class hkpWorld;
+
 /// @file
 /// @brief The game's collision near a point as triangles, read out of its shapes: what a ray can only be asked about, seen whole.
 /// @note  The broad phase gives the bodies in the box and each mesh's own tree its triangles in it, so a town costs what is close by, not
@@ -43,5 +46,15 @@ namespace CB::platform::physics {
     /// @pre   Called where GameWorld may be: inside a character's update, outside the physics step.
     TriangleReport ReadTriangles(::bhkWorld* world, QueryTag& tag, const TriangleBox& box, std::vector<hky::locomotion::MeshTriangle>& out,
                                  std::vector<TriangleSource>* sources = nullptr);
+
+    /// @brief One body's collision as triangles in the world (game units), under its world's read lock: what a model is made from when its
+    ///        NIF has no bake (traversal's model provider).
+    /// @param entity the hkpEntity (world::Body::entity, valid until its BodyRemoved); world its hkpWorld (world::Body::world)
+    /// @param closed set when every leaf was a closed solid (a box or a hull); a mesh, a round or an unread leaf leaves it false
+    /// @pre   Not inside the physics step: the hook's delivery thread, or a character's update.
+    TriangleReport ReadBodyTriangles(const ::hkpEntity* entity, const ::hkpWorld* world, std::vector<hky::locomotion::MeshTriangle>& out, bool& closed);
+    /// @brief One body's shape box in its own frame (game units) and that frame in the world, under its world's read lock.
+    /// @return false when it has no shape
+    bool ReadBodyBox(const ::hkpEntity* entity, const ::hkpWorld* world, hky::physics::Transform& frame, hky::physics::Vec3& lo, hky::physics::Vec3& hi);
 
 }  // namespace CB::platform::physics

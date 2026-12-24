@@ -7,6 +7,7 @@
 #include <Physics/Collide/Shape/hkpShape.h>
 #include <Physics/Collide/Shape/hkpShapeContainer.h>
 #include <Physics/Dynamics/Entity/hkpRigidBody.h>
+#include <Physics/Dynamics/World/hkpWorld.h>
 
 #include <RE/H/hkAabb.h>
 #include <RE/H/hkpBroadPhase.h>
@@ -74,6 +75,7 @@ namespace CB::platform::physics {
                 const auto child = [&](std::ptrdiff_t offset) { return *reinterpret_cast<const ::hkpShape* const*>(at(offset)); };
                 switch (shape->getType()) {
                 case ::HK_SHAPE_TRIANGLE: {
+                    m_open          = true;
                     const auto* tri = static_cast<const ::hkpTriangleShape*>(shape);
                     Add(frame.Out(Of(tri->getVertex(0))), frame.Out(Of(tri->getVertex(1))), frame.Out(Of(tri->getVertex(2))));
                     return;
@@ -96,12 +98,14 @@ namespace CB::platform::physics {
                 case ::HK_SHAPE_COMPRESSED_MESH:
                 case ::HK_SHAPE_EXTENDED_MESH:
                 case ::HK_SHAPE_TRIANGLE_COLLECTION: return All(shape, frame, depth);
-                default: ++m_report.round; return;
+                default: ++m_report.round, m_open = true; return;
                 }
             }
 
             /// @brief Whether what was read since the last asking was land.
             bool TookLand() { return std::exchange(m_land, false); }
+            /// @brief Whether a leaf that is no closed solid was met (a mesh's triangle, a round or unread leaf).
+            bool Open() const { return m_open; }
 
         private:
             void Add(V3 a, V3 b, V3 c)
@@ -174,7 +178,7 @@ namespace CB::platform::physics {
                 const auto*   four  = *reinterpret_cast<const float* const*>(shape + 0x50);
                 const int     n     = *reinterpret_cast<const std::int32_t*>(shape + 0x60);
                 if (!four || n < 4 || n > kMost) {
-                    ++m_report.round;
+                    ++m_report.round, m_open = true;
                     return;
                 }
                 std::vector<V3> v(static_cast<std::size_t>(n));
@@ -221,7 +225,7 @@ namespace CB::platform::physics {
             V3                             m_min, m_max;
             std::vector<lc::MeshTriangle>& m_out;
             TriangleReport&                m_report;
-            bool                           m_land = false;
+            bool                           m_land = false, m_open = false;
         };
 
         bool Fixed(const ::hkpCollidable& body)
@@ -292,6 +296,72 @@ namespace CB::platform::physics {
         report.ms        = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - from).count();
         timer.Hit(report.triangles > 0);
         return report;
+    }
+
+    namespace {
+        /// @brief A frame's rotation as a unit quaternion (x, y, z, w), from its columns.
+        ph::Quat QuatOf(const Frame& f)
+        {
+            const float m00 = f.x.x, m11 = f.y.y, m22 = f.z.z, trace = m00 + m11 + m22;
+            ph::Quat    q;
+            if (trace > 0.0f) {
+                const float s = std::sqrt(trace + 1.0f) * 2.0f;
+                q             = { (f.y.z - f.z.y) / s, (f.z.x - f.x.z) / s, (f.x.y - f.y.x) / s, 0.25f * s };
+            } else if (m00 > m11 && m00 > m22) {
+                const float s = std::sqrt(1.0f + m00 - m11 - m22) * 2.0f;
+                q             = { 0.25f * s, (f.y.x + f.x.y) / s, (f.z.x + f.x.z) / s, (f.y.z - f.z.y) / s };
+            } else if (m11 > m22) {
+                const float s = std::sqrt(1.0f + m11 - m00 - m22) * 2.0f;
+                q             = { (f.y.x + f.x.y) / s, 0.25f * s, (f.z.y + f.y.z) / s, (f.z.x - f.x.z) / s };
+            } else {
+                const float s = std::sqrt(1.0f + m22 - m00 - m11) * 2.0f;
+                q             = { (f.z.x + f.x.z) / s, (f.z.y + f.y.z) / s, 0.25f * s, (f.x.y - f.y.x) / s };
+            }
+            return q;
+        }
+    }  // namespace
+
+    TriangleReport ReadBodyTriangles(const ::hkpEntity* entity, const ::hkpWorld* world, std::vector<lc::MeshTriangle>& out, bool& closed)
+    {
+        out.clear();
+        closed = false;
+        TriangleReport report;
+        if (!entity || !world) return report;
+        const auto from = std::chrono::steady_clock::now();
+        {
+            const ::bhkWorldLock   lock(const_cast<::hkpWorld*>(world), 0);
+            const ::hkpCollidable* body = entity->getCollidable();
+            if (!body || !body->getShape()) return report;
+            /// @note The whole body: a box round everything.
+            TriangleBox all;
+            all.min = { -1.0e9f, -1.0e9f, -1.0e9f }, all.max = { 1.0e9f, 1.0e9f, 1.0e9f };
+            Reader reader(all, out, report);
+            reader.Read(body->getShape(), Frame::At(&body->getTransform()));
+            closed = !out.empty() && !reader.Open() && !report.full;
+        }
+        report.bodies    = out.empty() ? 0 : 1;
+        report.triangles = static_cast<int>(out.size());
+        report.ms        = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - from).count();
+        return report;
+    }
+
+    bool ReadBodyBox(const ::hkpEntity* entity, const ::hkpWorld* world, ph::Transform& frame, ph::Vec3& lo, ph::Vec3& hi)
+    {
+        if (!entity || !world) return false;
+        const ::bhkWorldLock   lock(const_cast<::hkpWorld*>(world), 0);
+        const ::hkpCollidable* body = entity->getCollidable();
+        if (!body || !body->getShape()) return false;
+        ::hkTransform identity;
+        identity.setIdentity();
+        ::hkAabb box;
+        body->getShape()->getAabb(identity, 0.0f, box);
+        const Frame f = Frame::At(&body->getTransform());
+        frame.position = { f.t.x * kToGame, f.t.y * kToGame, f.t.z * kToGame };
+        frame.rotation = QuatOf(f);
+        frame.scale    = 1.0f;
+        lo             = { box.m_min(0) * kToGame, box.m_min(1) * kToGame, box.m_min(2) * kToGame };
+        hi             = { box.m_max(0) * kToGame, box.m_max(1) * kToGame, box.m_max(2) * kToGame };
+        return true;
     }
 
 }  // namespace CB::platform::physics
