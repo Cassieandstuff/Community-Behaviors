@@ -58,13 +58,13 @@ endif()
 # the class schema, units, compile/decompile/merge, rules, relay (hky::core) and the locomotion model
 # (hky::locomotion). It also owns schema/ (compiled into hky::core) and its version (HKY_SCHEMA_VERSION), and ships its
 # debug probes (hky_builder_probes).
-# Local builds point FETCHCONTENT_SOURCE_DIR_HKY-SDK at a checkout. The engine's tests (engine-tests) build here too
-# when CB is top-level, so one ctest covers both.
+# Local builds point FETCHCONTENT_SOURCE_DIR_HKY-SDK at a checkout. The engine's tests (engine-tests) build and run in
+# HKY-SDK's own build; here only with -DCB_BUILD_HKY_TESTS=ON, so a test file's mistake can't fail the plugin's build.
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/SctSources.cmake")   # sct_collect_sources() — the underscore-exclusion source glob
 include(FetchContent)
-if(CB_STANDALONE)
-    set(HKY_BUILD_TESTS ON CACHE BOOL "Build HKY-SDK's tests" FORCE)
-endif()
+option(CB_BUILD_HKY_TESTS "Also build HKY-SDK's tests (engine-tests) in this tree" OFF)
+# FORCE: a tree configured before this option kept HKY_BUILD_TESTS ON in its cache.
+set(HKY_BUILD_TESTS ${CB_BUILD_HKY_TESTS} CACHE BOOL "Build HKY-SDK's tests" FORCE)
 # hky::nav: the game's navmeshes as Detour tiles, built per loaded cell for parkour's ways (needs recastnavigation).
 set(HKY_BUILD_NAV ON CACHE BOOL "Build hky::nav, navmeshes over Recast & Detour" FORCE)
 FetchContent_Declare(HKY-SDK
