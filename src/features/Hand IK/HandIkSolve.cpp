@@ -4,6 +4,7 @@
 
 #include "core/debug/Settings.h"
 
+#include <hky/locomotion/ArmsAround.h>
 #include <hky/locomotion/Dock.h>
 #include <platform/game/AnimationGraph.h>
 #include <platform/game/Character.h>
@@ -31,12 +32,12 @@
 #include <array>
 #include <cmath>
 #include <mutex>
-#include <optional>
 #include <span>
 #include <chrono>
+#include <memory>
 #include <string>
+#include <string_view>
 #include <format>
-#include <cstring>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -299,12 +300,23 @@ namespace CB::feature::handik {
 
         namespace lc = hky::locomotion;
 
+        /// @brief What is kept of a character's arms from one frame to the next.
+        /// @note  The bones are found when a hand goes up, and again for another skeleton. A character gone with a hand up leaves its entry, and another
+        ///        character and skeleton may come to lie where they were: the parents tell them apart.
+        struct ArmsUp {
+            const ::hkaSkeleton*              skeleton = nullptr;
+            const ::hkbHandIkDriverInfo*      info     = nullptr;
+            std::vector<std::int16_t>         parents;
+            std::shared_ptr<const lc::ArmRig> rig;
+            std::array<float, 2>              swing{};   ///< how far each elbow is swung now, radians
+        };
+
         struct ArmState {
             std::mutex lock;
             ArmTuning  tune;
             ArmReport  report;
-            /// @brief How far each elbow is swung now, radians; gone once the hand is down.
-            std::unordered_map<const ::hkbCharacter*, std::array<float, 2>> swing;
+            /// @brief One for each character with a hand up, gone once both are down.
+            std::unordered_map<const ::hkbCharacter*, ArmsUp> up;
         };
         ArmState& ArmsNow()
         {
@@ -312,59 +324,69 @@ namespace CB::feature::handik {
             return *state;
         }
 
-        hky::physics::Vec3 P(const ik::Vec3& v) { return { v.x, v.y, v.z }; }
-        ik::Vec3           P(const hky::physics::Vec3& v) { return { v.x, v.y, v.z }; }
+        namespace pm = hky::locomotion::pose_math;
 
-        /// @brief One hand's control as the driver reads it, in the pose's space.
-        struct Reach {
-            float    on = 0.0f;
-            ik::Vec3 target, normal;
-        };
+        hky::physics::Vec3 Vec(const ::hkVector4& v) { return { v.getQuad().m128_f32[0], v.getQuad().m128_f32[1], v.getQuad().m128_f32[2] }; }
+        hky::physics::Quat Quat(const ::hkQuaternion& q)
+        {
+            const __m128& v = q.m_vec.getQuad();
+            return { v.m128_f32[0], v.m128_f32[1], v.m128_f32[2], v.m128_f32[3] };
+        }
 
-        /// @brief Her arms about a vanilla hand IK drive: the collarbone gives before it, and the elbow swings clear of her body after.
-        /// @note  The wrist, the hand and so the palm stay where the driver put them; the turn the elbow's swing gives the arm is shared out
-        ///        along the twist bones, so neither the wrist nor the shoulder is wrung.
+        std::span<const std::int16_t> Parents(const ::hkaSkeleton& skeleton)
+        {
+            return { skeleton.m_parentIndices.begin(), static_cast<std::size_t>(skeleton.m_parentIndices.getSize()) };
+        }
+
+        std::shared_ptr<const lc::ArmRig> RigOf(const ::hkaSkeleton& skeleton, const ::hkbHandIkDriverInfo& info)
+        {
+            std::vector<std::string_view> names(static_cast<std::size_t>(skeleton.m_bones.getSize()));
+            for (std::size_t b = 0; b < names.size(); ++b)
+                if (const char* name = skeleton.m_bones[static_cast<int>(b)].m_name.cString()) names[b] = name;
+            std::vector<lc::ArmBones> hands;
+            for (int i = 0; i < 2 && i < info.m_hands.getSize(); ++i) {
+                const auto& h = info.m_hands[i];
+                hands.push_back({ h.m_shoulderIndex, h.m_elbowIndex, h.m_wristIndex, Vec(h.m_handOffsetLS) });
+            }
+            return std::make_shared<const lc::ArmRig>(names, Parents(skeleton), hands);
+        }
+
+        /// @brief Her arms about a vanilla hand IK drive, by HKY's rules (locomotion/ArmsAround.h): the collarbone gives before it, and the elbow
+        ///        swings clear of her body after.
         class ArmsAround {
         public:
-            ArmsAround(const ::hkbContext& context, ::hkbGeneratorOutput& output) : m_character(context.m_character), m_output(output)
+            ArmsAround(const ::hkbContext& context, ::hkbGeneratorOutput& output) : m_character(context.m_character), m_output(output), m_tune(Arms())
             {
-                const ::hkbCharacterSetup* setup = m_character->m_setup.val();
-                const ::hkbCharacterData*  data  = setup ? setup->m_data.val() : nullptr;
-                m_info                           = data ? data->m_handIkDriverInfo.val() : nullptr;
-                m_skeleton                       = setup ? setup->m_animationSkeleton.val() : nullptr;
-                m_tune                           = Arms();
-                if (!m_info || !m_skeleton || !m_tune.on || !output.isValid(::hkbGeneratorOutput::TRACK_POSE)) return;
-                const ::hkQsTransform& wfm = output.accessWorldFromModel();
-                const ik::Quat         in  = ik::Conjugate(ik::Normalized(Q(wfm.m_rotation)));
-                const ik::Vec3         at  = V(wfm.m_translation);
-                for (int i = 0; i < 2 && i < m_info->m_hands.getSize(); ++i) {
+                const ::hkbCharacterSetup*   setup = m_character->m_setup.val();
+                const ::hkbCharacterData*    data  = setup ? setup->m_data.val() : nullptr;
+                const ::hkbHandIkDriverInfo* info  = data ? data->m_handIkDriverInfo.val() : nullptr;
+                m_skeleton                         = setup ? setup->m_animationSkeleton.val() : nullptr;
+                if (!info || !m_skeleton || !m_tune.on || !output.isValid(::hkbGeneratorOutput::TRACK_POSE)) return;
+                const ::hkQsTransform&   wfm = output.accessWorldFromModel();
+                const hky::physics::Quat in  = pm::Conjugate(pm::Normalized(Quat(wfm.m_rotation)));
+                const hky::physics::Vec3 at  = Vec(wfm.m_translation);
+                for (int i = 0; i < 2 && i < info->m_hands.getSize(); ++i) {
                     const int track = ::hkbGeneratorOutput::TRACK_HAND_IK_CONTROLS_NON_BLENDABLE_0 + i;
                     if (!output.isValid(track) || output.getTrackHeader(track).m_onFraction <= 0.0f) continue;
                     const auto& c = *static_cast<const ::hkbHandIkControlData*>(output.getTrackData(track));
                     if (!(c.m_transformOnFraction > 0.0f && c.m_transformOnFraction <= 1.0f)) continue;
-                    m_reach[i] = { c.m_transformOnFraction, ik::Rotate(in, V(c.m_targetPosition) - at), ik::Rotate(in, V(c.m_targetNormal)) };
+                    m_reach[i] = { c.m_transformOnFraction, pm::Rotate(in, pm::Sub(Vec(c.m_targetPosition), at)), pm::Rotate(in, Vec(c.m_targetNormal)) };
                     m_any      = true;
                 }
                 m_scale = wfm.m_scale.getQuad().m128_f32[0];
+                if (!m_any) return;
+                ArmState&        s = ArmsNow();
+                std::scoped_lock lock(s.lock);
+                ArmsUp&          up = s.up[m_character];
+                const auto       parents = Parents(*m_skeleton);
+                if (up.skeleton != m_skeleton || up.info != info || !std::ranges::equal(up.parents, parents))
+                    up = { m_skeleton, info, { parents.begin(), parents.end() }, RigOf(*m_skeleton, *info), up.swing };
+                m_rig = up.rig, m_swing = up.swing;
             }
 
             void Before()
             {
-                if (!m_any) return;
-                Pose pose(*m_skeleton, m_output, m_scale);
-                for (int i = 0; i < 2; ++i) {
-                    if (m_reach[i].on <= 0.0f) continue;
-                    const ::hkInt16 shoulder = m_info->m_hands[i].m_shoulderIndex;
-                    if (!pose.Valid(shoulder)) continue;
-                    const ::hkInt16 collar = m_skeleton->m_parentIndices[shoulder];
-                    if (!pose.Valid(collar) || !Named(collar, "Clavicle")) continue;
-                    const lc::CollarTurn turn = lc::TurnCollar(P(pose.Position(collar)), P(pose.Position(shoulder)), P(m_reach[i].target), { 0.0f, 0.0f, 1.0f }, m_tune.arm);
-                    const float          angle = turn.angle * Smooth(m_reach[i].on);
-                    m_report.collar[i]         = angle * 180.0f / kPi;
-                    if (angle <= 1.0e-4f) continue;
-                    pose.SetModelRotation(collar, ik::Normalized(ik::AxisAngle(P(turn.axis), angle) * pose.Rotation(collar)));
-                    pose.Update();
-                }
+                if (m_any) OnPose([&](lc::ModelPose& pose) { lc::TurnCollars(pose, *m_rig, m_reach, m_tune, m_report); });
             }
 
             void After(float timestep)
@@ -372,40 +394,12 @@ namespace CB::feature::handik {
                 ArmState& s = ArmsNow();
                 if (!m_any) {
                     std::scoped_lock lock(s.lock);
-                    if (s.swing.erase(m_character) && Hers()) s.report = {};
+                    if (s.up.erase(m_character) && Hers()) s.report = {};
                     return;
                 }
-                std::array<float, 2> swing{};
-                {
-                    std::scoped_lock lock(s.lock);
-                    if (const auto it = s.swing.find(m_character); it != s.swing.end()) swing = it->second;
-                }
-                Pose                                pose(*m_skeleton, m_output, m_scale);
-                std::array<hky::physics::Capsule, 8> body{};
-                const std::size_t                   parts = Body(pose, body);
-                for (int i = 0; i < 2; ++i) {
-                    const auto& arm = m_info->m_hands[i < m_info->m_hands.getSize() ? i : 0];
-                    if (m_reach[i].on <= 0.0f || !parts || !pose.Valid(arm.m_shoulderIndex) || !pose.Valid(arm.m_elbowIndex) || !pose.Valid(arm.m_wristIndex)) {
-                        swing[i] = 0.0f;
-                        continue;
-                    }
-                    const ::hkInt16   w = arm.m_wristIndex;
-                    const lc::ArmPose now{ P(pose.Position(arm.m_shoulderIndex)), P(pose.Position(arm.m_elbowIndex)), P(pose.Position(w)),
-                                           P(pose.Position(w) + ik::Rotate(pose.Rotation(w), V(arm.m_handOffsetLS) * pose.Scale())) };
-                    std::optional<lc::ArmWall> wall;
-                    const ik::Vec3             n = m_reach[i].normal;
-                    if (ik::Length(n) > 0.5f && std::fabs(n.z) < 0.5f) wall = lc::ArmWall{ P(m_reach[i].target), P(ik::Normalized(n)) };
-                    const std::span<const hky::physics::Capsule> parted(body.data(), parts);
-                    const lc::ArmSwing                           to = lc::SwingClear(now, parted, wall, swing[i], m_tune.arm);
-                    swing[i]                                        = lc::FollowSwing(swing[i], to.angle, timestep, m_tune.arm);
-                    const float angle                               = swing[i] * Smooth(m_reach[i].on);
-                    if (std::fabs(angle) > 1.0e-3f) Swing(pose, arm, angle);
-                    m_report.before[i] = lc::ArmDepth(now, parted);
-                    m_report.depth[i]  = lc::ArmDepth(lc::Swung(now, angle), parted);
-                    m_report.swing[i]  = angle * 180.0f / kPi;
-                }
+                OnPose([&](lc::ModelPose& pose) { lc::SwingElbows(pose, *m_rig, m_reach, timestep, m_tune, m_swing, m_report); });
                 std::scoped_lock lock(s.lock);
-                s.swing[m_character] = swing;
+                s.up[m_character].swing = m_swing;
                 if (Hers()) s.report = m_report;
             }
 
@@ -416,92 +410,30 @@ namespace CB::feature::handik {
                 const RE::Actor* actor = platform::game::ActorOf(m_character);
                 return actor && actor->IsPlayerRef();
             }
-            static float Smooth(float u) { return u * u * (3.0f - 2.0f * u); }
-            const char*  Name(::hkInt16 b) const
-            {
-                const char* n = b >= 0 && b < m_skeleton->m_bones.getSize() ? m_skeleton->m_bones[b].m_name.cString() : nullptr;
-                return n ? n : "";
-            }
-            bool Named(::hkInt16 b, const char* part) const { return std::strstr(Name(b), part) != nullptr; }
 
-            /// @brief Her body's capsules in the pose; none on a skeleton without them all.
-            std::size_t Body(const Pose& pose, std::array<hky::physics::Capsule, 8>& out) const
+            /// @brief `turn` on the output's pose as it is now, and what it turned back into it.
+            template <typename F>
+            void OnPose(F&& turn)
             {
-                std::size_t n = 0;
-                for (const lc::BodyPart& part : lc::BodyParts()) {
-                    for (::hkInt16 b = 0; b < m_skeleton->m_bones.getSize() && n < out.size(); ++b) {
-                        if (!pose.Valid(b) || std::strcmp(Name(b), part.bone) != 0) continue;
-                        const auto at = [&](const hky::physics::Vec3& v) { return P(pose.Position(b) + ik::Rotate(pose.Rotation(b), P(v) * pose.Scale())); };
-                        out[n++]      = { at(part.shape.a), at(part.shape.b), part.shape.radius * pose.Scale() * m_tune.body };
-                        break;
-                    }
-                }
-                return n == lc::BodyParts().size() ? n : 0;
+                ::hkQsTransform* const    local = m_output.accessPoseLocal();
+                std::vector<lc::PoseBone> bones(static_cast<std::size_t>((std::min)(m_output.getNumPoseLocal(), m_skeleton->m_parentIndices.getSize())));
+                for (std::size_t b = 0; b < bones.size(); ++b) bones[b] = { Vec(local[b].m_translation), Quat(local[b].m_rotation) };
+                lc::ModelPose pose(Parents(*m_skeleton), bones, m_scale);
+                turn(pose);
+                for (const lc::BoneTurn& t : pose.Turned())
+                    local[t.bone].m_rotation.m_vec.getQuad() = _mm_setr_ps(t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w);
             }
 
-            /// @brief How far `turn` rolls a bone that points along `axis` about itself.
-            static float Roll(const ik::Quat& turn, ik::Vec3 axis)
-            {
-                const ik::Quat still = ik::ShortestArc(axis, ik::Rotate(turn, axis));
-                const ik::Quat roll  = ik::Conjugate(still) * turn;
-                float          angle = 2.0f * std::atan2(ik::Dot({ roll.x, roll.y, roll.z }, axis), roll.w);
-                return angle > kPi ? angle - 2.0f * kPi : angle < -kPi ? angle + 2.0f * kPi : angle;
-            }
-
-            /// @brief Turns back the twist bones of `bone` by as much of `roll` as `share` says at each one's place along it (0 to 1).
-            /// @param along the bone's length, in its own frame, to its joint
-            template <typename Share>
-            void Unroll(Pose& pose, ::hkInt16 bone, ik::Vec3 along, float roll, Share share) const
-            {
-                const float    length = ik::Length(along);
-                const ik::Vec3 axis   = ik::Normalized(along);
-                if (length < 1.0f) return;
-                const ik::Quat rot = pose.Rotation(bone);
-                const ik::Vec3 at  = pose.Position(bone);
-                for (::hkInt16 b = static_cast<::hkInt16>(bone + 1); b < m_skeleton->m_bones.getSize(); ++b) {
-                    if (!pose.Valid(b) || !Named(b, "Twist")) continue;
-                    const ::hkInt16 parent = m_skeleton->m_parentIndices[b];
-                    if (parent != bone && !(parent > bone && m_skeleton->m_parentIndices[parent] == bone && Named(parent, "Twist"))) continue;
-                    const float    u    = std::clamp(ik::Dot(ik::Rotate(ik::Conjugate(rot), pose.Position(b) - at), axis) / length, 0.0f, 1.0f);
-                    const ik::Vec3 line = ik::Rotate(rot, axis);
-                    m_turned.push_back({ b, ik::Normalized(ik::AxisAngle(line, -roll * share(u)) * pose.Rotation(b)) });
-                }
-                /// @note All worked out from the pose as it was, then set parents first: a twist bone on another keeps its own share.
-                for (const auto& [b, r] : m_turned) {
-                    pose.SetModelRotation(b, r);
-                    pose.Update();
-                }
-                m_turned.clear();
-            }
-
-            void Swing(Pose& pose, const ::hkbHandIkDriverInfo::Hand& arm, float angle) const
-            {
-                const ::hkInt16 s = arm.m_shoulderIndex, e = arm.m_elbowIndex, w = arm.m_wristIndex;
-                const ik::Vec3  line = pose.Position(w) - pose.Position(s);
-                if (ik::Length(line) < 1.0f) return;
-                const ik::Quat turn  = ik::AxisAngle(ik::Normalized(line), angle), hand = pose.Rotation(w), upper = pose.Rotation(s), fore = pose.Rotation(e);
-                const ik::Vec3 toElbow = pose.Position(e) - pose.Position(s), toWrist = pose.Position(w) - pose.Position(e);
-                const float    upperRoll = Roll(turn, ik::Normalized(toElbow)), foreRoll = Roll(turn, ik::Normalized(toWrist));
-                pose.SetModelRotation(s, ik::Normalized(turn * upper));
-                pose.Update();
-                pose.SetModelRotation(e, ik::Normalized(turn * fore));
-                pose.Update();
-                pose.SetModelRotation(w, hand);
-                pose.Update();
-                Unroll(pose, s, ik::Rotate(ik::Conjugate(upper), toElbow), upperRoll, [](float u) { return 1.0f - u; });
-                Unroll(pose, e, ik::Rotate(ik::Conjugate(fore), toWrist), foreRoll, [](float u) { return u; });
-            }
-
-            const ::hkbCharacter*        m_character;
-            ::hkbGeneratorOutput&        m_output;
-            const ::hkbHandIkDriverInfo* m_info     = nullptr;
-            const ::hkaSkeleton*         m_skeleton = nullptr;
-            ArmTuning                    m_tune;
-            std::array<Reach, 2>         m_reach{};
-            ArmReport                    m_report;
-            float                        m_scale = 1.0f;
-            bool                         m_any   = false;
-            mutable std::vector<std::pair<::hkInt16, ik::Quat>> m_turned;
+            const ::hkbCharacter*             m_character;
+            ::hkbGeneratorOutput&             m_output;
+            ArmTuning                         m_tune;
+            const ::hkaSkeleton*              m_skeleton = nullptr;
+            std::shared_ptr<const lc::ArmRig> m_rig;
+            lc::ArmReaches                    m_reach{};
+            std::array<float, 2>              m_swing{};
+            ArmReport                         m_report;
+            float                             m_scale = 1.0f;
+            bool                              m_any   = false;
         };
 
         void DriveHands(const ::hkbContext& context, ::hkbGeneratorOutput& output)

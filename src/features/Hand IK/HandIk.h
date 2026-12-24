@@ -1,6 +1,6 @@
 #pragma once
 
-#include <hky/locomotion/Arms.h>
+#include <hky/locomotion/ArmsAround.h>
 #include <platform/ik/Math.h>
 
 #include <array>
@@ -38,20 +38,15 @@ namespace CB::feature::handik {
     ///        solves after it as before.
     void SolveInGraph(const ::hkbCharacter* character, ::hkbGeneratorOutput& output);
 
-    /// @brief How an arm goes round her (hky locomotion Arms.h), live from the Debug page for the session.
-    struct ArmTuning {
-        bool  on   = true;
-        float body = 1.0f;   ///< her body's size, against her own ragdoll's: more for heavy armour
-        hky::locomotion::ArmTunables arm;
+    /// @brief How an arm goes round her (hky locomotion ArmsAround.h), live from the Debug page for the session.
+    struct ArmTuning : hky::locomotion::ArmsTunables {
+        bool on = true;
     };
     ArmTuning Arms();
     void      SetArms(const ArmTuning& t);
 
-    /// @brief What the last arms driven came to, left then right: the elbow's swing, the collarbone's turn (degrees), and how far the arm's
-    ///        bone is inside her body (game units; below 0 it is out).
-    struct ArmReport {
-        std::array<float, 2> swing{}, collar{}, depth{ -99.0f, -99.0f }, before{ -99.0f, -99.0f };
-    };
+    /// @brief What the last arms of hers driven came to.
+    using ArmReport = hky::locomotion::ArmsReport;
     ArmReport LastArms();
 
 }  // namespace CB::feature::handik
