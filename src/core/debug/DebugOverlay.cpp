@@ -1,7 +1,9 @@
 #include "PCH.h"
 
 #include "core/debug/DebugOverlay.h"
+#include "core/debug/DebugPage.h"
 #include "core/debug/RuntimeTrace.h"   // per-frame graph-variable trace (piggybacks this present hook)
+#include "core/debug/Settings.h"
 #include "core/resolve/Watermark.h"
 
 #include <array>
@@ -32,7 +34,8 @@ namespace CB::core::debug {
         SetPos_t     igSetPos     = nullptr;
         SetBgAlpha_t igSetBgAlpha = nullptr;
 
-        std::atomic<bool> s_hudEnabled{ false };   // toggled by the SMF menu checkbox
+        /// @brief The debug list entry that shows this window (debug.json in this folder).
+        constexpr const char* kEntry = "text.locomotion";
 
         // Core ImGuiWindowFlags (stable values): NoTitleBar|NoResize|NoMove|NoScrollbar|
         // AlwaysAutoResize|NoSavedSettings|NoFocusOnAppearing. (Same set ProgressOverlay uses.)
@@ -105,7 +108,7 @@ namespace CB::core::debug {
             // no-op unless [Debug] bRuntimeTrace is on). This present hook is the per-frame heartbeat.
             CB::core::debug::Sample();
 
-            if (!s_hudEnabled.load() || !igBegin) return;
+            if (!igBegin || !On("text.locomotion")) return;
             igSetPos(Vec2{ 60.0f, 200.0f }, kCondAlways, Vec2{ 0.0f, 0.0f });
             igSetBgAlpha(0.85f);
             if (igBegin("##CommunityBehaviorsLocomotionDebug", nullptr, kFlags)) {
@@ -114,19 +117,6 @@ namespace CB::core::debug {
                 EmitVarRows();
             }
             igEnd();
-        }
-
-        // SMF menu section (SMF > Community Behaviors > Locomotion Debug) — the toggle, plus a live
-        // readout (handy even with the HUD off, though the game is paused while the menu is open).
-        void __stdcall DrawMenu()
-        {
-            if (igCheckbox) {
-                bool on = s_hudEnabled.load();
-                if (igCheckbox("Show locomotion debug HUD (watch SpeedSampled while walking)", &on))
-                    s_hudEnabled.store(on);
-            }
-            EmitWatermarkRow();   // "BR served" boolean — proof BR's compiled graph is loaded
-            EmitVarRows();
         }
 
     }  // namespace
@@ -155,8 +145,8 @@ namespace CB::core::debug {
         }
 
         regHud(&DrawHud);
-        addSect("Community Behaviors/Locomotion Debug", &DrawMenu);
-        LOG_INFO("Community Behaviors: locomotion debug overlay registered (SMF > Community Behaviors > Locomotion Debug).");
+        LOG_INFO("Community Behaviors: locomotion debug window registered (the Debug page's '{}').", kEntry);
+        InstallPages();
     }
 
 }  // namespace CB::core::debug

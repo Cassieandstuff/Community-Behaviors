@@ -538,17 +538,17 @@ namespace CB::feature {
 
         bool IsMatching(const RE::Actor* actor);
 
+        /// @note Registers whatever the flag says: this runs while the DLL loads, before the log is open and before the
+        ///       compatibility check can force `char_motion_matching` off. Each callback asks On() when it runs instead.
         [[maybe_unused]] const bool s_build = [] {
-            if (!ch::motion::On()) return false;
             ::CB::platform::relay::ProvideMotionMatching(&IsMatching);
             core::resolve::OnLoadOrderReady([](const core::resolve::LoadOrderReader& reader) {
-                {
-                    std::scoped_lock lock(g_store.lock);
-                    g_store.reader = reader;
-                }
+                if (!ch::motion::On()) return;
+                std::scoped_lock lock(g_store.lock);
+                g_store.reader = reader;
             });
             core::resolve::OnWarmUp([](const core::resolve::LoadOrderReader& reader, const core::resolve::WarmUpExecutor* exec) {
-                BuildAll(reader, exec);
+                if (ch::motion::On()) BuildAll(reader, exec);
             });
             return true;
         }();
@@ -787,6 +787,7 @@ namespace CB::feature {
 
         bool IsMatching(const RE::Actor* actor)
         {
+            if (!ch::motion::On()) return false;
             const Clock::rep t = MatchOf(actor->GetFormID()).matchingAt.load(std::memory_order_relaxed);
             return t != 0 && Clock::now() - Clock::time_point(Clock::duration(t)) < kNodeRecent;
         }
@@ -825,7 +826,7 @@ namespace CB::feature {
                 const_cast<::bhkCharacterController*>(reinterpret_cast<const ::bhkCharacterController*>(cc))->GetLinearVelocityImpl(v);
                 bodyVx = v(0) * kGameUnitsPerHavok, bodyVy = v(1) * kGameUnitsPerHavok;
             }
-            ps::SteadyInputs(m.steady, s, in, std::hypot(bodyVx, bodyVy), dt, io, snap.profile.reverseAngle <= 0.0f);
+            ps::SteadyInputs(m.steady, s, in, std::hypot(bodyVx, bodyVy), dt, io);
             {
                 const ch::motion::Distances d{ ps::PredictStopDistance(s, in, snap.caps, snap.profile, snap.px, snap.py, bodyVx, bodyVy),
                                                ps::PredictPivotDistance(s, in, snap.caps, snap.profile, snap.px, snap.py, bodyVx, bodyVy),

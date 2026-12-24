@@ -1,0 +1,16 @@
+{
+  "entries": [
+    { "id": "camera.collide-thin", "group": "Camera", "kind": "experiment", "default": false, "owner": "stability",
+      "label": "thin objects block the camera",
+      "help": "Trees, poles and other thin objects pull the camera in like walls. Read at launch.",
+      "a": "thin objects pull the camera in like walls",
+      "b": "the camera passes them, and reacts only when it would end up inside one",
+      "look": "the camera in a forest and among posts: which feels less jumpy, and whether it ever ends up inside something" },
+    { "id": "camera.no-probes", "group": "Camera", "kind": "experiment", "default": false, "owner": "stability",
+      "label": "no soft probes",
+      "help": "Turns off the four probes that push the camera away from nearby surfaces and slow the boom before contact. Read at launch.",
+      "a": "only the hard sweep",
+      "b": "the hard sweep plus four soft probes that ease the camera off nearby surfaces",
+      "look": "backing into walls and corners: which pops less" }
+  ]
+}

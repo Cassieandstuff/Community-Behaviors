@@ -2,6 +2,7 @@
 
 #include <PCH.h>
 
+#include <cstddef>
 #include <cstdint>
 
 /// @file
@@ -25,6 +26,10 @@ namespace CB::platform::game {
     ///       verdict differs from PlayerCharacter_IsSyncSprintState it calls PlayerControls_DoAction(start/stop, 2).
     void PlayerCharacter_UpdateSprintRequest(RE::PlayerCharacter* player);
 
+    /// @brief The actor `actor`'s movement drives: its mount while it rides one, else `actor` itself.
+    /// @return whether `out` holds an actor (it does for any non-null `actor`); `out` holds a reference.
+    bool Actor_GetControllingActor(RE::Actor* actor, RE::NiPointer<RE::Actor>& out);
+
     /// @brief Whether `actor` sprints as its graph has it: graph int iSyncSprintState > 0.
     bool PlayerCharacter_IsSyncSprintState(RE::Actor* actor);
 
@@ -32,7 +37,25 @@ namespace CB::platform::game {
     /// @return whether the action was taken.
     bool PlayerControls_DoAction(RE::PlayerControls* controls, std::int32_t defaultObject, std::int32_t priority);
 
-    /// @brief The jump key's handler (vtable slot 4).
+    /// @brief The player's flags where the running exe keeps them; use it in place of PlayerCharacter::GetPlayerFlags.
+    /// @note From 1.7.99 the block sits 8 bytes further on (+0xbe8, where 1.6.1170 has +0xbe0): PlayerCharacter::LoadGame
+    ///       (id 40540; 0x14073ba20 on 1.6.1170, 0x14074e600 on 1.7.104) touches all 25 flag bits at +8 there, and the
+    ///       sprint request is +0xbed bit 0 (0x140761490). Older runtimes and VR read CommonLib's layout.
+    inline RE::PlayerCharacter::PlayerFlags& PlayerFlagsOf(RE::PlayerCharacter* player)
+    {
+        if (!REL::Module::IsVR() && REL::Module::get().version() >= REL::Version{ 1, 7, 99, 0 })
+            return *reinterpret_cast<RE::PlayerCharacter::PlayerFlags*>(reinterpret_cast<std::byte*>(player) + 0xbe8);
+        return player->GetPlayerFlags();
+    }
+
+    /// @brief The vtable slot of PlayerInputHandler::ProcessButton: 6 from 1.7.99, 4 before.
+    /// @note Decided by the exe's version alone (SE is 1.5.x, VR 1.4.x): CommonLib's runtime class is not trusted for 1.7.x.
+    inline std::size_t PlayerInputHandler_ProcessButtonSlot()
+    {
+        return REL::Module::get().version() >= REL::Version{ 1, 7, 99, 0 } ? 6 : 4;
+    }
+
+    /// @brief The jump key's handler (vtable slot PlayerInputHandler_ProcessButtonSlot()).
     /// @note Off a flying mount, on a press (value != 0, held 0): needs the character controller's kCanJump flag or a
     ///       mount, then calls Actor_Jump ONLY if !PlayerCharacter_IsSyncSprintState && !ActorState sprinting — the
     ///       one "no jump while sprinting" rule. A flying mount takes other branches.

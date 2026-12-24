@@ -15,7 +15,11 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdint>
 #include <filesystem>
+#include <format>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -71,7 +75,8 @@ std::string JoinCrlf(const std::vector<std::string>& lines) {
 ///        key is absent, empty or unrecognized.
 /// @note Section and key names match by CB::converter::IniNameEquals (CSimpleIniA's rule); a repeated key reads its
 ///       LAST value, as CSimpleIniA's (non-multikey) load keeps.
-std::optional<bool> IniGetBool(const fs::path& ini, const std::string& section, const std::string& key) {
+/// @brief `[section] key`'s text, its last value; empty when absent.
+std::string IniGet(const fs::path& ini, const std::string& section, const std::string& key) {
     std::string cur, v;
     for (const std::string& line : ReadLines(ini)) {
         const std::string_view t = text::Trim(line);
@@ -82,6 +87,11 @@ std::optional<bool> IniGetBool(const fs::path& ini, const std::string& section, 
         if (CB::converter::IniNameEquals(cur, section) && CB::converter::IniNameEquals(text::Trim(t.substr(0, eq)), key))
             v = text::Trim(t.substr(eq + 1));
     }
+    return v;
+}
+
+std::optional<bool> IniGetBool(const fs::path& ini, const std::string& section, const std::string& key) {
+    const std::string v = IniGet(ini, section, key);
     if (v.empty()) return std::nullopt;
     switch (v[0]) {
         case 't': case 'T': case 'y': case 'Y': case '1': return true;
@@ -95,9 +105,8 @@ std::optional<bool> IniGetBool(const fs::path& ini, const std::string& section, 
 }
 
 /// @note Rewritten atomically — a failed write leaves the previous settings.ini intact.
-void IniSetBool(const fs::path& ini, const std::string& section, const std::string& key, bool val) {
+void IniSet(const fs::path& ini, const std::string& section, const std::string& key, const std::string& valStr) {
     std::vector<std::string> lines = ReadLines(ini);
-    const std::string valStr = val ? "true" : "false";
 
     int secStart = -1, secEnd = (int)lines.size();
     for (int i = 0; i < (int)lines.size(); ++i) {
@@ -122,6 +131,23 @@ void IniSetBool(const fs::path& ini, const std::string& section, const std::stri
         else              lines.insert(lines.begin() + secEnd, key + "=" + valStr);
     }
     disk::WriteFile(ini, JoinCrlf(lines), { .atomic = true });
+}
+
+void IniSetBool(const fs::path& ini, const std::string& section, const std::string& key, bool val) { IniSet(ini, section, key, val ? "true" : "false"); }
+
+/// @brief The hash debug.ini must carry to count: the same FNV-1a of settings.ini's bytes as core/debug/Settings.cpp's.
+std::string SettingsStamp(const fs::path& settingsIni) {
+    std::ifstream in(settingsIni, std::ios::binary);
+    const std::string bytes = in ? std::string(std::istreambuf_iterator<char>(in), {}) : std::string();
+    std::uint64_t h = 1469598103934665603ull;
+    for (const unsigned char c : bytes) h = (h ^ c) * 1099511628211ull;
+    return std::format("{:016x}", h);
+}
+
+bool IsPlayerKey(std::string_view section, std::string_view key) {
+    for (const auto& p : CB::core::debug::kPlayerKeys)
+        if (p.section == section && p.key == key) return true;
+    return false;
 }
 
 }  // namespace
@@ -466,9 +492,10 @@ void ConverterUI::DrawConverterTab() {
 }
 
 void ConverterUI::DrawDebugTab() {
-    ImGui::TextUnformatted("Runtime debug + diagnostic toggles the Community Behaviors plugin reads at launch.");
-    ImGui::TextDisabled("Backed by <Data>/SKSE/Plugins/Community Behaviors/settings.ini and marker files under "
-                        "<Data>/community_behaviors/. Changes apply on the NEXT game launch.");
+    namespace dbg = CB::core::debug;
+    ImGui::TextUnformatted("The plugin's player settings, flags and debug list, as the game reads them at launch.");
+    ImGui::TextDisabled("settings.ini is the build's (every update replaces it), player.ini the player's own, debug.ini the "
+                        "debug choices until the next update. Changes apply on the NEXT game launch.");
     ImGui::Separator();
 
     if (m_dataDir.empty()) {
@@ -476,49 +503,76 @@ void ConverterUI::DrawDebugTab() {
         return;
     }
 
-    const fs::path dataDir   = m_dataDir;
-    const fs::path iniPath   = dataDir / "SKSE" / "Plugins" / "Community Behaviors" / "settings.ini";
-    const fs::path markerDir = dataDir / "community_behaviors";
+    const fs::path dir         = fs::path(m_dataDir) / "SKSE" / "Plugins" / "Community Behaviors";
+    const fs::path settingsIni = dir / "settings.ini";
+    const fs::path playerIni   = dir / "player.ini";
+    const fs::path debugIni    = dir / "debug.ini";
+    const fs::path markerDir   = fs::path(m_dataDir) / "community_behaviors";
+    /// @note The plugin's rule (core/debug/Settings.cpp): debug.ini counts only over the settings.ini it was written on.
+    const std::string stamp      = SettingsStamp(settingsIni);
+    const bool        debugValid = IniGet(debugIni, "Round", "sSettings") == stamp;
 
-    ImGui::TextDisabled("ini: %s", iniPath.string().c_str());
-    ImGui::Spacing();
+    const auto read = [&](const std::string& section, const std::string& key) -> std::optional<bool> {
+        if (IsPlayerKey(section, key))
+            if (const auto v = IniGetBool(playerIni, section, key)) return v;
+        if (!IsPlayerKey(section, key) && debugValid)
+            if (const auto v = IniGetBool(debugIni, section, key)) return v;
+        return IniGetBool(settingsIni, section, key);
+    };
+    const auto write = [&](const std::string& section, const std::string& key, bool on) {
+        if (IsPlayerKey(section, key)) return IniSetBool(playerIni, section, key, on);
+        std::error_code ec;
+        if (!debugValid) fs::remove(debugIni, ec);
+        IniSet(debugIni, "Round", "sSettings", stamp);
+        IniSetBool(debugIni, section, key, on);
+    };
+    const auto row = [&](const std::string& section, const std::string& key, const std::string& label, std::string_view help, bool def,
+                         const std::string& id, const char* where) {
+        const std::optional<bool> set = read(section, key);
+        const bool                on  = set.value_or(def);
+        bool                      cur = on;
+        if (ImGui::Checkbox((label + "##" + id).c_str(), &cur) && cur != on) write(section, key, cur);
+        if (!help.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", std::string(help).c_str());
+        ImGui::SameLine();
+        ImGui::TextDisabled("[%s, %s%s]", id.c_str(), where, set ? "" : ", default");
+    };
 
-    // Auto-enumerated from the canonical registry (DebugFlags.h) — add a row there and it shows up here.
-    for (const auto& fl : CB::core::debug::kFlags) {
+    ImGui::SeparatorText("Settings (player.ini)");
+    for (const auto& fl : dbg::kFlags)
+        if (fl.kind == dbg::FlagKind::IniBool && IsPlayerKey(fl.section, fl.key))
+            row(std::string(fl.section), std::string(fl.key), std::string(fl.label), fl.help, fl.defOn, std::string(fl.id), "player");
+
+    ImGui::SeparatorText("Debug list (debug.ini)");
+    for (const auto& e : dbg::kEntries) {
+        std::string help(e.help);
+        if (e.kind == dbg::EntryKind::experiment)
+            help += "\n\nOn: " + std::string(e.a) + "\nOff: " + std::string(e.b) + "\nLook for: " + std::string(e.look);
+        row(std::string(dbg::kListSection), std::string(e.id), std::string(e.group) + " / " + std::string(e.label), help, e.defOn,
+            std::string(e.id), e.kind == dbg::EntryKind::experiment ? "experiment" : "debug");
+    }
+
+    ImGui::SeparatorText("Flags (debug.ini)");
+    for (const auto& fl : dbg::kFlags) {
         const std::string section(fl.section), key(fl.key), id(fl.id);
-        const bool        marker = fl.kind == CB::core::debug::FlagKind::MarkerFile;
-
-        const std::optional<bool> set = marker ? std::nullopt : IniGetBool(iniPath, section, key);
-        const bool                on  = marker ? fs::exists(markerDir / key) : set.value_or(fl.defOn);
-        bool       cur = on;
-        const std::string cbLabel = std::string(fl.label) + "##" + id;
-        if (ImGui::Checkbox(cbLabel.c_str(), &cur) && cur != on) {
-            if (marker) {
+        if (fl.kind == dbg::FlagKind::MarkerFile) {
+            const bool on  = fs::exists(markerDir / key);
+            bool       cur = on;
+            if (ImGui::Checkbox((std::string(fl.label) + "##" + id).c_str(), &cur) && cur != on) {
                 std::error_code ec;
                 if (cur) disk::WriteFile(markerDir / key, std::string_view{});
-                else       fs::remove(markerDir / key, ec);
-            } else {
-                IniSetBool(iniPath, section, key, cur);
+                else     fs::remove(markerDir / key, ec);
             }
+            ImGui::SameLine();
+            ImGui::TextDisabled("[marker: %s]", key.c_str());
+            continue;
         }
-        if (!fl.help.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", std::string(fl.help).c_str());
-        ImGui::SameLine();
-        if (marker) ImGui::TextDisabled("[marker: %s]", key.c_str());
-        else {
-            /// @note A build-dependent default can't be resolved here (the installed plugin's build is unknown), so
-            ///       the unset checkbox shows the release default and the label names both.
-            const bool  byBuild = fl.defOn != fl.defOnDebug;
-            const char* def     = !byBuild    ? (fl.defOn ? ", default on" : "")
-                                  : fl.defOn  ? ", default on (release) / off (debug build)"
-                                              : ", default off (release) / on (debug build)";
-            ImGui::TextDisabled("[%s / %s%s%s]", section.c_str(), key.c_str(), def, byBuild && !set ? ", unset" : "");
-        }
+        if (IsPlayerKey(section, key)) continue;
+        /// @note A build-dependent default can't be resolved here (the installed plugin's build is unknown): the release one.
+        row(section, key, std::string(fl.label), fl.help, fl.defOn, id, fl.defOn != fl.defOnDebug ? "flag, default by build" : "flag");
     }
 
     ImGui::Separator();
-    if (ImGui::Button("Open settings.ini folder")) OpenInExplorer(iniPath.parent_path().string());
-    ImGui::SameLine();
-    if (ImGui::Button("Open marker folder"))       OpenInExplorer(markerDir.string());
+    if (ImGui::Button("Open the ini folder")) OpenInExplorer(dir.string());
     ImGui::SameLine();
     ImGui::TextDisabled("Writes take effect on relaunch — the running game is unaffected.");
 }

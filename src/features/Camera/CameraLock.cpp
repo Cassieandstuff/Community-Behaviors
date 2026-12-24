@@ -5,6 +5,7 @@
 #include "CameraZoom.h"
 
 #include <core/debug/Settings.h>
+#include <platform/game/Player.h>
 #include <platform/hooks/VirtualSlot.h>
 #include <platform/startup/Startup.h>
 
@@ -168,11 +169,12 @@ namespace CB::feature::camera::lock {
 
         namespace hooks = platform::hooks;
 
-        /// @brief PlayerInputHandler::ProcessButton (vtable index 4 in every runtime) of the handler bound to the POV key.
+        /// @brief PlayerInputHandler::ProcessButton of the handler bound to the POV key.
+        /// @note Slot 6 on 1.7.104 too: TogglePOVHandler's vtable 0x141935568 holds it (0x1407b3bc0) there.
         struct TogglePovSlot {
             static constexpr const char* name = "TogglePOVHandler::ProcessButton";
             static REL::VariantID        Table() { return RE::VTABLE_TogglePOVHandler[0]; }
-            static std::size_t           Index() { return 4; }
+            static std::size_t           Index() { return platform::game::PlayerInputHandler_ProcessButtonSlot(); }
         };
         using TogglePov = hooks::VirtualSlot<TogglePovSlot, void(RE::TogglePOVHandler*, RE::ButtonEvent*, RE::PlayerControlsData*)>;
 
@@ -247,7 +249,7 @@ namespace CB::feature::camera::lock {
         ok = set("iLockKey", std::to_string(key)) && ok;
         ok = set("iLockGamepadKey", std::format("0x{:X}", now.gamepadKey.code)) && ok;
         ok = set("bTargetMarkers", now.markers ? "true" : "false") && ok;
-        LOG_INFO("camera lock: saved to settings.ini [Camera]{}", ok ? "" : " (with errors)");
+        LOG_INFO("camera lock: saved to player.ini [Camera]{}", ok ? "" : " (with errors)");
         return ok;
     }
 

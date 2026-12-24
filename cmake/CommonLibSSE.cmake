@@ -85,7 +85,9 @@ function(target_commonlibsse_properties TARGET)
         if (NOT ADD_COMMONLIBSSE_PLUGIN_USE_ADDRESS_LIBRARY)
             set(commonlibsse_plugin_compat_call "v.UsesSigScanning()")
         else ()
-            set(commonlibsse_plugin_compat_call "v.UsesAddressLibrary()")
+            # The second call is SKSE's kVersionIndependentEx_AddressLibraryV5 (ianpatt/skse64 PluginAPI.h): CommonLib
+            # resolves ids from the 1.7.99+ database too, so the plugin says it takes that encoding.
+            set(commonlibsse_plugin_compat_call "v.UsesAddressLibrary(); v.versionIndependenceEx |= 1u << 1")
         endif ()
     else ()
         list(LENGTH ${ADD_COMMONLIBSSE_PLUGIN_COMPATIBLE_RUNTIMES} commonlibsse_plugin_compatibility_count)

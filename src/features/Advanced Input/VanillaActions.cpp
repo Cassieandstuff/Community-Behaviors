@@ -6,10 +6,12 @@
 #include <core/debug/Settings.h>
 #include <platform/game/Player.h>
 #include <platform/hooks/Override.h>
+#include <platform/hooks/VirtualSlot.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <string>
 
 /// @file
@@ -22,6 +24,9 @@
 ///        a draw sent after its release would hold the arrow forever. A shield's block and spells take other paths.
 /// @note  Settings in settings.ini [Actions]: bBufferAttacks (default true), fAttackBufferWindow (0.3 s),
 ///        fAttackStickMemory (0.1 s).
+/// @note  The attack keys' press and release go into the player's history as RightAttack's or LeftAttack's Asked and
+///        its release, with a melee weapon (or fists) drawn: how long it was held tells a light attack from a power one
+///        (ActionHistory::HeldFor against [Controls] fInitialPowerAttackDelay, vanilla-attacks.md).
 
 namespace CB::feature::input {
 
@@ -79,7 +84,13 @@ namespace CB::feature::input {
             return s;
         }
 
+        constexpr int kRightAttack = 0;   ///< kVanilla's
+        constexpr int kLeftAttack  = 1;
+
         ActionId g_ids[kCount] = {};
+        /// @brief The kVanilla index whose key press is being handled now (its Asked recorded), else -1: a refusal inside
+        ///        the same handler call buffers it without a second Asked.
+        int      g_keyPress    = -1;
         /// @brief Set while the actions list sends one of these, so its own call is not taken for a new press.
         bool     g_sending     = false;
 
@@ -157,15 +168,57 @@ namespace CB::feature::input {
             auto* player = RE::PlayerCharacter::GetSingleton();
             if (taken) {
                 for (const ActionId id : g_ids) CancelAction(id);
-                MarkMoment(ActionMoment(g_ids[i]));
+                RecordAction(ActionMoment(g_ids[i]), hky::locomotion::HistoryPhase::Taken);
                 return taken;
             }
             const Settings& s = Current();
-            if (s.buffer && player && Melee(player, kVanilla[i].hand)) PressAction(g_ids[i], { s.window, false, s.stickMemory, false });
+            if (s.buffer && player && Melee(player, kVanilla[i].hand)) {
+                Press press;
+                press.window      = s.window;
+                press.stickMemory = s.stickMemory;
+                press.tryNow      = false;
+                press.recorded    = g_keyPress == i;
+                PressAction(g_ids[i], press);
+            }
             return taken;
         }
 
-        [[maybe_unused]] const bool s_hook = DoAction::Subscribe(&OnDoAction, hooks::Priority::Normal, "Advanced Input attack buffer", "adv_input");
+        [[maybe_unused]] const bool s_hook = DoAction::Subscribe(&OnDoAction, hooks::Priority::Normal, "Advanced Input attack buffer");
+
+        /// @brief PlayerInputHandler::ProcessButton of the attack keys' handler (the slot CharCareful hooks too).
+        struct AttackButtonSlot {
+            static constexpr const char* name = "AttackBlockHandler::ProcessButton (attack history)";
+            static REL::VariantID        Table() { return RE::VTABLE_AttackBlockHandler[0]; }
+            /// @note By the module's version, as CharCareful picks it: the private CommonLib has no Module::IsAtLeast.
+            static std::size_t           Index() { return REL::Module::get().version() >= REL::Version(1, 7, 99) ? 6 : 4; }
+        };
+        using AttackButton = hooks::VirtualSlot<AttackButtonSlot, void(RE::AttackBlockHandler*, RE::ButtonEvent*, RE::PlayerControlsData*)>;
+
+        /// @brief The attack keys' press as the light attack's Asked, their release as its release.
+        void OnAttackButton(AttackButton::Next next, RE::AttackBlockHandler* handler, RE::ButtonEvent* event, RE::PlayerControlsData* data)
+        {
+            const auto* names  = RE::UserEvents::GetSingleton();
+            auto*       player = RE::PlayerCharacter::GetSingleton();
+            int         i      = -1;
+            if (event && names && player) {
+                if (event->QUserEvent() == names->rightAttack) i = kRightAttack;
+                else if (event->QUserEvent() == names->leftAttack) i = kLeftAttack;
+            }
+            if (i < 0) return next(handler, event, data);
+            const MomentId moment = ActionMoment(g_ids[i]);
+            if (event->IsUp()) {
+                ReleaseMoment(moment);
+                return next(handler, event, data);
+            }
+            if (!event->IsDown() || !player->AsActorState()->IsWeaponDrawn() || !Melee(player, kVanilla[i].hand)) return next(handler, event, data);
+            const InputSnapshot s = Capture();
+            RecordAction(moment, hky::locomotion::HistoryPhase::Asked, 0, s.hasHeading ? s.heading : std::numeric_limits<float>::quiet_NaN());
+            g_keyPress = i;
+            next(handler, event, data);
+            g_keyPress = -1;
+        }
+
+        [[maybe_unused]] const bool s_button = AttackButton::Subscribe(&OnAttackButton, hooks::Priority::Normal, "Advanced Input attack history", "adv_input");
 
     }  // namespace
 

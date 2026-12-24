@@ -28,9 +28,9 @@ namespace CB::config::compat {
             { K::Notice, "It drives the same third-person camera. CB's camera stays off." },
         };
         constexpr A kOarActions[] = {
-            { K::DisableFeature, "animation64_readers" },
-            { K::DisableFeature, "animation64_loader" },
-            { K::DisableFeature, "animation64_watch" },
+            { K::DisableFeature, "anim64.readers" },
+            { K::DisableFeature, "anim64.loader" },
+            { K::DisableFeature, "logs.anim64-watch" },
             { K::Notice, "CB's animation hooks collide with its. Animation 64 stays off." },
         };
         constexpr A kAmrActions[] = {

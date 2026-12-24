@@ -219,7 +219,7 @@ namespace CB::feature::shouts::pool {
 
     bool On()
     {
-        static const bool on = dbg::FlagOn("shout_movement") && dbg::FlagOn("thuum_pool");
+        static const bool on = dbg::FlagOn("thuum_pool");
         return on;
     }
 

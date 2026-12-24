@@ -10,7 +10,7 @@
 /// @file
 /// @brief The character debug HUD's data: each controller feature publishes its part of the controlled
 ///        character's step here (IsControlled: the player's, or the ridden horse's), and
-///        the HUD (char_debug_hud) draws the latest copy over the finished frame.
+///        the HUD (its debug list entries) draws the latest copy over the finished frame.
 /// @note Positions and velocities are Havok world units (the HUD converts); publishing is a no-op unless the HUD
 ///       flag is on, so the features pay nothing otherwise.
 
@@ -369,11 +369,11 @@ namespace CB::feature::controller::hud {
         float                  width = 0, depth = 0, top = 0, bottom = 0;   ///< game units; the last two over her feet
     };
 
-    /// @brief Whether the HUD runs (char_debug_hud at launch, then SetOn); publishers skip their work when it does not.
+    /// @brief Whether the HUD runs: any of its debug list entries is on (debug.json in this folder: each drawing and each
+    ///        group of lines is its own). Publishers skip their work when none is.
     bool On();
 
-    /// @brief Switch the HUD on or off from the next frame, and write it to settings.ini (`[Character] bDebugHud`) so the
-    ///        next launch starts the same way.
+    /// @brief Switch every one of the HUD's entries on or off from the next frame (saved to debug.ini).
     void SetOn(bool on);
 
     void Publish(const Controller& c);

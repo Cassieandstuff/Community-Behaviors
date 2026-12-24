@@ -5,7 +5,7 @@
 #include <string>
 
 /// @file
-/// @brief The hitch watch: what the plugin spent, by whom, when a frame runs long (settings.ini [Debug] bHitchWatch).
+/// @brief The hitch watch: what the plugin spent, by whom, when a frame runs long (the debug list entry logs.hitches).
 /// @note  Every hook subscriber is timed by the chain (its own time, the subscribers it calls taken off), and the background workers
 ///        that mark themselves with a Busy. Once a second, when a frame of it took over kSlow, the log names the most costly; once a
 ///        minute it says what the plugin spent in all.

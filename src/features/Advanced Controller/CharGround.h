@@ -4,6 +4,7 @@
 #include <BSHavok/bhkCharProxyController.h>
 
 #include <hky/runtime/Physics.h>
+#include <hky/locomotion/Floor.h>
 #include <hky/locomotion/Movement.h>
 #include <hky/locomotion/Pogo.h>
 #include <hky/locomotion/Slope.h>
@@ -221,6 +222,9 @@ namespace CB::feature::controller {
         return { v.ground == Ground::Grounded, v.support, v.groundNx, v.groundNy, v.groundNz };
     }
 
+    /// @brief `v` as HKY's own verdict, for the laws that take one (locomotion::StepWalk).
+    hky::locomotion::FloorVerdict SdkVerdict(const FloorVerdict& v);
+
     /// @brief locomotion::SlopeRise on the ground of `v`.
     inline float SlopeRise(const FloorVerdict& v, float dx, float dy) { return hky::locomotion::SlopeRise(SurfaceOf(v), dx, dy); }
 
@@ -285,8 +289,9 @@ namespace CB::feature::controller {
     using hky::locomotion::SpringDamperExact;
     using hky::locomotion::GroundVelocityStep;
 
-    /// @brief Whether the pogo runs (char_pogo, under char_ground_states): the managed controller's shape floats Lift
-    ///        above its feet and a spring holds the feet on the floor, in place of the step query and stick-to-floor.
+    /// @brief Whether the pogo runs: the managed controller's shape floats Lift above its feet and a spring holds the feet
+    ///        on the floor. Always, now that it is a feature; its callers' branches without it go with the walk's switch
+    ///        to StepWalk (walk-body.md).
     bool PogoOn();
 
     /// @brief How far `ctrl`'s collision shape floats above its feet (Havok units), 0 when it does not.

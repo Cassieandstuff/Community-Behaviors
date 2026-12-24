@@ -1,0 +1,28 @@
+{
+  "values": [
+    { "section": "Performance", "key": "iMaxThreads", "default": "0",
+      "help": "The most threads CB's warm-up uses. 0 = half the machine's." },
+    { "section": "HavokRuntime", "key": "sOwnTypes", "default": "hkbClipGenerator",
+      "help": "The Havok classes CB owns (comma list, exact names): their objects get CB's vtable, for Animation 64." },
+    { "section": "HavokRuntime", "key": "sTiersOff", "default": "", "ship": "parked,structural",
+      "help": "Match tiers of CB's Havok code left to vanilla (comma list: structural, parked), to test a problem against every unproven body at once." },
+    { "section": "HavokRuntime", "key": "sFunctionsOff", "default": "",
+      "help": "Havok functions left to vanilla, as method@Class (comma list): bisects a class." },
+    { "section": "Actions", "key": "bBufferAttacks", "default": "true",
+      "help": "Buffer an attack pressed during another action, to fire when it can." },
+    { "section": "Actions", "key": "fAttackBufferWindow", "default": "0.3",
+      "help": "How long a buffered attack waits (seconds)." },
+    { "section": "Actions", "key": "fAttackStickMemory", "default": "0.1",
+      "help": "How long the stick's direction is remembered for a buffered attack (seconds)." },
+    { "section": "Camera", "key": "bBlockRecenter", "default": "true",
+      "help": "While blocking, the camera eases in behind the body." },
+    { "section": "Character", "key": "bMMCrossfade", "default": "true",
+      "help": "A motion matching switch crossfades the outgoing clip's live pose into the new one. False = the dead blend." },
+    { "section": "Character", "key": "bPoseSearchKeepChildrenActive", "default": "true", "ship": "false",
+      "help": "Every pose search child stays active (each costs a full sample every frame)." },
+    { "section": "Character", "key": "bPoseSearchPinAnimations", "default": "true",
+      "help": "With only the playing child active, the node keeps every child's animation loaded itself. False = the stock selector's streaming." },
+    { "section": "Shouts", "key": "fShoutBlendTime", "default": "0.15",
+      "help": "How long a shout's upper-body layer blends in and out (seconds, 0 to 5)." }
+  ]
+}

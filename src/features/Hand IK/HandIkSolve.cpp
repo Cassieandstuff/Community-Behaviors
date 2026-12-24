@@ -536,7 +536,7 @@ namespace CB::feature::handik {
             next(driver, context, output);
             DriveHands(context, output);
             const ::hkbCharacter* character = context.m_character;
-            if (!character || !HandIkOn()) return;
+            if (!character) return;
             {
                 Table&           table = Hands();
                 std::scoped_lock guard(table.lock);
@@ -566,10 +566,10 @@ namespace CB::feature::handik {
             if (!logged.exchange(true)) LOG_INFO("hand IK: the hands are driven in the graph while the game asks for no foot IK");
         }
 
-        [[maybe_unused]] const bool s_rootGenerate = RootGenerate::Subscribe(&OnRootGenerate, hooks::Priority::Early, "HandIk", "hand_ik");
+        [[maybe_unused]] const bool s_rootGenerate = RootGenerate::Subscribe(&OnRootGenerate, hooks::Priority::Early, "HandIk");
 
         /// @note Early: around CB's foot IK subscriber (Normal), so this runs once foot IK has returned.
-        [[maybe_unused]] const bool s_doFootIk = DoFootIk::Subscribe(&OnDoFootIk, hooks::Priority::Early, "HandIk", "hand_ik");
+        [[maybe_unused]] const bool s_doFootIk = DoFootIk::Subscribe(&OnDoFootIk, hooks::Priority::Early, "HandIk");
 
     }  // namespace
 
@@ -608,7 +608,7 @@ namespace CB::feature::handik {
 
     void SolveInGraph(const ::hkbCharacter* character, ::hkbGeneratorOutput& output)
     {
-        if (!character || !HandIkOn() || !character->m_worldFromModel) return;
+        if (!character || !character->m_worldFromModel) return;
         {
             Table&           table = Hands();
             std::scoped_lock guard(table.lock);
@@ -624,12 +624,6 @@ namespace CB::feature::handik {
                 LOG_INFO("hand IK: no post-graph foot IK pass for character {} - its hands are solved in the graph", static_cast<const void*>(character));
         }
         SolveHands(character, output, *character->m_worldFromModel);
-    }
-
-    bool HandIkOn()
-    {
-        static const bool on = core::debug::FlagOn("hand_ik");
-        return on;
     }
 
 }  // namespace CB::feature::handik

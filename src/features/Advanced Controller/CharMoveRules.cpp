@@ -31,12 +31,6 @@ namespace CB::feature::controller::rules {
 
         double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
-        bool On()
-        {
-            static const bool on = core::debug::FlagOn("char_move_rules");
-            return on;
-        }
-
         bool SameValue(const Value& a, const Value& b)
         {
             if (a.type != b.type) return false;
@@ -120,7 +114,7 @@ namespace CB::feature::controller::rules {
         void LoadAtStartup()
         {
             std::vector<loco::RuleDocument> docs;
-            auto set = On() ? Load(docs) : std::make_shared<const loco::RuleSet>();
+            auto set = Load(docs);
             std::scoped_lock guard(T().lock);
             T().rules = std::move(set);
             T().docs  = std::move(docs);
@@ -318,7 +312,6 @@ namespace CB::feature::controller::rules {
 
     void Reload()
     {
-        if (!On()) return;
         std::vector<loco::RuleDocument> docs;
         auto                            set = Load(docs);
         std::scoped_lock                guard(T().lock);

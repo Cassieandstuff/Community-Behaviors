@@ -17,10 +17,13 @@
 #include "CharMotionMatching.h"
 #include "CharMoveRules.h"
 #include "CharSpeedProfile.h"
+#include "CharTalk.h"
 
+#include <platform/game/DefaultObjects.h>
 #include <platform/profile/Hitch.h>
 #include <features/Camera/Camera.h>
 #include <features/Camera/CameraLock.h>
+#include <features/Advanced Input/History.h>
 #include <hky/locomotion/Horse.h>
 #include <hky/locomotion/RootTurn.h>
 #include <platform/game/Movement.h>
@@ -37,11 +40,8 @@
 #include <string>
 #include <unordered_map>
 
-/// @note windows.h's GetObject macro (GetObjectW) would rename BGSDefaultObjectManager::GetObject.
-#undef GetObject
-
 /// @file
-/// @brief The frame drivers. The player's (char_movement_model): each frame the engine computes its frame from
+/// @brief The frame drivers. The player's (char_movement_model, which the compatibility list switches off under TDM): each frame the engine computes its frame from
 ///        forward-only input, so its speed is the gait's forward speed with every multiplier; CB then steps the movement
 ///        model (CharMovementModel) with the stick, that speed as the cap, the slope and MOVT's direction ratios, and
 ///        hands the engine the model's velocity and facing. The ridden horse's (horse_movement_model, OnHorseFrame).
@@ -108,6 +108,9 @@ namespace CB::feature::controller {
             hky::locomotion::InputRing    ring;
             hky::locomotion::IntentMemory intent;
             float                         ringClock = 0.0f;   ///< seconds the ring's readings are stamped in
+            /// @brief The last frame's stick motion and spin, for the gestures' rising edges (RecordGestures).
+            hky::locomotion::StickMotion  lastMotion   = hky::locomotion::StickMotion::Hold;
+            bool                          lastSpinning = false;
             Slope       slope;
             EngineSpeed engineSpeed;
         };
@@ -126,13 +129,30 @@ namespace CB::feature::controller {
             }
         };
         DrivenTable       g_driven;
+
+        const input::MomentId kStickSnap = input::RegisterMoment("StickSnap");
+        const input::MomentId kStickSpin = input::RegisterMoment("StickSpin");
+
+        /// @brief The stick's gestures into the action history (Advanced Input/History.h), as they start: a snap with
+        ///        the heading it snapped to, a spin (IntentRules::spinRate for spinHold) with its way round as the detail,
+        ///        +1 clockwise and -1 the other way. A spin attack or a directional one reads them like any moment.
+        void RecordGestures(const RE::Actor* actor, Driven& d, const hky::locomotion::Intent& intent)
+        {
+            using hky::locomotion::StickMotion;
+            const auto event = hky::locomotion::HistoryPhase::Event;
+            if (intent.motion == StickMotion::Snap && d.lastMotion != StickMotion::Snap) input::RecordFor(actor, kStickSnap, event, 0, intent.heading);
+            if (intent.spinning && !d.lastSpinning) input::RecordFor(actor, kStickSpin, event, intent.thumbRate >= 0.0f ? 1 : -1, intent.heading);
+            d.lastMotion   = intent.motion;
+            d.lastSpinning = intent.spinning;
+        }
         std::atomic<int>  g_restoreLogs{ 0 }, g_keepLogs{ 0 };
         std::atomic<bool> g_loggedTargetSpeed{ false };
 
-        /// @brief What CurrentSpeed hands out, stamped with the frame that wrote it, by FormID.
+        /// @brief What CurrentSpeed and CurrentIntent hand out, stamped with the frame that wrote it, by FormID.
         struct Published {
-            FrameSpeed speed;
-            double     at = -1.0e9;
+            FrameSpeed              speed;
+            hky::locomotion::Intent intent;
+            double                  at = -1.0e9;
         };
         struct PublishedTable {
             std::mutex                                lock;
@@ -392,10 +412,10 @@ namespace CB::feature::controller {
                      tuning::Current().sprintAccelFrom, tuning::Current().sprintAccelTo, tuning::Current().sprintFrictionTo);
         }
 
-        void PublishSpeed(RE::FormID actor, const FrameSpeed& speed)
+        void PublishFrame(RE::FormID actor, const FrameSpeed& speed, const hky::locomotion::Intent& intent)
         {
             std::scoped_lock lock(g_published.lock);
-            g_published.byActor[actor] = Published{ speed, Now() };
+            g_published.byActor[actor] = Published{ speed, intent, Now() };
         }
 
         float CapNow(const move::Caps& caps, const move::Input& in, const move::State& s)
@@ -578,6 +598,7 @@ namespace CB::feature::controller {
             const Gait                    toggle = GaitOf(player);
             const hky::locomotion::Intent intent = hky::locomotion::StickIntent(d.intent, d.ring, heading, std::hypot(d.state.vx, d.state.vy), toggle,
                                                                                IntentRulesOf(player), deltaTime);
+            RecordGestures(player, d, intent);
             Gait  gait = toggle;
             float full = speed::Forward(player, gait, engineFull);
             if (toggle == Gait::Run && intent.gait == Gait::Walk) {
@@ -786,7 +807,7 @@ namespace CB::feature::controller {
                              ::GetCurrentThreadId(), raw.x, raw.y, cameraYaw * kRad, haveStick ? stickHeading * kRad : -1.0f, heading * kRad,
                              s.yaw * kRad, out->turn[2] * kRad, std::atan2(s.vx, s.vy) * kRad);
             }
-            PublishSpeed(player->GetFormID(), FrameSpeed{ full, speed, sl.scale, in.gait });
+            PublishFrame(player->GetFormID(), FrameSpeed{ full, speed, sl.scale, in.gait }, intent);
             if (hud::On() && !Riding()) {
                 hud::Movement h;
                 h.strafe    = in.mode == move::Mode::Strafe;
@@ -940,7 +961,7 @@ namespace CB::feature::controller {
 
         [[maybe_unused]] const bool s_horseSubscribed = Frame::Subscribe(&OnHorseFrame, hooks::Priority::Late, "CharFacing horse", "horse_movement_model");
 
-        /// @brief A human NPC on the proxy whose frame this is (npc_controller).
+        /// @brief A human NPC on the proxy whose frame this is.
         /// @note  Who is one: the race's NPC keyword, the test that put it on the proxy, so a creature that got there another
         ///        way (a horse) stays out.
         RE::Actor* NpcOf(RE::MovementControllerNPC* controller)
@@ -949,11 +970,7 @@ namespace CB::feature::controller {
             if (!actor || actor == RE::PlayerCharacter::GetSingleton() || !actor->Is(RE::FormType::ActorCharacter)) return nullptr;
             const auto& mc = actor->GetActorRuntimeData().movementController;
             if (!mc || static_cast<void*>(mc.get()) != controller) return nullptr;
-            static RE::BGSKeyword* const npcKey = [] {
-                auto* objects = RE::BGSDefaultObjectManager::GetSingleton();
-                auto** slot   = objects ? objects->GetObject<RE::BGSKeyword>(RE::DefaultObjectID::kKeywordNPC) : nullptr;
-                return slot ? *slot : nullptr;
-            }();
+            static RE::BGSKeyword* const npcKey = platform::game::DefaultObjectOf<RE::BGSKeyword>(platform::game::kKeywordNPC);
             const RE::TESRace* race = actor->GetRace();
             if (!npcKey || !race || !race->HasKeyword(npcKey)) return nullptr;
             const auto* character = reinterpret_cast<const ::bhkCharacterController*>(actor->GetCharController());
@@ -1014,14 +1031,17 @@ namespace CB::feature::controller {
             s.yaw = heading;
 
             const RE::NiPoint3 pos = npc->GetPosition();
-            move::Input        in;
-            in.mode      = move::Mode::Orient;
-            in.gait      = travels ? Gait::None : GaitOf(npc);
-            in.airborne  = Airborne(npc);
-            in.haveStick = full > kNpcStillSpeed;
+            /// @note The AI's ask is the NPC's intent (hky::locomotion::AiIntent): a direction it moves in is always a
+            ///       committed move, with no ring, because the AI doesn't jitter.
+            const bool moves = full > kNpcStillSpeed;
+            Gait       gait  = travels ? Gait::None : GaitOf(npc);
             /// @note An AI's walking need not raise the walk or run flag the way a stick does: its speed says which.
-            if (in.gait == Gait::None && in.haveStick) in.gait = speed::GaitOfSpeed(npc, full);
-            if (in.haveStick) in.stickX = std::sin(heading + engineDir), in.stickY = std::cos(heading + engineDir);
+            if (gait == Gait::None && moves) gait = speed::GaitOfSpeed(npc, full);
+            const hky::locomotion::Intent intent = hky::locomotion::AiIntent(moves, heading + engineDir, gait);
+            move::Input                   in;
+            in.mode     = move::Mode::Orient;
+            in.airborne = Airborne(npc);
+            hky::locomotion::ApplyIntent(in, intent);
 
             float slopeGoal = 1.0f;
             FloorVerdict ground;
@@ -1038,11 +1058,20 @@ namespace CB::feature::controller {
             caps.forward = full * sl.scale;
             /// @brief The fastest a traveller turns to where its way has it face (radians/s).
             constexpr float kTravelTurn = 14.0f;
-            const float turned = !travels       ? heading + out->turn[2] * deltaTime
-                                 : drive.facing ? heading + std::clamp(hky::locomotion::HeadingDelta(*drive.facing, heading), -kTravelTurn * deltaTime, kTravelTurn * deltaTime)
-                                                : heading;
+            float turned = !travels       ? heading + out->turn[2] * deltaTime
+                           : drive.facing ? heading + std::clamp(hky::locomotion::HeadingDelta(*drive.facing, heading), -kTravelTurn * deltaTime, kTravelTurn * deltaTime)
+                                          : heading;
             const move::Profile profile = tuning::Current(npc->GetFormID());
             move::Step(s, in, caps, profile, pos.x, pos.y, deltaTime);
+            /// @note Walk and talk (CharTalk.h): a moving talker turns to its listener while the clips can strafe or backpedal
+            ///       to it, and the velocity keeps its way. Standing, the engine's own turn to a speaker is let be; on a way of
+            ///       its own the way owns the facing.
+            /// @brief The fastest a talker's body turns to its listener (radians/s): a walk's turn, not a snap.
+            constexpr float kTalkTurn = 5.0f;
+            if (!travels && in.haveStick) {
+                if (const auto face = talk::Facing(*npc, s.vx, s.vy, deltaTime))
+                    turned = heading + std::clamp(hky::locomotion::HeadingDelta(*face, heading), -kTalkTurn * deltaTime, kTalkTurn * deltaTime);
+            }
             /// @note The facing is the engine's, so the desired facing is too: the AI turns an NPC itself, and its last
             ///       walking direction would hold ShouldTurnInPlace up while it faced anything else. Standing, with a turn
             ///       still to go (WantFacing), it is where that ends.
@@ -1054,10 +1083,10 @@ namespace CB::feature::controller {
             Face(out, heading, turned, speed > 0.5f ? std::atan2(s.vx, s.vy) : kNoDirection, deltaTime);
             es = EngineSpeed{ true, engineFull, speed, engineDir, out->angles[2] };
             move::Publish(npc->GetFormID(), move::Snapshot{ s, in, caps, profile, pos.x, pos.y });
-            PublishSpeed(npc->GetFormID(), FrameSpeed{ full, speed, sl.scale, in.gait });
+            PublishFrame(npc->GetFormID(), FrameSpeed{ full, speed, sl.scale, in.gait }, intent);
         }
 
-        [[maybe_unused]] const bool s_npcSubscribed = Frame::Subscribe(&OnNpcFrame, hooks::Priority::Late, "CharFacing NPC", "npc_controller");
+        [[maybe_unused]] const bool s_npcSubscribed = Frame::Subscribe(&OnNpcFrame, hooks::Priority::Late, "CharFacing NPC");
 
     }  // namespace
 
@@ -1077,6 +1106,15 @@ namespace CB::feature::controller {
     }
 
     bool CurrentSpeed(FrameSpeed& out) { return CurrentSpeed(move::kPlayerId, out); }
+
+    bool CurrentIntent(RE::FormID actor, hky::locomotion::Intent& out)
+    {
+        std::scoped_lock lock(g_published.lock);
+        const auto       it = g_published.byActor.find(actor);
+        if (it == g_published.byActor.end() || Now() - it->second.at > kStale) return false;
+        out = it->second.intent;
+        return true;
+    }
 
     bool StickHeading(float& heading)
     {

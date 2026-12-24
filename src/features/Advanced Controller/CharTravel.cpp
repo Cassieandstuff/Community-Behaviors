@@ -583,8 +583,8 @@ namespace CB::feature::controller::travel {
         /// @brief The engine moves an NPC that is out of sight and far off along the navmesh, its height with it. 1: not this one.
         std::int64_t OnMoveOnNavmesh(OnNavmesh::Next next, RE::Actor* actor, float* at, float* by, int flag) { return Going(actor) ? 1 : next(actor, at, by, flag); }
 
-        [[maybe_unused]] const bool s_warp    = Warp::Subscribe(&OnWarp, platform::hooks::Priority::Normal, "CharTravel", "npc_controller");
-        [[maybe_unused]] const bool s_navmesh = OnNavmesh::Subscribe(&OnMoveOnNavmesh, platform::hooks::Priority::Normal, "CharTravel", "npc_controller");
+        [[maybe_unused]] const bool s_warp    = Warp::Subscribe(&OnWarp, platform::hooks::Priority::Normal, "CharTravel");
+        [[maybe_unused]] const bool s_navmesh = OnNavmesh::Subscribe(&OnMoveOnNavmesh, platform::hooks::Priority::Normal, "CharTravel");
     }
 
     Chasers Chase() { return g_chase.load(std::memory_order_relaxed); }
@@ -1035,7 +1035,7 @@ namespace CB::feature::controller::travel {
 
     std::shared_ptr<const lc::Path> Following(RE::FormID npc)
     {
-        static const bool on = core::debug::FlagOn("char_npc_pursuit");
+        static const bool on = core::debug::On("npcs.pursuit");
         if (!on) return nullptr;
         std::scoped_lock held(g_builtLock);
         const auto       it = g_built.find(npc);

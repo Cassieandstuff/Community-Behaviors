@@ -22,7 +22,7 @@
 
 namespace CB::platform::classes {
 
-    /// @brief Puts CB's registries in Havok's three registry globals ([HavokRuntime] bTypeRegistry).
+    /// @brief Puts CB's registries in Havok's three registry globals.
     /// @pre   Called from SKSEPluginLoad, which SKSE runs before WinMain, so before Havok's start-up creates any.
     /// @note  Leaves vanilla's in charge when a global is already set, or a registry symbol has no pin on this runtime.
     void InstallTypeRegistries();

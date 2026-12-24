@@ -9,8 +9,7 @@
 // │ Composition is free in the expression grammar, so we ship only value-returning + boolean       │
 // │ functions and let the grammar do `< == && …`; we never add per-comparison functions.           │
 // │                                                                                                │
-// │ Every CommonLib accessor below is verified against the pinned alandtse `ng` submodule           │
-// │ (lib/commonlibsse-ng @ 5decf47). Cross-VR: game-state reads go through the versioned casts       │
+// │ Cross-VR: game-state reads go through the versioned casts                                       │
 // │ (AsActorValueOwner/AsMagicTarget/GetActorRuntimeData) CommonLib resolves per runtime.           │
 // └─────────────────────────────────────────────────────────────────────────────────────────────┘
 #include "Relay.h"

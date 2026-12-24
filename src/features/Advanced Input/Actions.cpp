@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <format>
+#include <limits>
 #include <mutex>
 #include <utility>
 #include <vector>
@@ -45,6 +46,8 @@ namespace CB::feature::input {
             bool                   hold       = false;
             double                 releasedAt = -1.0;
             const char*            waitReason = "";
+            /// @brief The graph-decided press has a Refused entry in the history already (one per ask).
+            bool                   refused    = false;
             RE::BSFixedString      pressedVar;
         };
 
@@ -65,6 +68,8 @@ namespace CB::feature::input {
         /// @note The slot's request; meaningful while g_buffer's slot holds an action.
         Request               g_request;
         const char*           g_waitReason = "";
+        /// @brief The slot's request has a Refused entry in the history already (one per ask).
+        bool                  g_refused    = false;
         std::uint32_t         g_heldBefore = 0;
 
         std::array<InputSnapshot, kInputHistory> g_history{};
@@ -89,6 +94,26 @@ namespace CB::feature::input {
         double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
         bool Valid(ActionId id) { return id >= 0 && id < static_cast<ActionId>(Registry().size()); }
+
+        constexpr float kNoHeading = std::numeric_limits<float>::quiet_NaN();
+
+        /// @brief The world heading a request asked for at its press, NaN for none: an Asked entry's heading.
+        float AskedHeading(const Request& r) { return r.hasIntent ? r.intent : kNoHeading; }
+
+        /// @brief The heading a request goes along when taken (the press's, else the stick at the send), NaN for none.
+        float TakenHeading(const Request& r)
+        {
+            float heading = 0.0f;
+            return loco::RequestedHeading(r.hasIntent, r.intent, r.send.hasHeading, r.send.heading, heading) ? heading : kNoHeading;
+        }
+
+        /// @brief An ask's first wait is its one Refused entry: `refused` says it was recorded.
+        void RecordRefusal(const Entry& e, const Request& r, RefuseReason why, bool& refused)
+        {
+            if (refused) return;
+            refused = true;
+            RecordAction(e.moment, loco::HistoryPhase::Refused, why, AskedHeading(r));
+        }
 
         void SetStatus(Entry& e, std::string s, bool log)
         {
@@ -127,6 +152,7 @@ namespace CB::feature::input {
             if (!player || !g_buffer.Live(now, 1.0f + track)) {
                 SetStatus(e, std::format("expired after {:.0f} ms waiting: {}", (now - slot.pressedAt) * 1000.0,
                                          *g_waitReason ? g_waitReason : "never tried"), true);
+                RecordAction(e.moment, loco::HistoryPhase::Expired, kWindowRanOut, AskedHeading(g_request));
                 g_buffer.Clear();
                 return;
             }
@@ -136,6 +162,7 @@ namespace CB::feature::input {
             const float cancel   = anim::PlayerFloat(e.cancelSlot).value_or(0.0f);
             if (const char* why = loco::ActionWait(refusal, busy, cancel); *why) {
                 g_waitReason = why;
+                RecordRefusal(e, g_request, *refusal ? kRefusedByRule : kRefusedBusy, g_refused);
                 return;
             }
             const std::string asked = e.action.payload ? e.action.payload(player, g_request) : std::string();
@@ -147,12 +174,13 @@ namespace CB::feature::input {
             }
             if (!taken) {
                 g_waitReason = e.action.send ? "the engine refused it" : "no graph answered";
+                RecordRefusal(e, g_request, kUnanswered, g_refused);
                 return;
             }
             const double  waited  = (now - slot.pressedAt) * 1000.0;
             const Request request = g_request;
             g_buffer.Clear();
-            MarkMoment(e.moment);
+            RecordAction(e.moment, loco::HistoryPhase::Taken, 0, TakenHeading(request));
             if (e.action.answered) e.action.answered(player, request);
             std::string line = asked + InputNote(request);
             if (waited > 0.5) line += std::format(" (buffered {:.0f} ms)", waited);
@@ -240,11 +268,13 @@ namespace CB::feature::input {
                     if (age > kPressMemory) {
                         SetStatus(e, std::format("expired after {:.0f} ms: {}", (now.time - e.request.press.time) * 1000.0,
                                                  *e.waitReason ? e.waitReason : "no graph state took it"), true);
+                        RecordAction(e.moment, loco::HistoryPhase::Expired, kWindowRanOut, AskedHeading(e.request));
                         e.pending = false;
                     } else {
                         e.request.send       = now;
                         const char* refusal  = e.action.refusal ? e.action.refusal(player, e.request) : "";
                         e.waitReason         = refusal;
+                        if (*refusal) RecordRefusal(e, e.request, kRefusedByRule, e.refused);
                         if (!*refusal) {
                             if (e.action.payload) e.action.payload(player, e.request);
                             published = static_cast<float>(age);
@@ -301,7 +331,9 @@ namespace CB::feature::input {
             for (const std::string& name : took) {
                 for (Entry& e : Registry()) {
                     if (e.action.name != name) continue;
-                    MarkMoment(e.moment);
+                    Request taken = e.request;
+                    taken.send    = now;
+                    RecordAction(e.moment, loco::HistoryPhase::Taken, 0, e.pending ? TakenHeading(taken) : kNoHeading);
                     if (!e.pending) {
                         SetStatus(e, "a graph state took it with no press waiting", true);
                         break;
@@ -332,7 +364,7 @@ namespace CB::feature::input {
             WatchAttackState();
         }
 
-        [[maybe_unused]] const bool s_dispatch = core::ui::AfterInputDispatch(&Pump, "Advanced Input actions", "adv_input");
+        [[maybe_unused]] const bool s_dispatch = core::ui::AfterInputDispatch(&Pump, "Advanced Input actions");
 
     }  // namespace
 
@@ -352,6 +384,7 @@ namespace CB::feature::input {
         if (!Valid(id)) return;
         if (press.graph) {
             Entry& e            = Registry()[id];
+            if (e.pending) RecordAction(e.moment, loco::HistoryPhase::Expired, kReplaced, AskedHeading(e.request));
             e.request           = {};
             e.request.action    = id;
             e.request.press     = Capture();
@@ -362,15 +395,22 @@ namespace CB::feature::input {
             e.hold              = press.hold;
             e.releasedAt        = -1.0;
             e.waitReason        = "";
+            e.refused           = false;
+            if (!press.recorded) RecordAction(e.moment, loco::HistoryPhase::Asked, 0, AskedHeading(e.request));
             return;
         }
-        const auto& before = g_buffer.Slot();
-        if (Valid(before.action) && before.action != id && g_buffer.Live(Now()))
+        const auto&    before     = g_buffer.Slot();
+        const ActionId beforeId   = before.action;
+        const bool     beforeLive = Valid(beforeId) && g_buffer.Live(Now());
+        if (beforeLive && beforeId != id)
             SetStatus(Registry()[before.action], std::format("replaced by {}", Registry()[id].action.name), true);
         if (!g_buffer.Offer(id, Registry()[id].action.priority, press.window, press.hold, Now())) {
             SetStatus(Registry()[id], std::format("dropped: {} waits with a higher priority", Registry()[before.action].action.name), true);
+            if (!press.recorded) RecordAction(Registry()[id].moment, loco::HistoryPhase::Asked);
+            RecordAction(Registry()[id].moment, loco::HistoryPhase::Refused, kOutranked);
             return;
         }
+        if (beforeLive) RecordAction(Registry()[beforeId].moment, loco::HistoryPhase::Expired, kReplaced, AskedHeading(g_request));
         g_request              = {};
         g_request.action       = id;
         g_request.press        = Capture();
@@ -378,6 +418,8 @@ namespace CB::feature::input {
         g_request.hasIntent = IntentAt(g_request.press, press.stickMemory, g_request.intent, when);
         g_request.intentAge = g_request.hasIntent ? static_cast<float>(g_request.press.time - when) : 0.0f;
         g_waitReason        = "";
+        g_refused           = false;
+        if (!press.recorded) RecordAction(Registry()[id].moment, loco::HistoryPhase::Asked, 0, AskedHeading(g_request));
         if (press.tryNow) Try();
     }
 
@@ -391,7 +433,9 @@ namespace CB::feature::input {
     void ReleaseAction(ActionId id)
     {
         g_buffer.Release(id, Now());
-        if (Valid(id) && Registry()[id].pending && Registry()[id].releasedAt < 0.0) Registry()[id].releasedAt = Now();
+        if (!Valid(id)) return;
+        if (Registry()[id].pending && Registry()[id].releasedAt < 0.0) Registry()[id].releasedAt = Now();
+        ReleaseMoment(Registry()[id].moment);
     }
 
     void CancelAction(ActionId id)
