@@ -72,10 +72,17 @@ namespace CB::platform::traversal {
             return set ? set : (std::max)(1u, std::thread::hardware_concurrency() / 4);
         }
 
+        /// @brief The models kept at rest, in bytes: settings.ini [Traversal] iModelCacheMB, 64 when absent. nav-ai's builder holds models
+        ///        only while a cell builds; a model let go reads back from the cache in milliseconds.
+        std::size_t ModelCacheBytes()
+        {
+            const int mb = std::atoi(CB::core::debug::Value("Traversal", "iModelCacheMB", "64").c_str());
+            return static_cast<std::size_t>((std::max)(mb, 0)) << 20;
+        }
+
         struct State {
             lc::ModelProvider provider{ { std::filesystem::path("Data") / lc::kBakeCacheFolder,
-                                          static_cast<std::size_t>((std::max)(1, std::atoi(CB::core::debug::Value("Traversal", "iModelsKept", "256").c_str()))), false,
-                                          true } };
+                                          ModelCacheBytes(), false, true } };
             std::mutex                                     mutex;
             std::unordered_map<wd::BodyId, lc::OrientedBox> boxes;
             std::unordered_map<RE::FormID, Gathered>       gathering;   ///< by reference
