@@ -5,6 +5,7 @@
 #include <platform/hooks/VirtualSlot.h>
 #include <platform/profile/Profile.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <format>
@@ -46,6 +47,31 @@ namespace CB::feature::input {
             for (int i = 0; i < kGraphEventCount; ++i) ids[i] = RegisterMoment(kGraphEvents[i]);
             return ids;
         }();
+
+        /// @brief The moves a graph is asked for by an event sent to it (pose-node's event channels, the user's R1): each is recorded as Asked
+        ///        under the moment of its own name when her graph takes the event. The node that answers records Taken itself.
+        /// @note  The same names CharMotionMatching registers (kMoveEvents): registering a name again gives the same id.
+        constexpr const char* kMoveEvents[]  = { "reach", "leap", "catch", "grab", "climb", "vault", "letGo", "through" };
+        constexpr int         kMoveEventCount = static_cast<int>(std::size(kMoveEvents));
+
+        const std::array<MomentId, kMoveEventCount> kMoveMoments = [] {
+            std::array<MomentId, kMoveEventCount> ids{};
+            for (int i = 0; i < kMoveEventCount; ++i) ids[i] = RegisterMoment(kMoveEvents[i]);
+            return ids;
+        }();
+
+        /// @brief Game seconds an ask waits for its Taken before it is recorded Expired: the node stops listening by then.
+        constexpr double kAskWindow = 0.2;
+
+        /// @brief Asks sent to one actor's graph in one frame, waiting for an answer. One question: a Taken of any of them settles all.
+        struct Waiting {
+            RE::FormID            actor = 0;
+            double                time  = 0.0;
+            std::uint64_t         frame = 0;
+            std::vector<MomentId> kinds;   ///< in the order they were sent
+        };
+        std::mutex           g_waitLock;
+        std::vector<Waiting> g_waiting;
 
         /// @brief Only a real fall lands (CharMotionMatching's kLandMinAir): a kerb or a stair touches down unmarked.
         constexpr float  kLandMinAir    = 0.3f;
@@ -152,6 +178,97 @@ namespace CB::feature::input {
             if (e && e->holder)
                 if (const MomentId id = GraphMomentOf(e->tag); id != kNoMoment) RecordFor(e->holder->As<RE::Actor>(), id, loco::HistoryPhase::Event);
             return next(sink, e, source);
+        }
+
+        /// @brief The move `tag` asks for, or kNoMoment. By the string pool's entry, as GraphMomentOf.
+        MomentId MoveMomentOf(const RE::BSFixedString& tag)
+        {
+            static const std::array<RE::BSFixedString, kMoveEventCount> names = [] {
+                std::array<RE::BSFixedString, kMoveEventCount> n;
+                for (int i = 0; i < kMoveEventCount; ++i) n[i] = RE::BSFixedString(kMoveEvents[i]);
+                return n;
+            }();
+            const char* data = tag.c_str();
+            if (!data) return kNoMoment;
+            for (int i = 0; i < kMoveEventCount; ++i)
+                if (names[i].c_str() == data) return kMoveMoments[i];
+            return kNoMoment;
+        }
+
+        using SendSig = bool(RE::IAnimationGraphManagerHolder*, const RE::BSFixedString&);
+
+        /// @brief IAnimationGraphManagerHolder::NotifyAnimationGraph, the one way an event is sent to an actor's graph from outside it
+        ///        (CB's GameGraph, Papyrus, the engine). Slot 1 after the destructor.
+        /// @note  CommonLib: TESObjectREFR's holder sits at +0x38, the fourth of the Character's and PlayerCharacter's tables
+        ///        (the third is the graph-event sink at +0x30, above).
+        struct NpcSendSlot {
+            static constexpr const char* name = "Character::NotifyAnimationGraph";
+            static REL::VariantID        Table() { return RE::VTABLE_Character[3]; }
+            static std::size_t           Index() { return 1; }
+        };
+        struct PlayerSendSlot {
+            static constexpr const char* name = "PlayerCharacter::NotifyAnimationGraph";
+            static REL::VariantID        Table() { return RE::VTABLE_PlayerCharacter[3]; }
+            static std::size_t           Index() { return 1; }
+        };
+        using NpcSend    = hooks::VirtualSlot<NpcSendSlot, SendSig>;
+        using PlayerSend = hooks::VirtualSlot<PlayerSendSlot, SendSig>;
+
+        /// @note Recorded only when her graph took the event: one it refused reaches no node, and a sender that tries again each frame
+        ///       (CharThrough) would fill the history with asks nothing heard. After the send: the graph handles it at its next update.
+        template <class Hook>
+        bool OnSend(typename Hook::Next next, RE::IAnimationGraphManagerHolder* holder, const RE::BSFixedString& name)
+        {
+            const bool heard = next(holder, name);
+            if (!heard || !holder) return heard;
+            const MomentId id = MoveMomentOf(name);
+            if (id == kNoMoment) return heard;
+            const auto* ref   = reinterpret_cast<const RE::TESObjectREFR*>(reinterpret_cast<const char*>(holder) - 0x38);
+            const auto* actor = ref->As<RE::Actor>();
+            if (!actor) return heard;
+            RecordFor(actor, id, loco::HistoryPhase::Asked);
+            const RE::FormID      who   = actor->GetFormID();
+            const std::uint64_t   frame = GameFrame();
+            std::scoped_lock      lock(g_waitLock);
+            const auto            same  = std::find_if(g_waiting.begin(), g_waiting.end(), [&](const Waiting& w) { return w.actor == who && w.frame == frame; });
+            if (same == g_waiting.end()) g_waiting.push_back({ who, GameClock(), frame, { id } });
+            else if (std::find(same->kinds.begin(), same->kinds.end(), id) == same->kinds.end()) same->kinds.push_back(id);
+            return heard;
+        }
+
+        [[maybe_unused]] const bool s_npcSends    = NpcSend::Subscribe(&OnSend<NpcSend>, hooks::Priority::Normal, "Action history", "adv_input");
+        [[maybe_unused]] const bool s_playerSends = PlayerSend::Subscribe(&OnSend<PlayerSend>, hooks::Priority::Normal, "Action history", "adv_input");
+
+        /// @brief Settles the waiting asks: a Taken of any of a frame's asks since it was sent answers them all; past kAskWindow unanswered,
+        ///        each is recorded Expired, in the order sent.
+        /// @pre   Main thread.
+        void ExpireAsks(double now)
+        {
+            std::vector<Waiting> due;
+            {
+                std::scoped_lock lock(g_waitLock);
+                if (g_waiting.empty()) return;
+                due.swap(g_waiting);
+            }
+            std::vector<Waiting> keep;
+            for (Waiting& w : due) {
+                const auto* actor = RE::TESForm::LookupByID<RE::Actor>(w.actor);
+                if (!actor) continue;
+                bool taken = false;
+                ReadHistory(actor, [&](const loco::ActionHistory& h, double at) {
+                    for (const MomentId k : w.kinds)
+                        if (h.Since(k, loco::HistoryPhase::Taken, at, 1.0e9f) <= static_cast<float>(at - w.time) + 1.0e-4f) taken = true;
+                });
+                if (taken) continue;
+                if (now - w.time < kAskWindow) {
+                    keep.push_back(std::move(w));
+                    continue;
+                }
+                for (const MomentId k : w.kinds) RecordFor(actor, k, loco::HistoryPhase::Expired, kWindowRanOut);
+            }
+            if (keep.empty()) return;
+            std::scoped_lock lock(g_waitLock);
+            g_waiting.insert(g_waiting.begin(), std::make_move_iterator(keep.begin()), std::make_move_iterator(keep.end()));
         }
 
         [[maybe_unused]] const bool s_npcEvents =
@@ -318,6 +435,7 @@ namespace CB::feature::input {
             }
         }
         const double  now       = GameClock();
+        ExpireAsks(now);
         static double nextPrune = 0.0;
         if (now >= nextPrune) {
             nextPrune = now + kPruneInterval;
