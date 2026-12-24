@@ -45,7 +45,7 @@ namespace CB::feature::controller {
 
         /// @brief The rows as a movement rule file's document (HKY LoadRules), so they load, merge and compose exactly as
         ///        the files' rules do.
-        std::string RulesDocument(const ::hkArray<MotionRule>& rows)
+        std::string RulesDocument(const ::hkArray<MotionRule>& rows, const ::hkArray<MotionMaterialGroup>& groups)
         {
             static constexpr const char* kGaits[] = { "", "Walk", "Run", "Sprint" };
             nlohmann::json rules = nlohmann::json::array();
@@ -75,7 +75,21 @@ namespace CB::feature::controller {
                 }
                 rules.push_back(std::move(o));
             }
-            return nlohmann::json{ { "rules", std::move(rules) } }.dump();
+            nlohmann::json doc{ { "rules", std::move(rules) } };
+            /// @note The node's groups as a rule file's: rules and the grip table name them alike.
+            if (groups.getSize() > 0) {
+                nlohmann::json named = nlohmann::json::object();
+                for (int i = 0; i < groups.getSize(); ++i) {
+                    const std::string name = Text(groups[i].m_name);
+                    if (name.empty()) continue;
+                    nlohmann::json members = nlohmann::json::array();
+                    for (int k = 0; k < groups[i].m_members.getSize(); ++k)
+                        if (const std::string m = Text(groups[i].m_members[k]); !m.empty()) members.push_back(m);
+                    named[name] = std::move(members);
+                }
+                doc["materialGroups"] = std::move(named);
+            }
+            return doc.dump();
         }
 
         /// @brief Each node's rule document, built once (its rows are the loaded file's and never change).
@@ -85,18 +99,41 @@ namespace CB::feature::controller {
             static std::unordered_map<const void*, std::shared_ptr<const std::string>> docs;
             std::scoped_lock                                                           held(lock);
             auto&                                                                      doc = docs[&node];
-            if (!doc) doc = std::make_shared<const std::string>(RulesDocument(node.m_rules));
+            if (!doc) doc = std::make_shared<const std::string>(RulesDocument(node.m_rules, node.m_materialGroups));
             return doc;
+        }
+
+        /// @brief Each node's grip table, built once (its rows are the loaded file's).
+        std::shared_ptr<const std::vector<tuning::GripRow>> GripsOf(const MotionModifier& node)
+        {
+            static std::mutex                                                                            lock;
+            static std::unordered_map<const void*, std::shared_ptr<const std::vector<tuning::GripRow>>> tables;
+            std::scoped_lock                                                                             held(lock);
+            auto&                                                                                        table = tables[&node];
+            if (!table) {
+                std::vector<tuning::GripRow> rows;
+                for (int i = 0; i < node.m_materials.getSize(); ++i)
+                    if (const std::string m = Text(node.m_materials[i].m_material); !m.empty() && std::isfinite(node.m_materials[i].m_grip))
+                        rows.push_back({ m, node.m_materials[i].m_grip });
+                table = std::make_shared<const std::vector<tuning::GripRow>>(std::move(rows));
+            }
+            return table;
         }
 
     }  // namespace
 
-    MotionModifier::MotionModifier(::hkFinishLoadedObjectFlag flag) : hkbModifier(flag), m_rules(flag) { m_userData |= 2; }
+    MotionModifier::MotionModifier(::hkFinishLoadedObjectFlag flag) : hkbModifier(flag), m_rules(flag), m_materials(flag), m_materialGroups(flag)
+    {
+        m_userData |= 2;
+    }
 
     MotionModifier::MotionModifier(const MotionModifier& other) : hkbModifier(other)
     {
         std::copy(std::begin(other.m_values), std::end(other.m_values), std::begin(m_values));
-        m_rules = other.m_rules;
+        m_rules          = other.m_rules;
+        m_brace          = other.m_brace;
+        m_materials      = other.m_materials;
+        m_materialGroups = other.m_materialGroups;
         m_userData |= 2;
     }
 
@@ -134,7 +171,10 @@ namespace CB::feature::controller {
         static_assert(std::size(intent) == kValues - kIntentFirst);
         for (std::size_t k = 0; k < std::size(intent); ++k)
             if (have(kIntentFirst + k)) *intent[k] = m_values[kIntentFirst + k] * intentUnit[k];
-        if (m_rules.getSize() > 0) out.rules = DocumentOf(*this);
+        if (m_rules.getSize() > 0 || m_materialGroups.getSize() > 0) out.rules = DocumentOf(*this);
+        if (m_materials.getSize() > 0) out.grips = GripsOf(*this);
+        /// @note NPCs always brace, until nav-ai has checked where they stand (grip-law.md).
+        out.brace = !actor->IsPlayerRef() ? 1.0f : std::isfinite(m_brace) ? std::clamp(m_brace, 0.0f, 1.0f) : 0.0f;
         tuning::Publish(actor->GetFormID(), out, this);
     }
 
