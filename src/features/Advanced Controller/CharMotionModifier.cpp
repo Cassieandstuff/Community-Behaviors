@@ -137,9 +137,11 @@ namespace CB::feature::controller {
 
         void Share(const MotionModifier& from, const MotionModifier& to)
         {
-            BuiltTable&      t = Table();
+            /// @note The template never updates: its entry is made here, for its first clone, and every later one shares it.
+            const Built      built = BuiltOf(from);
+            BuiltTable&      t     = Table();
             std::scoped_lock held(t.lock);
-            if (const auto it = t.byNode.find(&from); it != t.byNode.end()) t.byNode[&to] = it->second;
+            t.byNode[&to] = built;
         }
 
         void Forget(const MotionModifier& node)
