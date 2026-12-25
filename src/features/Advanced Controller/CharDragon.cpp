@@ -578,7 +578,7 @@ namespace CB::feature::controller::dragon {
                 else a.order = lc::ClimbOrder::Put, a.to = best, put = true;
             } else if (const auto actor = s.dragon.get(); word >= 0 && actor && actor->GetPosition().GetDistance({ feet.x, feet.y, feet.z }) <= PullRange()) {
                 /// @note Whirlwind Sprint pulls her onto it (the user's, 2026-12-24): the climb's catch from wherever she is, over the word's time,
-                ///       to traversal's cheapest hold for it (WarpSkinHold: where it will be then, never a ceiling then, her way clear of the body).
+                ///       to traversal's cheapest hold for it, by moves' Fly (WarpSkinHold: where it will be then, never a ceiling then, her way clear of the body).
                 /// @note Shortcut: the nearest dragon, not the one nearest the crosshair.
                 static constexpr float kPullTime[] = { 0.5f, 0.7f, 0.9f };
                 lc::SkinWarpAsk w;
@@ -588,8 +588,9 @@ namespace CB::feature::controller::dragon {
                 const lc::SkinWarp r = lc::WarpSkinHold(*s.holds, w);
                 if (r.hold < 0) LOG_INFO("dragon: Whirlwind Sprint, but none of its {} holds can be reached from here", s.holds->holds.size());
                 else {
-                    s.climb->tunables.catches = (std::max)(r.seconds, 0.2f);
-                    a.order = lc::ClimbOrder::Catch, a.to = r.hold;
+                    /// @note Moves' Fly: her way measured against the hold each step, the catch over its last part.
+                    s.climb->tunables.catches = lc::HoldClimbTunables{}.catches;
+                    a.order = lc::ClimbOrder::Fly, a.to = r.hold;
                     LOG_INFO("dragon: Whirlwind Sprint word {} pulls her to hold {} in {:.2f} s (cost {:.2f}), coming in along ({:.2f}, {:.2f}, {:.2f})", word + 1, r.hold,
                              r.seconds, r.cost, r.side.x, r.side.y, r.side.z);
                 }
@@ -680,7 +681,9 @@ namespace CB::feature::controller::dragon {
             const auto  actor = s.dragon.get();
             LOG_INFO("dragon: {} hold {} '{}' at ({:.0f}, {:.0f}, {:.0f}) skin z {:.2f}, {:.0f}/s, led {:.3f} s; feet ({:.0f}, {:.0f}, {:.0f}) want ({:.0f}, {:.0f}, {:.0f}), "
                      "{:.0f} off; her v ({:.0f}, {:.0f}, {:.0f}), heading {:.2f}; hands {:.2f} {:.2f}; the dragon {:.0f} from her",
-                     s.climb->Stage() == lc::ClimbStage::Moving ? "moving from" : s.climb->Stage() == lc::ClimbStage::Catching ? "catching" : "on", o.on,
+                     s.climb->Stage() == lc::ClimbStage::Moving ? "moving from" : s.climb->Stage() == lc::ClimbStage::Catching ? "catching"
+                     : s.climb->Stage() == lc::ClimbStage::Flying                                                     ? "flying to"
+                                                                                                                       : "on", o.on,
                      o.on >= 0 ? s.holds->bones[s.holds->holds[o.on].bone] : std::string("-"), h ? h->at.x : 0.0f, h ? h->at.y : 0.0f, h ? h->at.z : 0.0f,
                      h ? h->skin.z : 0.0f, h ? Len(h->velocity) : 0.0f, s.frame, feet.x, feet.y, feet.z, o.feet.x, o.feet.y, o.feet.z, Len(Sub(o.feet, feet)),
                      out.velocity.x, out.velocity.y, out.velocity.z, o.heading, o.hands[0].weight, o.hands[1].weight,
