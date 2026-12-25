@@ -275,6 +275,7 @@ A unit (`<x>.hkx/`) is `graph.yaml` (its header: the root, at the top, by that n
 per node, each holding its own arrays inline. CB reads a file by the `id` and `class` inside: **folders, depth and file
 names mean nothing to CB**, at any layer, so merge ignores them too. Folders exist for editors: BK groups nodes by them,
 and which layer's folder wins is BK's call. CB only carries them (`Identity::folder`) so a re-emit puts a file back.
+A paired animation (`Paired_X.hkx/`) is no unit: `pair.yaml` (a `paired:` header with its `roles:`) plus one half per role, each an animation (`hky::anim` PairedAnimation). It is one animation at the folder's path, merged from its halves before it compiles, and a roster counts it once.
 - A bone file holds `class: hkaBone`, `skeleton`, `name` (its identity) and no `id`.
 - A YAML that is neither node nor bone, a root outside graph.yaml, and a node or bone stated twice are errors. Any other
   extension is ignored.

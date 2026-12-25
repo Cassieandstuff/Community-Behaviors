@@ -331,8 +331,9 @@ namespace CB {
         // steer above-OAR cascade loads into BR's cache for owned children only.
         std::string QualifyChildRef(const std::string& graphKey, const std::string& childRef) const;
 
-        /// @brief A merged CHARACTER's compile stage: its project's roster in place of animationNames, then its dynamic
-        ///        and cluster clips, and its behavior reference cache-qualified.
+        /// @brief A merged CHARACTER's compile stage: its project's roster in place of animationNames, its dynamic and
+        ///        cluster clips checked against that roster (a clip it lacks is logged, never added), and its behavior
+        ///        reference cache-qualified.
         void ResolveCharacter(const std::string& key, hky::decompile::GraphEdit& edit);
         /// @brief Read one participation file into m_sharedDeclared; a file that does not parse is logged and skipped.
         void IngestParticipation(const std::string& text, const std::string& where);
@@ -345,12 +346,13 @@ namespace CB {
         std::vector<hky::compile::FolderClip> ClipsUnder(std::string_view projectRoot, std::string_view folder) const;
         /// @brief The clip cluster animations character `characterKey` plays: for every shared behavior one of its
         ///        projects takes part in, the rows those projects play in every graph the shared behavior reaches.
-        ///        The clip registration for clusters: a project registered as a participant brings its clips with it.
+        ///        Each must be in the character's roster: a participant lists the folder they sit in (the Sequencer's,
+        ///        `Common\Sequencer\Animations`) in its `Characters\` file.
         std::vector<std::string> ClusterRoster(const std::string& characterKey) const;
         /// @brief The serve keys `shared` reaches: its behavior, then every reference from there, at any depth.
         std::vector<std::string> SharedGraphsOf(const hky::compile::SharedBehavior& shared) const;
-        /// @brief The clips every CBDynamicClipGenerator of project `projectRoot` may play, so the project's characters
-        ///        roster them (a clip binds only through the roster). Built once, from every behavior a mod touches.
+        /// @brief The clips every CBDynamicClipGenerator of project `projectRoot` may play, checked against the project's
+        ///        roster (a clip binds only through it). Built once, from every behavior a mod touches.
         const std::vector<std::string>& DynamicClipRoster(const std::string& projectRoot) const;
 
         // Build the above-OAR redirect map (folderRoot -> owned characters) from m_sources and
