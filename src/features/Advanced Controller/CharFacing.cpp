@@ -133,8 +133,9 @@ namespace CB::feature::controller {
             constexpr int   kFrames = 3;
             const auto      g       = (std::min)(static_cast<std::size_t>(gait), d.engineSettled.size() - 1);
             const bool      rising  = engine > d.engineLast + kSteady;
+            /// @note Never a stand's 0: the engine may keep the gait while she stands, and the start from a stand is what it is kept for.
             if (std::fabs(engine - d.engineLast) <= kSteady) {
-                if (++d.engineSteady >= kFrames) d.engineSettled[g] = engine;
+                if (++d.engineSteady >= kFrames && engine >= 1.0f) d.engineSettled[g] = engine;
             } else
                 d.engineSteady = 0;
             d.engineLast = engine;
