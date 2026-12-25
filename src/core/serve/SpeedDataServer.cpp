@@ -3,6 +3,7 @@
 
 #include "core/serve/SpeedDataServer.h"
 #include "core/discover/BundleReader.h"
+#include "core/discover/PlannedBundles.h"
 
 #include <hky/codec/format/LoadOrderText.h>        // ReadLoadOrder — bundle priority (a later line wins, as everywhere)
 #include <hky/codec/resource/PathKey.h>
@@ -76,19 +77,14 @@ namespace CB::core::serve {
         r.attempted = true;
         try {
             std::error_code ec;
-            const fs::path  pluginsRoot = dataDir / "community_behaviors" / "plugins";
-            const auto      order       = hky::codec::ReadLoadOrder(loadOrderIni).value_or(hky::codec::LoadOrder{});
-
+            /// @note In the Resolver's order (PlannedBundles), so a bundle the graphs leave out is left out here too.
             std::vector<std::pair<int, BundleReader>> bundles;
             std::vector<std::string>                  names;
-            if (fs::is_directory(pluginsRoot, ec))
-                for (fs::directory_iterator bi(pluginsRoot, ec), bend; !ec && bi != bend; bi.increment(ec)) {
-                    if (!HasExt(bi->path().filename().string(), ".hky")) continue;
-                    const std::string stem = PathKey(bi->path().stem().string());
-                    auto              rd   = BundleReader::Open(bi->path());
-                    if (!rd) { LOG_WARN("SpeedData: cannot read bundle '{}' — skipped.", bi->path().string()); continue; }
-                    bundles.emplace_back(stem == "skyrim" ? -1 : order.Rank(stem), std::move(*rd));
-                }
+            for (core::discover::PlannedBundle& b : core::discover::PlannedBundles(dataDir, loadOrderIni)) {
+                BundleReader* rd = b.Reader();
+                if (!rd) { LOG_WARN("SpeedData: cannot read bundle '{}' — skipped.", b.path.string()); continue; }
+                bundles.emplace_back(b.stem == "skyrim" ? -1 : b.rank, std::move(*rd));
+            }
             std::stable_sort(bundles.begin(), bundles.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
             if (bundles.empty() || bundles.front().first != -1) {
                 r.error = "no Skyrim.hky master (its index is the speeddata's project list)";

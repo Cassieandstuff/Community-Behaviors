@@ -1,6 +1,8 @@
 #include "PCH.h"
 
 #include "core/ui/UiHost.h"
+
+#include <platform/hooks/StandDown.h>
 #include "core/ui/UiInput.h"
 
 #include <algorithm>
@@ -120,6 +122,7 @@ namespace CB::core::ui {
 
     bool WantsInput()
     {
+        if (platform::hooks::StoodDown()) return false;
         for (const Overlay& o : Overlays())
             if (o.wantsInput && o.active && o.active() && o.wantsInput()) return true;
         return false;

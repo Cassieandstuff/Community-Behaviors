@@ -3,6 +3,7 @@
 #include "core/resolve/Resolver.h"
 #include "core/discover/ServeKey.h"
 #include "core/resolve/CacheKey.h"
+#include "core/resolve/ComponentMessages.h"
 #include "core/debug/Settings.h"
 #include <platform/profile/Profile.h>
 #include <feature-sdk/FeatureRegistry.h>   // compile-time graph features (ER wildcard gate, …); features/core/hpp on the path
@@ -18,6 +19,7 @@
 #include <hky/codec/format/AnimationYamlLoader.h>  // native animation YAML (in a .hky) -> AnimationDef
 #include <hky/codec/format/LoadOrderText.h>
 #include <hky/merge/LoadPlan.h>                    // hky::merge::PlanLoadOrder (the shared load-order plan)
+#include "core/discover/PlannedBundles.h"
 #include <hky/compile/AnimationCompiler.h>         // hky::anim::CompileAnimation (native anim -> loose .hkx)
 #include <hky/codec/motion/RootMotion.h>           // ResolveRootMotion — a unit's actor motion (record or folded root)
 #include <hky/interface/MasterTable.h>          // hky::codec::formid::BuildMasterTable (ordered master table)
@@ -421,22 +423,10 @@ namespace CB {
         ///       `rig:` (see BonesFor), never "the first skeleton under the actor folder" — that picked
         ///       _1stperson/skeletonfirst for the 3rd-person character ('_' sorts before 'c').
         {
-            const fs::path pluginsRoot = dataDir / "community_behaviors" / "plugins";
             struct RankedBundle { std::string stem; int rank = 0; BundleReader reader; };
             std::vector<RankedBundle> bundles;
-            {
-                std::error_code me;
-                if (fs::is_directory(pluginsRoot, me))
-                    for (fs::directory_iterator bi(pluginsRoot, me), bend; !me && bi != bend; bi.increment(me)) {
-                        if (!HasExt(bi->path().filename().string(), ".hky")) continue;
-                        const std::string stem = PathKey(bi->path().stem().string());
-                        if (plan.dropped.count(stem)) continue;
-                        auto br = BundleReader::Open(bi->path());
-                        if (!br) continue;
-                        const auto rit = plan.rank.find(stem);
-                        bundles.push_back({ stem, rit != plan.rank.end() ? rit->second : 0, std::move(*br) });
-                    }
-            }
+            for (core::discover::PlannedBundle& b : core::discover::PlannedBundles(dataDir, loadOrderIni))
+                if (BundleReader* br = b.Reader()) bundles.push_back({ b.stem, b.rank, std::move(*br) });
             std::sort(bundles.begin(), bundles.end(), [](const RankedBundle& a, const RankedBundle& b) {
                 return a.rank != b.rank ? a.rank < b.rank : a.stem < b.stem;
             });
@@ -683,11 +673,16 @@ namespace CB {
         // graph's data at compile time. One shared config dir; MO2 merges every
         // mod's *_BDI.json into it, so a single scan gathers the whole load order.
         m_symbols.Load({ dataDir / "SKSE" / "Plugins" / "BehaviorDataInjector" });
-        LOG_INFO("Resolver: {} mod symbol declaration(s) loaded.", m_symbols.DeclCount());
+        /// @note Other plugins' components (<CB-Components.h>) come after BDI's, once declarations have closed.
+        CB::core::resolve::WaitComponentsClosed();
+        m_symbols.AddPlugins(CB::core::resolve::Components());
+        LOG_INFO("Resolver: {} declared component(s) loaded (BDI's files and other plugins').", m_symbols.DeclCount());
     }
 
     void Resolver::WaitReady() const
     {
+        /// @note Init waits for the components to close; whoever waits for Init closes them, so neither waits for ever.
+        CB::core::resolve::CloseComponents();
         if (m_ready.load(std::memory_order_acquire)) return;
         std::unique_lock<std::mutex> lk(m_initMutex);
         m_initCv.wait(lk, [this] { return m_ready.load(std::memory_order_acquire); });
@@ -695,6 +690,10 @@ namespace CB {
 
     bool Resolver::WaitReadyFor(std::chrono::milliseconds limit) const
     {
+        /// @note As WaitReady: Init waits for the components to close. Without this the archives' hook (the first to wait,
+        ///       right after kPostPostLoad) waited its 30 s for an Init that waited for kInputLoaded, and every animation
+        ///       new that launch A-posed until the next (2026-12-25 log: Init waited 45.7 s for the components).
+        CB::core::resolve::CloseComponents();
         if (m_ready.load(std::memory_order_acquire)) return true;
         std::unique_lock<std::mutex> lk(m_initMutex);
         return m_initCv.wait_for(lk, limit, [this] { return m_ready.load(std::memory_order_acquire); });
@@ -938,8 +937,8 @@ namespace CB {
 
         constexpr const char* kAnimLedgerMagic = "cb-anim-ledger";
 
-        /// @brief The ledger's first line: its format and the compiler that wrote it (CacheKey's CompilerIdentity — the
-        ///        DLL + schema), so any rebuild recompiles every ledgered animation once.
+        /// @brief The ledger's first line: its format and the compile that wrote it (CacheKey's CompileIdentity — the
+        ///        compile's sources + schema), so a build that changes them recompiles every ledgered animation once.
         std::string LedgerHeader(const std::string& compiler)
         {
             return std::string(kAnimLedgerMagic) + " 3 " + compiler;
@@ -1086,7 +1085,7 @@ namespace CB {
         ///       never read; an entry no longer produced — its bundle removed or opted out — is deleted, but only while
         ///       the file still holds the bytes CB wrote.
         const fs::path    ledgerPath = dataRoot / CB::core::discover::kConsolidatedCacheDir / "animations.ledger";
-        const std::string header     = LedgerHeader(CB::core::resolve::CompilerIdentity(dataRoot));
+        const std::string header     = LedgerHeader(CB::core::resolve::CompileIdentity(dataRoot));
         const AnimLedger  prior      = LoadAnimLedger(ledgerPath, header);
         const std::size_t n          = m_nativeAnims.size();
         std::vector<std::uint64_t> srcHash(n, 0), outHash(n, 0);
@@ -1336,9 +1335,10 @@ namespace CB {
                     if (di.depth() == 0) {
                         const std::string fn = PathKey(di->path().filename().string());
                         if (fn == "animationdatasinglefile.txt" || fn == "animationsetdatasinglefile.txt" ||
-                            fn == "speeddatasinglefile.txt" ||
+                            fn == "speeddatasinglefile.txt" || fn == "components.tsv" ||
                             fn == "animations.ledger" || fn == "cache.ready" ||
-                            fn == PathKey(CB::core::discover::kMotionMatchingCacheFile))
+                            fn == PathKey(CB::core::discover::kMotionMatchingCacheFile) ||
+                            fn == PathKey(CB::core::discover::kAnimationSummariesFile))
                             continue;
                         /// @note The packfile caches older builds wrote (motionmatching.hkx, motionmatching-v2.hkx) fall
                         ///       through to the sweep: never kept, so they are deleted below.
@@ -1436,6 +1436,34 @@ namespace CB {
         ///       without them serve at once; ByteServe holds a serve under a root WITH them until the warm-up ends
         ///       (CompilesAnimationsUnder). Unchanged ones are skipped and orphans removed via the animation ledger.
         WriteNativeAnimations(dataRoot, animExec, animOnUnit);
+
+        /// @note components.tsv: what each declared component became in each graph (cb.declared-components), which
+        ///       Behavior Kit shows as "added by". A graph kept from the last compile keeps its rows; a recompiled one has
+        ///       this run's.
+        {
+            const fs::path           tsv = dataRoot / CB::core::discover::kConsolidatedCacheDir / "components.tsv";
+            std::vector<std::string> rows;
+            /// @note The first line is the format's version; rows from another version are dropped, not merged.
+            constexpr std::string_view kVersion = "# components v1";
+            if (const auto old = disk::ReadFile(tsv); old && old->rfind(kVersion, 0) == 0)
+                for (std::size_t from = 0; from < old->size();) {
+                    const std::size_t end  = std::min(old->find('\n', from), old->size());
+                    const std::string line = old->substr(from, end - from);
+                    from                   = end + 1;
+                    if (line.empty() || line[0] == '#') continue;
+                    if (m_reuse.count(line.substr(0, line.find('\t')))) rows.push_back(line);
+                }
+            {
+                std::scoped_lock guard(m_componentReport.lock);
+                rows.insert(rows.end(), m_componentReport.rows.begin(), m_componentReport.rows.end());
+                m_componentReport.rows.clear();
+            }
+            std::sort(rows.begin(), rows.end());
+            std::string text = std::string(kVersion) + "\n# graph\tkind\tname\ttype\tvalue\tsource\toutcome\tother\tdetail\n";
+            for (const auto& r : rows) text += r + '\n';
+            if (std::string err; !disk::WriteFile(tsv, text, { .atomic = true }, &err))
+                LOG_WARN("Community Behaviors: could not write components.tsv ({})", err);
+        }
 
         // 4) Completion sentinel — written LAST, and ONLY when every graph compiled + wrote
         //    (failedGraphs == 0). Its presence is what CachePresent() trusts to skip the recompile on a
@@ -2136,11 +2164,12 @@ namespace CB {
                 LOG_ERROR("Community Behaviors: skipping mod '{}' for '{}', the others still merge: {}", skipped.stem, key, skipped.why);
             /// @note Havok indexes a missing state as -1 and crashes when the transition is checked or taken. The layer that
             ///       deleted a state may name where its transitions go (`redirect`); one heading nowhere is dropped by the
-            ///       merge, and named here so the missing redirect stays visible. A missing start state can't be dropped.
+            ///       merge, and named here with the mod it came from and the mod that deleted its state (Describe), so the
+            ///       missing redirect stays visible. A missing start state can't be dropped.
             for (const auto& r : graph.redirected) LOG_INFO("Community Behaviors: '{}': {}", key, hky::decompile::Describe(r));
             for (const auto& e : graph.redirectErrors) LOG_ERROR("Community Behaviors: '{}': {}", key, e);
             for (const auto& dropped : graph.droppedTransitions)
-                LOG_ERROR("Community Behaviors: '{}': {} - the transition is dropped (no mod has the state, and none redirects it)", key,
+                LOG_ERROR("Community Behaviors: '{}': {} - the transition is dropped (no mod redirects the state)", key,
                           hky::decompile::Describe(dropped));
             for (const auto& missing : graph.missingStates)
                 LOG_ERROR("Community Behaviors: '{}': {} (the game crashes when Havok checks it)", key, hky::decompile::Describe(missing));
@@ -2150,11 +2179,15 @@ namespace CB {
                 ResolveCharacter(key, edit);
             } else {
                 ResolverFeatureLog fLog;
-                CB::feature::FeatureContext fctx{ .graphKey = key, .log = fLog, .symbols = &m_symbols, .shared = &SharedBehaviors() };
+                CB::feature::FeatureContext fctx{ .graphKey   = key,
+                                                  .log        = fLog,
+                                                  .symbols    = &m_symbols,
+                                                  .shared     = &SharedBehaviors(),
+                                                  .components = &m_componentReport };
                 /// @note The ENABLED set is data (WHICH run); ResolveRunOrder derives the ORDER from each feature's
                 ///       RunsAfter/RunsBefore. The ER gate stays opt-in ([ERGate] bEnable): a fault there rewrites
                 ///       every wildcard and would T-pose every actor.
-                std::vector<std::string> enabledIds{ "cb.watermark", "cb.bdi-symbols", "cb.shared-behaviors" };
+                std::vector<std::string> enabledIds{ "cb.watermark", "cb.declared-components", "cb.shared-behaviors" };
                 if (m_erGateEnabled) enabledIds.emplace_back("engine-relay.wildcard-gate");
                 auto& features = CB::feature::FeatureRegistry::Instance();
                 for (const auto& [id, r] : features.Run(features.ResolveRunOrder(enabledIds, fLog), edit, fctx))

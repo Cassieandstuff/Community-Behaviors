@@ -27,6 +27,12 @@ namespace CB::platform::classes {
     /// @note  Leaves vanilla's in charge when a global is already set, or a registry symbol has no pin on this runtime.
     void InstallTypeRegistries();
 
+    /// @brief CB's stand-down (core/bootstrap/Compat.h): gives Havok back its own registries if Havok has not used CB's
+    ///        yet (its start-up then creates vanilla's), and otherwise keeps CB's forwarding with nothing owned.
+    /// @return true when the globals were handed back, false when Havok had started (owned classes then keep vanilla's
+    ///         vtable on every object, since the stand-down comes before any behavior loads).
+    bool HandBackTypeRegistries();
+
     /// @brief A feature's hook on an owned class's objects: after CB's finish constructor (`source` null), or on a fresh
     ///        copy cloneNode made (`source` the original). It runs on the loading or cloning thread.
     using ObjectHook = void (*)(void* object, const void* source);

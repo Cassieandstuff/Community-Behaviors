@@ -8,6 +8,7 @@ namespace CB::config::tests {
 void Check(bool ok, const std::string& what);
 
 void RunCompatTests();
+void RunComponentsTests();
 void RunQueryStatsTests();
 void RunFloatSlotTests();
 void RunTrackSmoothingTests();

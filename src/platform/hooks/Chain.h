@@ -4,6 +4,7 @@
 #include <PluginLogger.h>
 
 #include <core/debug/Settings.h>
+#include <platform/hooks/StandDown.h>
 #include <platform/profile/Hitch.h>
 #include <platform/profile/Profile.h>
 
@@ -124,9 +125,10 @@ namespace CB::platform::hooks {
 
         static R Detour(A... a) { return Dispatch(0, a...); }
 
+        /// @note Stood down (StandDown.h), every subscriber is skipped and the original runs, as if nothing were hooked.
         static R Dispatch(std::uint32_t at, A... a)
         {
-            if (at < s_count) {
+            if (at < s_count && !StoodDown()) {
                 CB_ZONE_AT(zone, &s_chain[at].zone);
                 const profile::hitch::Scope timed(s_chain[at].slot);
                 return s_chain[at].fn(Next{ at + 1 }, a...);
