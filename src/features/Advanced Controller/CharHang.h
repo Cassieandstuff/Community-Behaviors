@@ -59,7 +59,8 @@ namespace CB::feature::controller::hang {
     std::uint32_t SneakPresses();
     /// @brief One step of hanging. `velocity` (units/s) carries her; `leap` is set with HangMove::Leap.
     hky::locomotion::HangMove Step(const Hull& hull, float dt, hky::physics::Vec3& velocity, rail::Leap& leap);
-    void Leave(const char* why);
+    /// @param letGo she let go of it (Sneak): Grab leaves that hold alone for kLetGoFor, so the next falling step doesn't catch it again.
+    void Leave(const char* why, bool letGo = false);
     /// @brief Her climb up, or reach by hand, through the graph (traversal-hfw.md P1.6): what `move`, the coded hang's, becomes while the
     ///        step sent for it runs. `follows`: the graph's warp carries her this step. While it does she climbs (a reach goes on as the
     ///        coded hang has it); once it has landed her she stands (a reach: she hangs there); a step the graph never took leaves the coded

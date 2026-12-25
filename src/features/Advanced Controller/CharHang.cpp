@@ -90,6 +90,7 @@ namespace CB::feature::controller::hang {
             lc::HangPoser                poser;             ///< what the hang plays, the frame's
             lc::LipPoint                 fromLip;           ///< the last one she left, and when
             double                       leftAt = -1.0e9;
+            bool                         letGo  = false;    ///< she let go of fromLip (Leave's letGo), rather than climbed or leapt off it
             bool                         hung = false;      ///< it is from a hang that she leapt for this one
             std::optional<ph::Vec3>      body;              ///< her middle along the lip, the last frame's
             std::future<lc::HangClip>    reading;
@@ -177,6 +178,7 @@ namespace CB::feature::controller::hang {
             LOG_INFO("hang: {} ({}) after {:.2f} s", s.phase == Phase::Flying ? "the leap to a hold is over" : s.phase == Phase::Down ? "the way down to the hang is over" : "off the hold", why,
                      Now() - s.since);
             if (s.phase == Phase::Hanging) s.fromLip = s.hang.Lip(), s.leftAt = Now();
+            s.letGo = false;
             s.phase = Phase::None, s.memory = {}, s.over = false, s.on.reset();
             g_busy.store(false, std::memory_order_release), g_holding.store(false, std::memory_order_release);
         }
@@ -838,6 +840,10 @@ namespace CB::feature::controller::hang {
         ///        it, this far out from it at the most and this far under it at the least, where the arc off it lands far enough down
         ///        (HangsOver). Without the trigger the edge she leaves is hers to leave.
         constexpr float kEdgeReach = 80.0f, kEdgeUnder = 10.0f;
+        /// @brief After a let-go, holds this near the one let go of (units, level and in height) are left alone this long (seconds): she is
+        ///        still where she hung from it, and would be caught again at once (the review). A lower hold still catches her.
+        constexpr float  kLetGoNear = 40.0f, kLetGoHeight = 30.0f;
+        constexpr double kLetGoFor  = 0.5;
         if (!rail::On() || !hull.valid || !hull.world || !hull.collidable || velocity.z >= 0.0f) return false;
         const auto     known = nodes::Known();
         const ph::Vec3 feet  = Feet(hull);
@@ -850,7 +856,9 @@ namespace CB::feature::controller::hang {
         float                  near_ = kReach;
         const bool             down  = careful::Held();
         bool                   back  = false;   ///< the one had is the edge she went off
+        const bool             fresh = s.letGo && Now() - s.leftAt < kLetGoFor;
         known->HoldsNear(feet.x, feet.y, 64.0f, [&](const lc::LipPoint& p) {
+            if (fresh && std::hypot(p.at.x - s.fromLip.at.x, p.at.y - s.fromLip.at.y) < kLetGoNear && std::fabs(p.at.z - s.fromLip.at.z) < kLetGoHeight) return;
             if (std::fabs(p.at.z - from) < kOver) {
                 const float outward = (feet.x - p.at.x) * p.nx + (feet.y - p.at.y) * p.ny;
                 if (!down || back || outward <= 0.0f || outward > kEdgeReach || feet.z > p.at.z - kEdgeUnder) return;
@@ -1125,12 +1133,14 @@ namespace CB::feature::controller::hang {
         return move;
     }
 
-    void Leave(const char* why)
+    void Leave(const char* why, bool letGo)
     {
         if (!Busy()) return;
         State&           s = S();
         std::scoped_lock lock(s.lock);
+        const bool hung = s.phase == Phase::Hanging;
         End(s, why);
+        s.letGo = letGo && hung;
     }
 
     float Lean() { return g_lean.load(std::memory_order_relaxed); }

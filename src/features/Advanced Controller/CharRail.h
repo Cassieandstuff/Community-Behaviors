@@ -33,7 +33,7 @@ namespace CB::feature::controller::rail {
 
     /// @brief Whether parkour keeps her now: on a rail, or hanging. The dodge is refused meanwhile: it would throw her off.
     /// @note  The way down off a rail is the careful trigger (CharCareful.h) held as the stick pushes off its side or end (Grow); off a hold,
-    ///        the same with the stick away from the wall (the ground states' hang step). Sprint was it until 2026-12-21. Any thread.
+    ///        only Sneak (hang::Step). Any thread.
     bool Keeps();
 
     /// @brief Whether she is on something that does not rest her, with the stick held, and the leap from it is to be taken as if Jump were

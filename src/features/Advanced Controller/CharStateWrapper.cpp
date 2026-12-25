@@ -1270,7 +1270,7 @@ namespace CB::feature {
                 LeapNow(c, t, hull, fv, leap, dt, "from a hold");
                 break;
             case lc::HangMove::Drop:
-                ch::hang::Leave("let go");
+                ch::hang::Leave("let go", true);
                 t.hanging = false, t.entry = AirEntry::Launched, t.ground = {}, t.ax = t.ay = 0.0f;
                 /// @note Letting go is the graph's step as an NPC's is (traversal-hfw.md P1.6): Drop from a hang, its release clip played while she
                 ///       falls, told done where she lands (EnterGrounded) as her leaps are.
