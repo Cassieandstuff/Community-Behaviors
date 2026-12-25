@@ -28,7 +28,7 @@
 /// @brief The takedown's crash, tried alone (dragon-takedown.md, "Scene"; the calls in scene-editor/crash-landing-call.md): a debug key asks
 ///        the nearest flying dragon for a crash landing on the navmesh ahead of it, nobody on its back. One request, then a watch of 20 s that
 ///        logs what its flight made of it and every landing event of its graph, and ends.
-/// @note  Behind the debug list's tools.dragon-crash (off by default), [Dragon] iCrashKey (U). Game code runs on the main thread only, and
+/// @note  Behind the debug list's tools.dragon-crash (on by default in the test builds, off for a release), [Dragon] iCrashKey (U). Game code runs on the main thread only, and
 ///        only where this runtime's ids are known; otherwise it logs and does nothing.
 /// @note  Refused (dragons-a-quest-needs.md): every Alduin by race, Paarthurnax and Odahviing by base form, any essential or protected
 ///        dragon, any in a running scene; also one that isn't cruising (fly state 2). No health is taken.
