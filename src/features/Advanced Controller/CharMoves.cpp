@@ -107,6 +107,8 @@ namespace CB::feature::controller::moves {
             int           slow = 0;          ///< looks over kSlow since the last line about them ...
             double        slowest = 0.0, slowAt = 0.0;
 
+            int           noRoom = -1;       ///< the hold the last line about a climb with no room was about
+
             std::string   doing;             ///< the move under way, for its end's line
 
             std::mutex    shownLock;
@@ -568,6 +570,13 @@ namespace CB::feature::controller::moves {
         }
         if (const int none = s.run->NoWay(); none > 0 && (jump || was == lc::ParkourStage::Free))
             LOG_INFO("moves: {} at {}: {} left out, her body has no way there{}", jump ? "Jump" : "in the air", At(feet), none, s.run->Stage() == was ? "" : "; the next best is free");
+        /// @note Once for each hold she takes: it is looked at ten times a second.
+        if (!s.run->NoRoom()) {
+            if (s.run->On() != s.noRoom) s.noRoom = -1;
+        } else if (stage == lc::ParkourStage::Hanging && s.run->On() != s.noRoom) {
+            s.noRoom = s.run->On();
+            LOG_INFO("moves: no climb from hold {} at {}: her body doesn't fit where it ends. She stays hanging", s.noRoom, At(feet));
+        }
         if (s.spent) LOG_INFO("moves: more than {} rays in one look: the rest went by the cells alone", kRays);
 
         Answered(s, ask.plays, s.run->tunables.step.takes);
