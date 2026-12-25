@@ -7,7 +7,7 @@
 #include "features/Advanced Controller/CharPoseSearchSchema.h"
 
 #include <hky/locomotion/Launch.h>
-#include <hky/locomotion/Warp.h>
+#include <hky/locomotion/WarpHold.h>
 #include <platform/classes/ClassRegistry.h>
 #include <platform/game/Character.h>
 #include <Behavior/Behavior/BehaviorGraph/hkbBehaviorGraph.h>
@@ -17,15 +17,9 @@
 #include <Behavior/Behavior/Event/hkbEventQueue.h>
 #include <Behavior/Behavior/Utils/hkbSymbolIdMap.h>
 
-#include <algorithm>
 #include <atomic>
-#include <chrono>
-#include <format>
-#include <cmath>
-#include <mutex>
 #include <new>
 #include <string>
-#include <unordered_map>
 
 namespace CB::feature::warp {
 
@@ -49,60 +43,11 @@ namespace CB::feature::warp {
         /// @note Registered whatever the flags: a behavior holding this class must load.
         [[maybe_unused]] const bool s_declared = platform::classes::Declare({ kClassName, sizeof(WarpModifier), &Finish, &Cleanup, &Vtable });
 
-        double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-
-        /// @brief A clip-shaped warp's playback (`followClip`): the clip it follows, warped onto its target.
-        struct Following {
-            std::string                                     clip;
-            std::shared_ptr<const lc::WarpClip>             motion;   ///< owns what `warper` reads
-            lc::Warper                                      warper;
-            double                                          end = 0.0;   ///< the window's end, seconds of the clip
-            bool                                            lost = false;   ///< the clip stopped playing before the end
-        };
-        /// @brief The warps running, by actor: written by the graph's thread, read by the physics step.
-        struct Board {
-            std::mutex                                   lock;
-            std::unordered_map<std::uint32_t, Warp>      of;
-            std::unordered_map<std::uint32_t, Following> following;
-        };
-        Board& B()
+        /// @brief The actors warped now: taken and let go by the graph's thread, carried by the physics step.
+        lc::WarpRides& Rides()
         {
-            static Board* b = new Board;
-            return *b;
-        }
-        void Publish(std::uint32_t form, const Warp& w)
-        {
-            Board&           b = B();
-            std::scoped_lock held(b.lock);
-            b.of[form] = w;
-        }
-        void Withdraw(std::uint32_t form)
-        {
-            Board&           b = B();
-            std::scoped_lock held(b.lock);
-            b.of.erase(form), b.following.erase(form);
-        }
-        void PublishFollowing(std::uint32_t form, const Warp& w, Following f)
-        {
-            Board&           b = B();
-            std::scoped_lock held(b.lock);
-            b.of[form] = w, b.following[form] = std::move(f);
-        }
-        /// @brief Whether `form`'s clip-shaped warp lost its clip before landing.
-        bool Lost(std::uint32_t form)
-        {
-            Board&           b = B();
-            std::scoped_lock held(b.lock);
-            const auto       it = b.following.find(form);
-            return it != b.following.end() && it->second.lost;
-        }
-        /// @brief Its warp as it stands now, for the modifier: begun or not.
-        std::optional<Warp> Seen(std::uint32_t form)
-        {
-            Board&           b = B();
-            std::scoped_lock held(b.lock);
-            const auto       it = b.of.find(form);
-            return it == b.of.end() ? std::nullopt : std::optional<Warp>(it->second);
+            static auto* r = new lc::WarpRides;
+            return *r;
         }
 
         std::string Text(const ::hkStringPtr& s) { return s.cString() ? s.cString() : ""; }
@@ -131,70 +76,38 @@ namespace CB::feature::warp {
             return true;
         }
 
-        /// @brief One modifier's warp: asked for (the start event heard, its bound members not copied yet), or running.
-        struct Runtime {
-            bool          asked = false, running = false;
-            double        askedAt = 0.0;
-            /// @brief `followClip`: what its actor played as it was asked, and when: the step's state plays its own clip a moment later.
-            std::string   clipAsked;
-            double        heardAt = 0.0;
-            float         window  = 0.0f;
-            std::uint32_t form    = 0;
-        };
-        /// @brief A warp asked for that the body never flew is let go this long after its window would have ended.
-        constexpr double kNeverFlew = 3.0;
+        lc::WarpHold& HoldOf(void*& runtime)
+        {
+            if (!runtime) runtime = new lc::WarpHold;
+            return *static_cast<lc::WarpHold*>(runtime);
+        }
 
         /// @brief The first warps, told once each: enough for a session's climbing (the user's runs), not a flood.
         constexpr int    kTold = 400;
         std::atomic<int> g_told{ 0 };
+        bool             Tells() { return g_told.fetch_add(1) < kTold; }
 
     }  // namespace
 
-    std::optional<Warp> Fly(std::uint32_t form)
+    std::optional<hky::physics::Vec3> Step(std::uint32_t form, const hky::physics::Vec3& feet, float dt, std::optional<float> gravity)
     {
-        Board&           b = B();
-        std::scoped_lock held(b.lock);
-        const auto       it = b.of.find(form);
-        if (it == b.of.end() || b.following.contains(form)) return std::nullopt;
-        const double now = Now();
-        if (it->second.until <= 0.0) it->second.until = now + it->second.window;
-        if (it->second.until <= now) return std::nullopt;
-        return it->second;
+        if (Rides().See(form).state == lc::WarpRides::State::None) return std::nullopt;
+        const auto carry = Rides().Step(form, feet, dt, CB::feature::controller::motion::Plays(form, false), gravity);
+        if (!carry) return std::nullopt;
+        /// @note An arc's only: a clip's warp was told as it was taken.
+        if (carry->first && gravity && Tells()) {
+            const auto* actor = RE::TESForm::LookupByID<RE::Actor>(form);
+            LOG_INFO("warp: {} carried from ({:.0f}, {:.0f}, {:.0f}) to land on ({:.0f}, {:.0f}, {:.0f}) in {:.2f} s", actor ? actor->GetName() : "", feet.x, feet.y, feet.z,
+                     carry->to.x, carry->to.y, carry->to.z, carry->left + dt);
+        }
+        return carry->velocity;
     }
 
-    std::optional<hky::physics::Vec3> Follow(std::uint32_t form, const hky::physics::Vec3& feet, float dt)
-    {
-        namespace mo = CB::feature::controller::motion;
-        mo::Playing playing;
-        const bool  plays = mo::PlayingOf(form, playing);
-        Board&           b = B();
-        std::scoped_lock held(b.lock);
-        const auto       f = b.following.find(form);
-        const auto       w = b.of.find(form);
-        if (f == b.following.end() || w == b.of.end() || f->second.lost || !(dt > 0.0f)) return std::nullopt;
-        Following& on = f->second;
-        const double now = Now();
-        /// @note The graph has gone on to another clip: the warp has nothing to follow, and the step failed.
-        if (!plays || playing.clip != on.clip) {
-            on.lost = true, w->second.until = now;
-            return std::nullopt;
-        }
-        const double time = (std::min)(playing.time, on.end);
-        const lc::WarpPoint root = on.warper.Advance(time);
-        if (time >= on.end - 1.0e-4) w->second.until = now;
-        else w->second.until = now + (on.end - time) / (std::max)(playing.rate, 0.05f);
-        return hky::physics::Vec3{ (root.x - feet.x) / dt, (root.y - feet.y) / dt, (root.z - feet.z) / dt };
-    }
+    std::optional<float> Facing(std::uint32_t form) { return Rides().Facing(form); }
 
     bool RaiseEvent(const ::hkbContext& context, const std::string& name) { return Raise(context, name); }
 
-    bool Carries(std::uint32_t form)
-    {
-        Board&           b = B();
-        std::scoped_lock held(b.lock);
-        const auto       it = b.of.find(form);
-        return it != b.of.end() && it->second.until > 0.0 && it->second.until > Now();
-    }
+    bool Carries(std::uint32_t form) { return Rides().See(form).state == lc::WarpRides::State::Carries; }
 
     /// @note Bit 2 of m_userData: it has no modify of its own, and is passed over there.
     /// @warning The string members are finish-constructed too: default-constructed, they would zero what the graph just loaded.
@@ -225,8 +138,9 @@ namespace CB::feature::warp {
 
     WarpModifier::~WarpModifier()
     {
-        if (auto* rt = static_cast<Runtime*>(m_runtime); rt && rt->running) Withdraw(rt->form);
-        delete static_cast<Runtime*>(m_runtime);
+        auto* hold = static_cast<lc::WarpHold*>(m_runtime);
+        if (hold) hold->Leave(Rides());
+        delete hold;
     }
 
     const ::hkClass* WarpModifier::getClassType() const
@@ -237,146 +151,77 @@ namespace CB::feature::warp {
 
     void WarpModifier::activate(const ::hkbContext&)
     {
-        if (!m_runtime) m_runtime = new Runtime;
+        lc::WarpHold& hold = HoldOf(m_runtime);
         /// @note With no start event it begins as it is activated (a state that is the warp).
-        if (Text(m_startEvent).empty()) static_cast<Runtime*>(m_runtime)->asked = true;
+        if (Text(m_startEvent).empty()) hold.Ask({});
     }
 
     void WarpModifier::handleEvent(const ::hkbContext& context, const ::hkbEvent e)
     {
-        auto* rt = static_cast<Runtime*>(m_runtime);
-        if (!rt || Text(m_startEvent).empty()) return;
+        const std::string start = Text(m_startEvent);
+        if (!m_runtime || start.empty()) return;
         const ::hkbBehaviorGraph*           graph = nullptr;
         const ::hkbBehaviorGraphStringData* names = NamesOf(context, graph);
         const int                           id    = e.getId();
         if (!names || id < 0 || id >= names->m_eventNames.getSize()) return;
-        if (const char* n = names->m_eventNames[id].cString(); n && Text(m_startEvent) == n) {
-            rt->asked = true, rt->heardAt = Now(), rt->clipAsked.clear();
-            namespace mo = CB::feature::controller::motion;
-            mo::Playing playing;
-            if (const RE::Actor* actor = platform::game::ActorOf(context.m_character); actor && mo::PlayingOf(actor->GetFormID(), playing)) rt->clipAsked = playing.clip;
-        }
+        const char* n = names->m_eventNames[id].cString();
+        if (!n || start != n) return;
+        const RE::Actor* actor = platform::game::ActorOf(context.m_character);
+        HoldOf(m_runtime).Ask(actor ? CB::feature::controller::motion::Plays(actor->GetFormID(), false) : lc::ClipNow{});
     }
 
-    /// @note Asked on its event, begun at the next update: the variables the sender set with the event reach the bound members
-    ///       only when this node's bindings are copied, at its update.
-    void WarpModifier::update(const ::hkbContext& context, ::hkReal)
+    void WarpModifier::update(const ::hkbContext& context, ::hkReal timestep)
     {
-        if (!m_runtime) m_runtime = new Runtime;
-        auto*      rt    = static_cast<Runtime*>(m_runtime);
-        RE::Actor* actor = platform::game::ActorOf(context.m_character);
+        namespace ch = CB::feature::controller;
+        lc::WarpHold& hold  = HoldOf(m_runtime);
+        RE::Actor*    actor = platform::game::ActorOf(context.m_character);
         if (!actor) return;
-        const double now = Now();
-        /// @brief How long a clip warp waits for its state's clip to show, before it follows whatever plays.
-        constexpr double kClipShows = 0.3;
-        namespace mo = CB::feature::controller::motion;
-        mo::Playing showing;
-        const bool  shows = rt->asked && m_followClip && mo::PlayingOf(actor->GetFormID(), showing);
-        /// @note It waits for a step state's own clip: what the locomotion's search or the state she leaves shows is no step's.
-        const bool  waits = rt->asked && m_followClip && (!shows || showing.clip == rt->clipAsked || !showing.traversal) && now - rt->heardAt < kClipShows;
-        if (rt->asked && m_followClip && !waits) {
-            rt->asked = false;
-            if (rt->running) Withdraw(rt->form), rt->running = false;
-            const std::string why = BeginFollowing(*actor, now);
-            if (!why.empty()) {
-                if (g_told.fetch_add(1) < kTold) LOG_INFO("warp: '{}' refuses {} a clip's warp onto ({:.0f}, {:.0f}, {:.0f}): {}", Text(m_name), actor->GetName(), m_target(0), m_target(1), m_target(2), why);
-                Raise(context, Text(m_failEvent));
-            } else rt->running = true, rt->askedAt = now, rt->window = m_window, rt->form = actor->GetFormID();
+        const RE::NiPoint3 p = actor->GetPosition();
+        lc::WarpHold::In   in;
+        in.body       = actor->GetFormID();
+        in.goal       = { { m_target(0), m_target(1), m_target(2) }, m_useFacing ? std::optional<float>(m_facing) : std::nullopt };
+        in.followClip = m_followClip, in.window = m_window, in.most = m_maxSpeed;
+        in.feet = { p.x, p.y, p.z }, in.heading = actor->GetAngleZ(), in.gravity = lc::LaunchTunables{}.riseGravity, in.dt = timestep;
+        lc::ClipNow plays;
+        if (hold.Asked() && m_followClip) {
+            /// @note A clip that is no step's is not taken, and not measured either.
+            plays = ch::motion::Plays(in.body, false);
+            if (plays.traversal) plays.motion = ch::motion::ClipMotionOf(plays.clip);
         }
-        if (rt->asked && !m_followClip) {
-            rt->asked = false;
-            const RE::NiPoint3       p  = actor->GetPosition();
-            const hky::physics::Vec3 at{ p.x, p.y, p.z }, to{ m_target(0), m_target(1), m_target(2) };
-            const hky::physics::Vec3 v  = lc::AirWarpVelocity(at, to, m_window, lc::LaunchTunables{}.riseGravity, 0.0f);
-            const float              speed = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
-            if (m_window <= 0.0f || (m_maxSpeed > 0.0f && speed > m_maxSpeed)) {
-                if (g_told.fetch_add(1) < kTold)
-                    LOG_INFO("warp: '{}' refuses {} a landing at ({:.0f}, {:.0f}, {:.0f}) in {:.2f} s: a launch of {:.0f} (most {:.0f})", Text(m_name),
-                             actor->GetName(), to.x, to.y, to.z, m_window, speed, m_maxSpeed);
-                if (rt->running) Withdraw(rt->form), rt->running = false;
-                Raise(context, Text(m_failEvent));
-            } else {
-                rt->running = true, rt->askedAt = now, rt->window = m_window, rt->form = actor->GetFormID();
-                Publish(rt->form, { to, m_useFacing ? std::optional<float>(m_facing) : std::nullopt, m_window, 0.0 });
-                if (g_told.fetch_add(1) < kTold)
-                    LOG_INFO("warp: '{}' lands {} on ({:.0f}, {:.0f}, {:.0f}) in {:.2f} s, {:.0f} away, a launch of {:.0f}", Text(m_name), actor->GetName(), to.x,
-                             to.y, to.z, m_window, std::hypot(to.x - at.x, to.y - at.y, to.z - at.z), speed);
+        const lc::WarpHold::Out  said = hold.Update(Rides(), in, plays);
+        const lc::WarpRides::Followed& f  = said.followed;
+        const hky::physics::Vec3&      to = in.goal.at;
+        using Said = lc::WarpHold::Out::Said;
+        if (said.said != Said::Nothing && said.said != Said::Done && Tells()) {
+            const std::string name = Text(m_name);
+            const char*       who  = actor->GetName();
+            switch (said.said) {
+            case Said::Took:
+                if (m_followClip)
+                    LOG_INFO("warp: '{}' follows {}'s '{}' from {:.2f} to {:.2f} s onto ({:.0f}, {:.0f}, {:.0f}), adding {:.0f}/s to it", name, who, plays.clip, f.from, f.to, to.x, to.y, to.z, said.speed);
+                else
+                    LOG_INFO("warp: '{}' lands {} on ({:.0f}, {:.0f}, {:.0f}) in {:.2f} s, a launch of {:.0f}", name, who, to.x, to.y, to.z, in.window, said.speed);
+                break;
+            case Said::Refused: LOG_INFO("warp: '{}' refuses {} a landing at ({:.0f}, {:.0f}, {:.0f}): {}", name, who, to.x, to.y, to.z, f.why); break;
+            case Said::Lost: LOG_INFO("warp: '{}' loses {}'s clip before it lands", name, who); break;
+            case Said::Unasked: LOG_INFO("warp: '{}' lets {}'s warp go: no step asked for it, so the body was moved some other way", name, who); break;
+            case Said::Dropped: LOG_INFO("warp: '{}' lets {}'s warp go: the body is not moved by it any more", name, who); break;
+            default: break;
             }
         }
-        float left = 0.0f;
-        if (rt->running) {
-            const std::optional<Warp> w = Seen(rt->form);
-            if (!w) rt->running = false;
-            else if (w->until > 0.0 && now >= w->until) {
-                rt->running = false;
-                const bool lost = Lost(rt->form);
-                Withdraw(rt->form);
-                if (lost && g_told.fetch_add(1) < kTold) LOG_INFO("warp: '{}' loses {}'s clip before it lands", Text(m_name), actor->GetName());
-                Raise(context, Text(lost ? m_failEvent : m_doneEvent));
-            } else if (w->until <= 0.0 && now - rt->askedAt > rt->window + kNeverFlew) {
-                rt->running = false;
-                Withdraw(rt->form);
-                if (g_told.fetch_add(1) < kTold) LOG_INFO("warp: '{}' lets {}'s warp go: the body never left the ground", Text(m_name), actor->GetName());
-            } else left = w->until > 0.0 ? static_cast<float>(w->until - now) : rt->window;
-        }
-        m_left   = left;
-        m_active = rt->running;
+        if (said.said == Said::Done) Raise(context, Text(m_doneEvent));
+        else if (said.said == Said::Refused || said.said == Said::Lost) Raise(context, Text(m_failEvent));
+        m_left   = said.left;
+        m_active = said.active;
         /// @note CB's class registration states no output role, so Havok copies no member back.
-        namespace ch = CB::feature::controller;
         if (const std::string v = ch::motion::BoundVariable(context, *this, "left"); !v.empty()) ch::SetGraphFloat(actor, v, m_left);
         if (const std::string v = ch::motion::BoundVariable(context, *this, "active"); !v.empty()) ch::SetGraphBool(actor, v, m_active);
     }
 
     void WarpModifier::deactivate(const ::hkbContext&)
     {
-        auto* rt = static_cast<Runtime*>(m_runtime);
-        if (!rt) return;
-        if (rt->running) Withdraw(rt->form);
-        rt->running = rt->asked = false;
+        if (m_runtime) HoldOf(m_runtime).Leave(Rides());
         m_left = 0.0f, m_active = false;
-    }
-
-    std::string WarpModifier::BeginFollowing(RE::Actor& actor, double now)
-    {
-        namespace mo = CB::feature::controller::motion;
-        mo::Playing         playing;
-        const std::uint32_t form = actor.GetFormID();
-        if (!mo::PlayingOf(form, playing)) {
-            mo::Playing last;
-            return mo::PlayingOf(form, last, 1.0e9) ? std::format("it plays no clip of a pose search node (the last, '{}', {:.2f} s ago)", last.clip, last.ago)
-                                                    : std::string("the pose search node she is in shows no clip (its search found none)");
-        }
-        if (!playing.traversal) return std::format("she plays '{}', no step state's clip", playing.clip);
-        const auto motion = mo::ClipMotionOf(playing.clip);
-        if (!motion) return std::format("no motion for '{}'", playing.clip);
-        const double length = static_cast<double>(motion->rootPositions.size() / 3 - 1) * motion->dt;
-        const double start  = std::clamp(playing.time, 0.0, length);
-        const double end    = m_window > 0.0f ? (std::min)(start + m_window, length) : length;
-        if (end <= start + 1.0e-3) return std::format("'{}' is at its end", playing.clip);
-        const float        rate    = (std::max)(playing.rate, 0.05f);
-        const RE::NiPoint3 p       = actor.GetPosition();
-        const float        heading = actor.GetAngleZ();
-        Following f;
-        f.clip   = playing.clip, f.end = end;
-        f.motion = std::make_shared<const lc::WarpClip>(lc::WithPointWindow(*motion, static_cast<float>(start), static_cast<float>(end), 1.0f));
-        lc::WarpTargets to;
-        to.havePoint = true, to.point = { m_target(0), m_target(1), m_target(2) };
-        /// @note With no facing asked it ends as the clip itself turns.
-        to.pointYaw = m_useFacing ? m_facing : heading + lc::ClipYawAt(*f.motion, end) - lc::ClipYawAt(*f.motion, start);
-        /// @note Refused where the warp would add more than `maxSpeed` to the clip's own going: where the clip alone lands, against the target.
-        lc::Warper alone;
-        alone.Begin(*f.motion, start, p.x, p.y, p.z, heading, {});
-        const lc::WarpPoint own     = alone.Advance(end);
-        const double        seconds = (end - start) / rate;
-        const float         added   = static_cast<float>(std::hypot(to.point.x - own.x, to.point.y - own.y, to.point.z - own.z) / seconds);
-        if (m_maxSpeed > 0.0f && added > m_maxSpeed) return std::format("it would add {:.0f}/s to '{}' (most {:.0f})", added, playing.clip, m_maxSpeed);
-        f.warper.Begin(*f.motion, start, p.x, p.y, p.z, heading, to);
-        PublishFollowing(form, { { to.point.x, to.point.y, to.point.z }, m_useFacing ? std::optional<float>(m_facing) : std::nullopt, static_cast<float>(seconds), now + seconds },
-                         std::move(f));
-        if (g_told.fetch_add(1) < kTold)
-            LOG_INFO("warp: '{}' follows {}'s '{}' from {:.2f} to {:.2f} s onto ({:.0f}, {:.0f}, {:.0f}), adding {:.0f}/s to it", Text(m_name), actor.GetName(), playing.clip,
-                     start, end, to.point.x, to.point.y, to.point.z, added);
-        return {};
     }
 
     ::hkbNode* WarpModifier::cloneNode(::hkbBehaviorGraph&) const { return new WarpModifier(*this); }

@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "parkour.new-moves",
+      "group": "Parkour",
+      "kind": "experiment",
+      "default": true,
+      "owner": "moves",
+      "label": "the new parkour",
+      "help": "Your moves come from the new parkour, as in Behavior Kit: Jump goes up, over or onto what is ahead, or to a hold; the stick moves along holds; Sneak lets go. NPCs still use the old one.",
+      "a": "the new parkour",
+      "b": "the old parkour",
+      "look": "climbing onto and over things, hanging, along a ledge, up from it, leaping to another hold, letting go"
+    }
+  ]
+}

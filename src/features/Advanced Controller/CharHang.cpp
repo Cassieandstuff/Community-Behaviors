@@ -18,6 +18,7 @@
 #include <platform/physics/GameWorld.h>
 #include <platform/thread/Thread.h>
 #include "features/Sequence/SequenceModifier.h"
+#include "features/Warp/WarpModifier.h"
 #include <platform/bench/Bench.h>
 
 #include <Physics/Collide/Agent/Collidable/hkpCollidable.h>
@@ -1189,7 +1190,10 @@ namespace CB::feature::controller::hang {
         State&           s = S();
         std::scoped_lock lock(s.lock);
         if (s.phase == Phase::None) return;
-        state.yaw     = heading + std::clamp(lc::HeadingDelta(std::atan2(-s.lip.nx, -s.lip.ny), heading), -kTurn * dt, kTurn * dt);
+        /// @note While the graph's warp carries her she faces as it turns her, which ends facing the hold.
+        const RE::Actor*           player = RE::PlayerCharacter::GetSingleton();
+        const std::optional<float> warped = player ? warp::Facing(player->GetFormID()) : std::nullopt;
+        state.yaw     = heading + std::clamp(lc::HeadingDelta(warped.value_or(std::atan2(-s.lip.nx, -s.lip.ny)), heading), -kTurn * dt, kTurn * dt);
         state.yawRate = 0.0f;
     }
 
