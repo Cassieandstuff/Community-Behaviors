@@ -216,6 +216,7 @@ namespace CB::feature::controller::dragon {
                 bool  expected = false;
                 if (devices && m_registered.compare_exchange_strong(expected, true)) {
                     m_key = static_cast<std::uint32_t>(std::strtoul(core::debug::Value("Dragon", "iAttachKey", "37").c_str(), nullptr, 0));
+                    m_throwKey = static_cast<std::uint32_t>(std::strtoul(core::debug::Value("Dragon", "iThrowKey", "21").c_str(), nullptr, 0));
                     devices->AddEventSink(this);
                     LOG_INFO("dragon: the key that puts her on the nearest dragon is scan code {:#x}", m_key);
                 }
@@ -224,6 +225,12 @@ namespace CB::feature::controller::dragon {
             bool Take()
             {
                 const double at = m_at.exchange(-1.0, std::memory_order_relaxed);
+                return at >= 0.0 && Now() - at <= 0.2;
+            }
+            /// @return a press of the throw key (settings `[Dragon] iThrowKey`, 0x15 Y by default) within the last 0.2 s
+            bool TakeThrow()
+            {
+                const double at = m_throwAt.exchange(-1.0, std::memory_order_relaxed);
                 return at >= 0.0 && Now() - at <= 0.2;
             }
             RE::BSEventNotifyControl ProcessEvent(RE::InputEvent* const* a_event, RE::BSTEventSource<RE::InputEvent*>*) override
@@ -235,14 +242,15 @@ namespace CB::feature::controller::dragon {
                     const RE::ButtonEvent* b = e->AsButtonEvent();
                     if (!b || !b->IsDown() || b->GetDevice() != RE::INPUT_DEVICE::kKeyboard) continue;
                     if (b->GetIDCode() == m_key) m_at.store(Now(), std::memory_order_relaxed);
+                    if (m_throwKey && b->GetIDCode() == m_throwKey) m_throwAt.store(Now(), std::memory_order_relaxed);
                 }
                 return RE::BSEventNotifyControl::kContinue;
             }
 
         private:
             std::atomic<bool>   m_registered{ false };
-            std::atomic<double> m_at{ -1.0 };
-            std::uint32_t     m_key = 0;
+            std::atomic<double> m_at{ -1.0 }, m_throwAt{ -1.0 };
+            std::uint32_t     m_key = 0, m_throwKey = 0;
         };
 
         /// @brief Whirlwind Sprint, cast by the player: logged only. Its spells are VoiceWhirlwindSprint1..3 (re-shouts.md); the pull is
@@ -767,6 +775,10 @@ namespace CB::feature::controller::dragon {
                 });
         }
         const bool          attach = AttachKey::Get().Take();
+        if (AttachKey::Get().TakeThrow() && core::debug::On("tools.dragon-throw")) {
+            if (s.on) s.throwAsked = true, s.throwBy = "the throw key", s.throwPush = {};
+            else LOG_INFO("dragon: the throw key, but she is on no dragon");
+        }
         /// @note The scene's hold, claimed anew every step: one not renewed lapses, and she is an ordinary climber again.
         const bool held = s.on && s.claimAt >= 0.0 && s.clock - s.claimAt <= kClaimLapse;
         if (s.claimed != held) {
