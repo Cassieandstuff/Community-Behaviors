@@ -1223,6 +1223,8 @@ namespace CB::feature {
                 const auto        ride = ch::dragon::Step(c, hull, { v0(0) * kGameUnitsPerHavok, v0(1) * kGameUnitsPerHavok, v0(2) * kGameUnitsPerHavok },
                                                           t.mode == Mode::Airborne && !t.hanging && !(t.leaping && t.leapHold), dt);
                 if (ride.does != ch::dragon::Does::None) {
+                    /// @note A dragon caught her during a move: the move is over, or its hands stay on the old hold (CharHands reads them after).
+                    if (ch::moves::On()) ch::moves::Lose("a dragon");
                     if (t.mode != Mode::Airborne) EnterAirborne(c, t, AirEntry::Launched, fv, 0.0f);
                     t.hanging = t.leaping = t.leapHold = false;
                     c.m_outVelocity.set(ride.velocity.x / kGameUnitsPerHavok, ride.velocity.y / kGameUnitsPerHavok, ride.velocity.z / kGameUnitsPerHavok, 0.0f);
@@ -1243,6 +1245,8 @@ namespace CB::feature {
                 }
                 wasNew = isNew;
                 if (isNew) return MovesStep(c, t, hull, fv, dt);
+                /// @note The old parkour chosen during a move: asked once more, so it answers Off and tells her graph the move is over.
+                if (ch::moves::On() && MovesStep(c, t, hull, fv, dt)) return true;
             }
             /// @note On the way down after a jump or off a wall, a hold of ours within reach is caught (traversal-cell-build.md step 4d).
             /// @note Careful off an edge (traversal-hfw.md P1.6): down to hang from it through the graph, the step she walked off on; or, the graph
