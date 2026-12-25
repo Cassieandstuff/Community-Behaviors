@@ -53,7 +53,7 @@ namespace CB::feature::input {
         /// @brief The moves a graph is asked for by an event sent to it (pose-node's event channels, the user's R1): each is recorded as Asked
         ///        under the moment of its own name when her graph takes the event. The node that answers records Taken itself.
         /// @note  The same names CharMotionMatching registers (kMoveEvents): registering a name again gives the same id.
-        constexpr const char* kMoveEvents[]  = { "reach", "leap", "catch", "grab", "climb", "vault", "letGo", "through" };
+        constexpr const char* kMoveEvents[]  = { "reach", "leap", "catch", "grab", "climb", "vault", "letGo", "through", "attack", "powerAttack" };
         constexpr int         kMoveEventCount = static_cast<int>(std::size(kMoveEvents));
 
         const std::array<MomentId, kMoveEventCount> kMoveMoments = [] {
