@@ -140,6 +140,14 @@ namespace CB::feature::controller::dragon {
             int                          hold = -1;        ///< the climb's `on`
             int                          target = -1;      ///< the hold the last order went to (Put, Catch, Fly, Go): the log's while she gets there
             int                          headBone = -1, spineBone = -1;   ///< SkinHolds::bones' NPC Head and NPC Spine2, for the camera
+            /// @brief The scene's hold on her (Hold): who, and the step clock it was last renewed at. It lapses unless renewed.
+            std::string                  claimBy;
+            double                       claimAt = -1.0;
+            bool                         claimed = false;   ///< as the last step found it: for the log of its lapse
+            /// @brief A throw asked for (Throw): by whom, and the push on top of the hold's own speed (zero: away from its middle and up).
+            bool                         throwAsked = false;
+            std::string                  throwBy;
+            hp::Vec3                     throwPush;
             /// @brief What the frame and the graph read of the climb, under their own lock: the graph's update reads them every frame.
             std::mutex                   shownLock;
             bool                         shownOn = false;   ///< she is on, or in the tail
@@ -181,6 +189,16 @@ namespace CB::feature::controller::dragon {
         std::atomic<int>           g_clearCalls{ 0 };
         std::atomic<std::uint64_t> g_droppedCount{ 0 };
         constexpr int              kClearCalls = 8;
+        /// @brief The throw's own air, which ends with it (on landing, catching a hold, or kThrowLast at the most: a load, water):
+        ///        her steering off till g_throwSteer, and her fall capped while g_thrown.
+        std::atomic<bool>          g_thrown{ false };
+        std::atomic<double>        g_throwSteer{ 0.0 }, g_throwEnd{ 0.0 };
+        constexpr double           kThrowSteerOff = 0.5, kThrowLast = 10.0;
+        /// @brief A throw's default push (units/s): away from the dragon's middle, level, and up; and the most a landing after it counts as
+        ///        a fall (the user's: hurt a little, never a death; 700 is some 28 damage).
+        constexpr float            kThrowOut = 500.0f, kThrowUp = 400.0f, kThrowFall = 700.0f;
+        /// @brief A scene's hold not renewed for this long (steps' seconds) has lapsed: she is an ordinary climber again.
+        constexpr double           kClaimLapse = 0.2;
         constexpr double           kClearFor   = 1.0;
 
         /// @brief settings `[Dragon] iAttachKey`, a DirectInput scan code; 0x25 (K) by default, 0 off. It does nothing with no dragon near.
@@ -215,7 +233,8 @@ namespace CB::feature::controller::dragon {
                 if (!m_key || !ui || ui->GameIsPaused() || ui->IsMenuOpen(RE::Console::MENU_NAME)) return RE::BSEventNotifyControl::kContinue;
                 for (RE::InputEvent* e = a_event ? *a_event : nullptr; e; e = e->next) {
                     const RE::ButtonEvent* b = e->AsButtonEvent();
-                    if (b && b->IsDown() && b->GetDevice() == RE::INPUT_DEVICE::kKeyboard && b->GetIDCode() == m_key) m_at.store(Now(), std::memory_order_relaxed);
+                    if (!b || !b->IsDown() || b->GetDevice() != RE::INPUT_DEVICE::kKeyboard) continue;
+                    if (b->GetIDCode() == m_key) m_at.store(Now(), std::memory_order_relaxed);
                 }
                 return RE::BSEventNotifyControl::kContinue;
             }
@@ -465,6 +484,7 @@ namespace CB::feature::controller::dragon {
             if (on) s.hadNoCollide = (c.m_flags & kNoCharacterCollisions) != 0, c.m_flags |= kNoCharacterCollisions;
             else if (!s.hadNoCollide) c.m_flags &= ~kNoCharacterCollisions;
             if (on) {
+                if (g_thrown.exchange(false)) LOG_INFO("dragon: the throw ends: she has a hold again");
                 const auto          dragon = s.dragon.get();
                 const std::uint32_t group  = dragon ? GroupOf(*dragon) : 0;
                 g_clearCalls.store(0), g_droppedCount.store(0), g_group.store(group);
@@ -564,6 +584,45 @@ namespace CB::feature::controller::dragon {
     bool On() { return g_on.load(std::memory_order_relaxed); }
 
     std::uint32_t DropGroup() { return g_group.load(std::memory_order_relaxed); }
+
+    void Hold(const char* who)
+    {
+        State&           s = S();
+        std::scoped_lock lock(s.lock);
+        s.claimBy = who ? who : "?", s.claimAt = s.clock;
+    }
+
+    bool Throw(const char* who, const hky::physics::Vec3& push)
+    {
+        State&           s = S();
+        std::scoped_lock lock(s.lock);
+        if (!s.on) return false;
+        s.throwAsked = true, s.throwBy = who ? who : "?", s.throwPush = push;
+        return true;
+    }
+
+    bool Thrown()
+    {
+        if (!g_thrown.load(std::memory_order_relaxed)) return false;
+        const double now = Now();
+        return now < g_throwSteer.load() && now < g_throwEnd.load();
+    }
+
+    bool ThrownFall(float& drop)
+    {
+        if (!g_thrown.load(std::memory_order_relaxed)) return false;
+        if (Now() >= g_throwEnd.load()) {
+            if (g_thrown.exchange(false)) LOG_INFO("dragon: the throw ends: its time is up (a load, water?)");
+            return false;
+        }
+        drop = kThrowFall;
+        return true;
+    }
+
+    void Landed()
+    {
+        if (g_thrown.exchange(false)) LOG_INFO("dragon: the throw ends: she landed, the fall counted {:.0f} at the most", kThrowFall);
+    }
 
     void Dropped(int contacts)
     {
@@ -708,6 +767,13 @@ namespace CB::feature::controller::dragon {
                 });
         }
         const bool          attach = AttachKey::Get().Take();
+        /// @note The scene's hold, claimed anew every step: one not renewed lapses, and she is an ordinary climber again.
+        const bool held = s.on && s.claimAt >= 0.0 && s.clock - s.claimAt <= kClaimLapse;
+        if (s.claimed != held) {
+            if (held) LOG_INFO("dragon: {} holds her on", s.claimBy);
+            else LOG_INFO("dragon: {}'s hold on her {}", s.claimBy, s.on ? "lapsed: she climbs as she likes again" : "ends: she is off");
+            s.claimed = held;
+        }
         /// @brief The pull TakesShout decided, taken once within 0.3 s of it.
         const int word = s.pullAt >= 0.0 && Now() - s.pullAt <= 0.3 ? s.pullWord : -1;
         s.pullAt       = -1.0;
@@ -731,7 +797,7 @@ namespace CB::feature::controller::dragon {
                 Tell(o.graph);
             }
             if (s.on) {
-                s.on = false, s.freedAt = s.clock, g_on.store(false), Collide(c, s, false);
+                s.on = false, s.throwAsked = false, s.freedAt = s.clock, g_on.store(false), Collide(c, s, false);
                 LOG_INFO("dragon: lost it (gone, or its 3D changed); she falls");
                 return { Does::Off, velocity };
             }
@@ -799,9 +865,11 @@ namespace CB::feature::controller::dragon {
                 s.on = true, g_on.store(true), Collide(c, s, true);
                 s.putting = put, s.putAt = s.clock, s.stuck = 0.0f;
             }
-        } else if (jump || sneak) {
+        } else if (s.throwAsked) {
             a.order = lc::ClimbOrder::LetGo;
-        } else if (s.climb->Stage() == lc::ClimbStage::Holds && Len(ask.stick) > 0.0f) {
+        } else if (!held && (jump || sneak)) {
+            a.order = lc::ClimbOrder::LetGo;
+        } else if (!held && s.climb->Stage() == lc::ClimbStage::Holds && Len(ask.stick) > 0.0f) {
             ask.on                  = s.hold;
             const lc::SkinPick pick = lc::NextSkinHold(*s.holds, ask);
             if (pick.hold >= 0 && pick.hold != s.hold) {
@@ -822,7 +890,22 @@ namespace CB::feature::controller::dragon {
         if (!s.on) return {};   // the tail: she comes upright, and the graph hears the end
         if (o.freed || !o.has) {
             Out out{ Does::Off, o.freed ? o.velocity : velocity };
-            if (jump) out.velocity = Add(out.velocity, Add(Mul(ask.stick, kJumpOn), { 0.0f, 0.0f, kJumpUp }));
+            if (s.throwAsked) {
+                /// @note Thrown clear: the hold's own speed and the push; her steering off for kThrowSteerOff, her fall capped till she lands.
+                hp::Vec3 push = s.throwPush;
+                if (Len(push) <= 0.0f) {
+                    const auto   dragon = s.dragon.get();
+                    const auto   mid    = dragon ? dragon->GetPosition() : RE::NiPoint3{ feet.x, feet.y, feet.z };
+                    const float  dx = feet.x - mid.x, dy = feet.y - mid.y, l = std::hypot(dx, dy);
+                    push = { l > 1.0f ? dx / l * kThrowOut : 0.0f, l > 1.0f ? dy / l * kThrowOut : kThrowOut, kThrowUp };
+                }
+                out.velocity = Add(out.velocity, push);
+                const double now = Now();
+                g_throwSteer.store(now + kThrowSteerOff), g_throwEnd.store(now + kThrowLast), g_thrown.store(true);
+                LOG_INFO("dragon: {} throws her clear at ({:.0f}, {:.0f}, {:.0f}), the push ({:.0f}, {:.0f}, {:.0f})", s.throwBy, out.velocity.x, out.velocity.y,
+                         out.velocity.z, push.x, push.y, push.z);
+                s.throwAsked = false;
+            } else if (jump) out.velocity = Add(out.velocity, Add(Mul(ask.stick, kJumpOn), { 0.0f, 0.0f, kJumpUp }));
             LOG_INFO("dragon: off hold {} ({}) at ({:.0f}, {:.0f}, {:.0f})", o.on, o.freed ? o.why : "the climb has her no more", out.velocity.x, out.velocity.y, out.velocity.z);
             s.on = false, s.putting = false, s.freedAt = s.clock, g_on.store(false), Collide(c, s, false);
             return out;

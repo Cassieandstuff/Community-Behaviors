@@ -42,6 +42,21 @@ namespace CB::feature::controller::dragon {
     /// @brief Whether she is on a dragon now.
     bool On();
 
+    /// @brief A scene's hold on her (dragon-takedown.md, the plummet): `who` claims her for this step, so her Jump, Sneak and stick move nothing.
+    ///        It must be renewed every step: a claim not renewed lapses within kClaimLapse, and she is an ordinary climber again. Losing the
+    ///        dragon still lets her go.
+    void Hold(const char* who);
+    /// @brief Throws her clear of the dragon she is on (the crash): the hold's own speed and `push` (units/s, world; zero: away from its
+    ///        middle and up). Her steering is off for 0.5 s after, and her fall capped (hurt a little, never a death) till she lands,
+    ///        catches a hold, or 10 s at the most. @return false when she is on none
+    bool Throw(const char* who, const hky::physics::Vec3& push = {});
+    /// @brief The throw's air: her steering off now.
+    bool Thrown();
+    /// @brief The throw's fall: while true, a landing counts at most `drop` units of fall.
+    bool ThrownFall(float& drop);
+    /// @brief She landed: the throw ends.
+    void Landed();
+
     /// @brief What the camera frames of a climb (Camera.cpp's framing sources): the bone she holds by, to carry its anchor with the dragon, and
     ///        the part of the dragon ahead of her. Read their world placement in the camera's own frame, on the game thread.
     struct Frame {

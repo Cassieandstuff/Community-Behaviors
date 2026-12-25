@@ -451,6 +451,8 @@ namespace CB::feature {
         ///        vanilla InAir's gain implies.
         void AirStep(::bhkCharacterController& c, Track& t, float dt, bool steer)
         {
+            /// @note Thrown off a dragon (CharDragon.h, Throw): no steering for a moment, or her air control eats the fling.
+            if (steer && ch::IsPlayer(&c) && ch::dragon::Thrown()) steer = false;
             const ::hkVector4 v = c.m_outVelocity;
             float ox = v(0), oy = v(1), oz = v(2);
             if (t.leaping && t.leapOver && oz <= 0.0f) {
@@ -504,6 +506,9 @@ namespace CB::feature {
                 static const float falling = IniFloat("fInAirFallingCharGravityMult:HAVOK", 1.35f);
                 gravityMult = falling;
             }
+            /// @note Thrown off a dragon: the fall counts at most the throw's cap, however high it was (hurt a little, never a death).
+            if (float most = 0.0f; ch::IsPlayer(&c) && ch::dragon::ThrownFall(most) && t.fallApex - height > most)
+                RebaseFall(c, t, height + most, 0.0f, "thrown off a dragon");
             float gx, gy, gz;
             WorldGravity(c, gx, gy, gz);
             const float k = gravityMult * c.m_gravity * dt;
@@ -679,6 +684,7 @@ namespace CB::feature {
 
         void EnterGrounded(::bhkCharacterController& c, Track& t, Mode to, const char* why, const ch::FloorVerdict& fv, float vz)
         {
+            if (ch::IsPlayer(&c)) ch::dragon::Landed();
             LogTransition(t, to, why, fv, vz);
             if (t.mode == Mode::Airborne) {
                 LogLanding(c, t);
