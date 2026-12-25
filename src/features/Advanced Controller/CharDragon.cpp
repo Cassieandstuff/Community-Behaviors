@@ -86,6 +86,8 @@ namespace CB::feature::controller::dragon {
         ///        her) and the next velocity would be the whole way at once. Flying or catching, kLostFlying: the first word from the full
         ///        range peaks near 8,700 units/s, some 430 a step at 20 fps, and her body may be a step or two behind.
         constexpr float kLost = 600.0f, kLostFlying = 2000.0f;
+        /// @brief How much more than her last speed times the step's time a gap must be, on top of kLost: a dragon speeding up in a hitch.
+        constexpr float kGapSlack = 1.5f;
         constexpr double kStopEvery = 0.15;
         /// @brief The most her velocity closes on where the climb has her, beyond the climb's own (units/s).
         constexpr float kCorrect = 2000.0f;
@@ -188,6 +190,9 @@ namespace CB::feature::controller::dragon {
             ///        (the step's own way, the hold's speed times a step, is not).
             hp::Vec3                     lastWant;
             bool                         haveWant = false;
+            /// @brief Her speed as the climb had it at the last step, and when that was (game seconds): what a hitch's jump is judged by.
+            float                        lastSpeed = 0.0f;
+            double                       lastStepAt = -1.0;
             double                       roomAt = 0.0;      ///< when the room under the hold she is on is next looked at (step clock)
             float                        noRoom = 0.0f;     ///< seconds in a row it has had none: acted on only past kNoRoomFor
             bool                         noRoomTold = false;   ///< the log has said she stays on with nowhere better
@@ -985,7 +990,7 @@ namespace CB::feature::controller::dragon {
                     if (!h || h->skin.z < kBack || (room && !room(h->at))) continue;
                     if (const float d = Len(Sub(h->at, feet)); d < near_) near_ = d, best = i;
                 }
-                if (best < 0) LOG_INFO("dragon: the attach key, but none of its {} holds faces up", s.holds->holds.size());
+                if (best < 0) LOG_INFO("dragon: the attach key, but none of its {} holds faces up with room under it", s.holds->holds.size());
                 else a.order = lc::ClimbOrder::Put, a.to = best, put = true;
             } else if (word >= 0 && s.pullDragon == s.dragon && s.pullHold >= 0 && s.pullHold < static_cast<int>(s.holds->holds.size())) {
                 /// @note Whirlwind Sprint pulls her onto it (the user's, 2026-12-24), to the hold TakesShout found as it held the dash back
@@ -1008,7 +1013,7 @@ namespace CB::feature::controller::dragon {
                 LOG_INFO("dragon: {} hold {} on '{}' (in the bone at ({:.1f}, {:.1f}, {:.1f}), size {:.0f}, weight {:.2f}); her feet at ({:.0f}, {:.0f}, {:.0f})",
                          put ? "the attach key puts her on" : word >= 0 ? "the shout takes her to" : "she catches", a.to, s.holds->bones[h.bone], h.at.x, h.at.y, h.at.z, h.size, h.weight, feet.x, feet.y, feet.z);
                 s.on = true, s.throwAsked = false, g_on.store(true), Collide(c, s, true);
-                s.putting = put, s.putAt = s.clock, s.stuck = 0.0f, s.haveWant = false, s.noRoom = 0.0f, s.noRoomTold = false;
+                s.putting = put, s.putAt = s.clock, s.stuck = 0.0f, s.haveWant = false, s.noRoom = 0.0f, s.noRoomTold = false, s.lastSpeed = 0.0f, s.lastStepAt = -1.0;
             }
         } else if (s.throwAsked) {
             a.order = lc::ClimbOrder::LetGo;
@@ -1043,7 +1048,7 @@ namespace CB::feature::controller::dragon {
             ask.on                  = s.hold;
             const lc::SkinPick pick = lc::NextSkinHold(*s.holds, ask);
             if (pick.hold >= 0 && pick.hold != s.hold) {
-                a.order = lc::ClimbOrder::Go, a.to = pick.hold;
+                a.order = lc::ClimbOrder::Go, a.to = pick.hold, s.noRoom = 0.0f, s.noRoomTold = false;
                 const auto from = lc::SpinePlace(*s.holds, s.pose, lc::PlaceSkinHold(s.holds->holds[s.hold], s.pose));
                 const auto to   = lc::SpinePlace(*s.holds, s.pose, lc::PlaceSkinHold(s.holds->holds[pick.hold], s.pose));
                 LOG_INFO("dragon: on from hold {} to hold {} on '{}', {:.0f} away{}; stick ({:.2f}, {:.2f}) |{:.2f}|; along {:.2f} -> {:.2f}, on the spine {} -> {}", s.hold,
@@ -1123,10 +1128,18 @@ namespace CB::feature::controller::dragon {
             const float most   = flying ? 2.0f * kStuckOff : kStuckOff;
             /// @note Stuck by what the last step left (her feet against where it asked); a gap by the whole way this step asks.
             const float off    = s.haveWant ? Len(Sub(feet, s.lastWant)) : Len(Sub(o.feet, feet));
-            const bool  gap    = Len(Sub(o.feet, feet)) > (flying ? kLostFlying : kLost);
+            /// @note A gap is a jump past what her own speed explains over the step's real time: the dragon's bones move once a frame, so after a
+            ///       hitch (a video being recorded) the whole hitch's way comes in one step, at 2,000/s some 600 in 0.3 s; a teleport comes at the
+            ///       speed it had before. The game clock, so a pause explains nothing. Whether the game caps a step's time isn't known here.
+            const double since   = s.lastStepAt >= 0.0 ? (std::max)(0.0, input::GameClock() - s.lastStepAt) : static_cast<double>(dt);
+            const float  allowed = (flying ? kLostFlying : kLost) + kGapSlack * s.lastSpeed * static_cast<float>(since);
+            const bool   gap     = Len(Sub(o.feet, feet)) > allowed;
             s.stuck            = off > most ? s.stuck + dt : 0.0f;
             if (s.stuck > kStuckFor || gap) {
-                if (gap) LOG_INFO("dragon: her step came back {:.0f} off where the climb has her (a gap: a ragdoll, a load, a script?); she lets go", Len(Sub(o.feet, feet)));
+                if (gap)
+                    LOG_INFO("dragon: her step came back {:.0f} off where the climb has her, past the {:.0f} her speed {:.0f}/s explains over {:.2f} s (a teleport, a ragdoll, "
+                             "a load, a script?); she lets go",
+                             Len(Sub(o.feet, feet)), allowed, s.lastSpeed, since);
                 else LOG_INFO("dragon: something holds her {:.0f} off where the climb has her (a wall, the dragon's body?); she lets go", off);
                 s.climb->Cancel();
                 const lc::HoldClimbOut done = s.climb->Update({ .now = s.clock, .dt = dt });
@@ -1154,6 +1167,7 @@ namespace CB::feature::controller::dragon {
                      actor ? actor->GetPosition().GetDistance({ feet.x, feet.y, feet.z }) : -1.0f);
         }
         s.lastWant = o.feet, s.haveWant = true;
+        s.lastSpeed = Len(o.velocity), s.lastStepAt = input::GameClock();
         return out;
     }
 
