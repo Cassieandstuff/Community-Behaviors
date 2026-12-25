@@ -354,7 +354,9 @@ namespace CB::feature::controller::hang {
             int             holds = 0;
             world.HoldsNear(feet.x, feet.y, kCatch, [&](const lc::LipPoint& p) {
                 const float dx = p.at.x - feet.x, dy = p.at.y - feet.y, run = std::hypot(dx, dy), up = p.at.z - feet.z;
-                if (run < 1.0f || up < kLow || up > kHigh) return;
+                /// @note Never lower than her hang over her feet: there it would hang her under the floor (a fence 107 high, round 3's sixth
+                ///       build). Such a hold is hopped onto or over, as Hop's FindHop and NavGrid's PartsOfMoves have it.
+                if (run < 1.0f || up < (std::max)(kLow, ask.holds.palm) || up > kHigh) return;
                 /// @note Its face toward her: she comes at a lip from its open side.
                 if (-(dx * p.nx + dy * p.ny) / run < 0.3f) return;
                 const float ahead = (dx * hx + dy * hy) / run;
@@ -958,9 +960,16 @@ namespace CB::feature::controller::hang {
         KeepRound(s, in);
         const std::uint32_t jumps = Presses::Get().Jumps(), sneaks = Presses::Get().Sneaks();
         in.jump = jumps != std::exchange(s.jumps, jumps), in.sneak = sneaks != std::exchange(s.sneaks, sneaks);
-        if (const bool ours = known && OursHere(*known, s.lip.at); known && known != s.on && s.hang.On(HoldsIn(*known, ours))) {
-            if (!s.on) LOG_INFO("hang: {} ({})", s.hang.Hands().Known() ? "has a hold to go along" : "no hold known to go along", ours ? "our tiles' holds" : "the node graph's");
-            s.on = known, s.onOurs = ours;
+        if (known && known != s.on) {
+            /// @note Kept to the holds she goes along by: a leap on from a hold goes by the node graph (FindLeap), so where she caught one of
+            ///       its holds that our tiles' have not (a porch in Whiterun, round 3's sixth build), she goes along the graph's.
+            bool ours = (!s.on || s.onOurs) && OursHere(*known, s.lip.at);
+            bool read = s.hang.On(HoldsIn(*known, ours));
+            if (read && ours && !s.hang.Hands().Known()) read = s.hang.On(HoldsIn(*known, ours = false));
+            if (read) {
+                if (!s.on) LOG_INFO("hang: {} ({})", s.hang.Hands().Known() ? "has a hold to go along" : "no hold known to go along", ours ? "our tiles' holds" : "the node graph's");
+                s.on = known, s.onOurs = ours;
+            }
         }
         const platform::physics::GameWorld physics(hull.world, kHangTag);
         const ph::QueryFilter              filter = SceneryFilter(*hull.collidable);
