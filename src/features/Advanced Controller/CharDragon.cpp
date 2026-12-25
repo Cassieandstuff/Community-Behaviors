@@ -494,7 +494,8 @@ namespace CB::feature::controller::dragon {
         }
 
         /// @brief The bone of the hold she has or goes to, and the part of the dragon ahead of her for the camera: the head while she is on its
-        ///        back (the neck and head ahead), its spine while she is on a flank. @pre The lock and shownLock are held.
+        ///        back (the neck and head ahead), its spine while she is on a flank. On its back is traversal's one answer to it
+        ///        (SpinePlace's crawl). @pre The lock and shownLock are held.
         void ShowBones(State& s, int hold)
         {
             RE::NiAVObject* on = nullptr;
@@ -502,8 +503,8 @@ namespace CB::feature::controller::dragon {
             if (s.holds && hold >= 0 && hold < static_cast<int>(s.holds->holds.size())) {
                 const int bone = s.holds->holds[hold].bone;
                 if (bone >= 0 && bone < static_cast<int>(s.bones.size())) on = s.bones[bone].get();
-                const auto h    = HoldNow(s, hold);
-                const int  pick = h && h->skin.z >= kBack ? s.headBone : s.spineBone;
+                const bool back = !s.pose.empty() && lc::SpinePlace(*s.holds, s.pose, lc::PlaceSkinHold(s.holds->holds[hold], s.pose)).crawl;
+                const int  pick = back ? s.headBone : s.spineBone;
                 if (pick >= 0 && pick < static_cast<int>(s.bones.size())) ahead = s.bones[pick].get();
             }
             SetShown(s.shownOnBone, on);
