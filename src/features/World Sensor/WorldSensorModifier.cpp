@@ -3,6 +3,8 @@
 #include "features/World Sensor/WorldSensorModifier.h"
 
 #include "features/Advanced Controller/CharGraph.h"
+#include "features/Advanced Controller/CharGround.h"
+#include "features/Advanced Controller/CharMotionMatching.h"
 #include "features/Advanced Controller/CharPoseSearchSchema.h"
 
 #include <platform/profile/Hitch.h>
@@ -12,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <new>
+#include <optional>
 #include <string>
 
 namespace CB::feature::sensor {
@@ -61,6 +64,41 @@ namespace CB::feature::sensor {
             return r;
         }
 
+        struct Normal {
+            float x = 0.0f, y = 0.0f, z = 1.0f;
+        };
+        Normal Unit(float x, float y, float z)
+        {
+            const float l = std::sqrt(x * x + y * y + z * z);
+            return l > 1.0e-6f ? Normal{ x / l, y / l, z / l } : Normal{};
+        }
+        /// @brief How steep `n` is along the horizontal `fx`, `fy` (unit), radians, up positive.
+        float SlopeAlong(const Normal& n, float fx, float fy) { return n.z > 0.05f ? std::atan(-(n.x * fx + n.y * fy) / n.z) : 0.0f; }
+
+        /// @brief Seconds in the air the last ground is held before her normal eases to up.
+        constexpr float kAirHold = 0.2f;
+        /// @brief Steeper than the floor under her by this along her way (radians, 5 deg), her way's own slope wins: a tread is flat.
+        constexpr float kStairs = 0.0872665f;
+
+        /// @brief The ground's normal she walks along now, uneased; none in the air.
+        /// @note  The floor query's verdict for her controller (CharGround's PublishedVerdict: its footprint's combined normal), for the
+        ///        player and every managed NPC; else up. Where her predicted path climbs more than that floor says along the way she
+        ///        faces (the flat treads of a flight), the path's plane. Until a flight is read from the place itself (ST-B).
+        std::optional<Normal> GroundUnder(RE::Actor& actor, bool onGround, float fx, float fy)
+        {
+            if (!onGround) return std::nullopt;
+            Normal n;
+            if (const auto* ctrl = reinterpret_cast<const ::bhkCharacterController*>(actor.GetCharController())) {
+                CB::feature::controller::FloorVerdict floor;
+                if (CB::feature::controller::PublishedVerdict(*ctrl, floor) && floor.ground == CB::feature::controller::Ground::Grounded)
+                    n = Unit(floor.groundNx, floor.groundNy, floor.groundNz);
+            }
+            if (hky::locomotion::SlopeAsk ask; CB::feature::controller::motion::SlopeAskOf(actor.GetFormID(), ask) &&
+                                               std::fabs(ask.grade) > std::fabs(SlopeAlong(n, fx, fy)) + kStairs)
+                n = { -fx * std::sin(ask.grade), -fy * std::sin(ask.grade), std::cos(ask.grade) };
+            return n;
+        }
+
         const char* MaterialName(std::int32_t id)
         {
             const auto* type = RE::BGSMaterialType::GetMaterialType(static_cast<RE::MATERIAL_ID>(static_cast<std::uint32_t>(id)));
@@ -73,7 +111,8 @@ namespace CB::feature::sensor {
     WorldSensorModifier::WorldSensorModifier(::hkFinishLoadedObjectFlag flag) : hkbModifier(flag)
     {
         m_userData |= 2;
-        m_read = 0;
+        m_read    = 0;
+        m_airTime = 0.0f;
     }
 
     WorldSensorModifier::WorldSensorModifier(const WorldSensorModifier& other)
@@ -83,9 +122,13 @@ namespace CB::feature::sensor {
         m_submerged(0.0f),
         m_material(0),
         m_onGround(false),
-        m_read(0)
+        m_read(0),
+        m_normalTime(other.m_normalTime),
+        m_slope(0.0f),
+        m_airTime(0.0f)
     {
         m_userData |= 2;
+        m_groundNormal.set(0.0f, 0.0f, 1.0f, 0.0f);
     }
 
     const ::hkClass* WorldSensorModifier::getClassType() const
@@ -106,6 +149,18 @@ namespace CB::feature::sensor {
         const bool  wet = now.depth > 0.0f, was = m_waterDepth > 0.0f;
         const bool  moved = now.material != m_material;
 
+        /// @note Her facing, Skyrim's heading h pointing along (sin h, cos h).
+        const float heading = actor->GetHeading(false), fx = std::sin(heading), fy = std::cos(heading);
+        m_airTime            = now.onGround ? 0.0f : m_airTime + timestep;
+        const auto& last     = m_groundNormal.getQuad().m128_f32;
+        Normal      toward   = m_read ? Normal{ last[0], last[1], last[2] } : Normal{};
+        if (const auto under = GroundUnder(*actor, now.onGround, fx, fy)) toward = *under;
+        else if (m_airTime > kAirHold) toward = Normal{};
+        const float  turn   = std::isfinite(m_normalTime) && m_normalTime > 0.0f && m_read ? 1.0f - std::exp(-timestep / m_normalTime) : 1.0f;
+        const Normal normal = Unit(last[0] + (toward.x - last[0]) * turn, last[1] + (toward.y - last[1]) * turn, last[2] + (toward.z - last[2]) * turn);
+        m_groundNormal.set(normal.x, normal.y, normal.z, 0.0f);
+        m_slope = SlopeAlong(normal, fx, fy) * 57.29578f;
+
         m_waterDepth = now.depth;
         m_submerged  = std::abs(submerged - now.submerged) < 1e-4f ? now.submerged : submerged;
         m_material   = now.material;
@@ -118,6 +173,8 @@ namespace CB::feature::sensor {
         if (const std::string v = ch::motion::BoundVariable(context, *this, "submerged"); !v.empty()) ch::SetGraphFloat(actor, v, m_submerged);
         if (const std::string v = ch::motion::BoundVariable(context, *this, "material"); !v.empty()) ch::SetGraphInt(actor, v, m_material);
         if (const std::string v = ch::motion::BoundVariable(context, *this, "onGround"); !v.empty()) ch::SetGraphBool(actor, v, m_onGround);
+        if (const std::string v = ch::motion::BoundVariable(context, *this, "slope"); !v.empty()) ch::SetGraphFloat(actor, v, m_slope);
+        if (const std::string v = ch::motion::BoundVariable(context, *this, "groundNormal"); !v.empty()) ch::SetGraphPoint(actor, v, { normal.x, normal.y, normal.z });
 
         if (actor->IsPlayerRef()) {
             if (wet != was) LOG_INFO("sensor: '{}' {} the water ({:.0f} deep at her feet)", m_name.cString() ? m_name.cString() : "", wet ? "in" : "out of", m_waterDepth);

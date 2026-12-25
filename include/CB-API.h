@@ -9,8 +9,8 @@
 
 #include <hky/HKY.h>
 
-/// @note A namespace with a using-directive, not an alias: <CB-Bindings.h> opens cb::bindings, and a namespace alias
-///       could not be reopened beside it.
+/// @note A namespace with a using-directive, not an alias: a consumer's header may reopen cb::, which an alias would
+///       not allow.
 namespace cb {
 using namespace ::hky::api;
 }

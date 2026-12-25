@@ -2,6 +2,7 @@
 <!-- CB_Widgets.swf, CB's one widget library for TrueHUD (LoadCustomWidgets; src/platform/hud/TrueHud.h), built by
      BUILDER's builder_stage_swf. TrueHUD keeps one library per plugin, so every CB widget is here.
      Sprite 1 is the target marker TrueHUD attaches ("CB_TargetMarker"); sprite 2 carries the AS2 class CB.TargetMarker.
+     Sprites 3 ("CB_Prompt") and 4 (CB.Prompt) are the same pair for the timed button (src/features/Prompt).
      The DoInitActions are placeholders (End) that scripts/ replaces: the classes first (__Packages/CB/*.as), then the
      registerClass calls that bind them to their symbols (CB_TargetMarker.as). A new widget adds its pair of sprites. -->
 <swf _xmlExportMajor="2" _xmlExportMinor="2" type="SWF" charset="UTF-8" compression="ZLIB" encrypted="false" frameCount="1" frameRate="60.0" gfx="false" hasEndTag="true" version="10">
@@ -32,8 +33,34 @@
         <item>__Packages.CB.TargetMarker</item>
       </names>
     </item>
+    <item type="DefineSpriteTag" forceWriteAsLong="true" frameCount="1" hasEndTag="true" spriteId="3">
+      <subTags>
+        <item type="ShowFrameTag" forceWriteAsLong="false"/>
+      </subTags>
+    </item>
+    <item type="ExportAssetsTag" forceWriteAsLong="true">
+      <tags>
+        <item>3</item>
+      </tags>
+      <names>
+        <item>CB_Prompt</item>
+      </names>
+    </item>
+    <item type="DefineSpriteTag" forceWriteAsLong="true" frameCount="0" hasEndTag="true" spriteId="4">
+      <subTags/>
+    </item>
+    <item type="ExportAssetsTag" forceWriteAsLong="true">
+      <tags>
+        <item>4</item>
+      </tags>
+      <names>
+        <item>__Packages.CB.Prompt</item>
+      </names>
+    </item>
     <item type="DoInitActionTag" actionBytes="00" forceWriteAsLong="true" spriteId="2"/>
     <item type="DoInitActionTag" actionBytes="00" forceWriteAsLong="true" spriteId="1"/>
+    <item type="DoInitActionTag" actionBytes="00" forceWriteAsLong="true" spriteId="4"/>
+    <item type="DoInitActionTag" actionBytes="00" forceWriteAsLong="true" spriteId="3"/>
     <item type="ShowFrameTag" forceWriteAsLong="false"/>
   </tags>
 </swf>

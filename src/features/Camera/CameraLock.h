@@ -31,6 +31,8 @@ namespace CB::feature::camera::lock {
         input::Key keyboardKey{};                    ///< iLockKey: scan code, or 256 + mouse button
         input::Key gamepadKey{ input::Device::Gamepad, 0 };   ///< iLockGamepadKey
         bool       markers         = true;           ///< bTargetMarkers: TrueHUD markers over the framed targets (TargetMarkers.h)
+        float      climbFraming    = 1.0f;           ///< fClimbFraming: 0 to 1, how much a climb (a dragon) is framed with her; 0 is off
+        float      climbFacing     = 1.0f;           ///< fClimbFacing: 0 to 1, how firmly the view faces the climb's goal on a dragon; 0 is off
     };
 
     /// @brief The settings now. Thread-safe; read once (player.ini, then the build's settings.ini).

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 
 /// @file
 /// @brief What one float slot of a generated frame says (game-free).
@@ -31,6 +32,13 @@ namespace CB::platform::anim {
     {
         if (!data || !(onFraction > 0.0f) || index < 0 || index >= count) return std::nullopt;
         return Written(data[index]);
+    }
+
+    /// @return what follows `<scope>:` in `slot`, or nothing when the slot is not of that scope. Compared exactly.
+    constexpr std::string_view NameInScope(std::string_view slot, std::string_view scope)
+    {
+        if (slot.size() <= scope.size() + 1 || !slot.starts_with(scope) || slot[scope.size()] != ':') return {};
+        return slot.substr(scope.size() + 1);
     }
 
 }  // namespace CB::platform::anim

@@ -3,6 +3,7 @@
 #include <platform/classes/TypeRegistries.h>
 
 #include "core/debug/Settings.h"
+#include "platform/hooks/StandDown.h"
 #include <platform/hooks/registry/Registry.h>
 
 #include <hky/text/Text.h>
@@ -79,6 +80,8 @@ namespace CB::platform::classes {
             std::mutex                                          countsLock;
             std::map<std::string, std::uint64_t, std::less<>> finishedByClass;
             bool installed = false;
+            /// @brief Havok has called a registry (Adopt ran): from then on the globals can't be handed back.
+            std::atomic<bool> used{ false };
         };
         State& S()
         {
@@ -87,11 +90,13 @@ namespace CB::platform::classes {
         }
 
         /// @brief Runs vanilla's finish constructor, then stamps CB's vtable over vanilla's.
+        /// @note Stood down, an owned class's objects keep vanilla's vtable and no feature hook runs.
         template <std::size_t I>
         void FinishOwned(void* obj, int flag)
         {
             Owned& o = S().owned[I];
             o.vanillaFinish(obj, flag);
+            if (hooks::StoodDown()) return;
             *static_cast<const Word**>(obj) = o.Vtable();
             ++o.finished;
             if (o.hook) o.hook(obj, nullptr);
@@ -104,7 +109,7 @@ namespace CB::platform::classes {
         {
             Owned&     o     = S().owned[I];
             const Word clone = reinterpret_cast<Word (*)(void*, Word)>(o.vanillaClone)(self, rootBehavior);
-            if (clone && *reinterpret_cast<const Word* const*>(clone) == o.vanillaVtable) {
+            if (clone && !hooks::StoodDown() && *reinterpret_cast<const Word* const*>(clone) == o.vanillaVtable) {
                 *reinterpret_cast<const Word**>(clone) = o.Vtable();
                 ++o.cloned;
                 if (o.hook) o.hook(reinterpret_cast<void*>(clone), self);
@@ -118,7 +123,7 @@ namespace CB::platform::classes {
         {
             Owned& o = S().owned[I];
             o.activated.fetch_add(1, std::memory_order_relaxed);
-            if (o.activateHook) o.activateHook(self);
+            if (o.activateHook && !hooks::StoodDown()) o.activateHook(self);
             reinterpret_cast<void (*)(void*, Word)>(o.vanillaActivate)(self, context);
         }
 
@@ -161,6 +166,7 @@ namespace CB::platform::classes {
         ///        storage is `self`'s from here on.
         void Adopt(std::once_flag& once, void* self, std::size_t size, const eng::Symbol& create, const char* what)
         {
+            S().used.store(true, std::memory_order_release);
             std::call_once(once, [&] {
                 auto* fresh = reinterpret_cast<std::byte* (*)()>(eng::Resolve(create))();
                 std::memcpy(static_cast<std::byte*>(self) + 0x10, fresh + 0x10, size - 0x10);
@@ -486,6 +492,25 @@ namespace CB::platform::classes {
         *className     = &g_className;
         st.installed   = true;
         LOG_INFO("type registries: CB's in place of Havok's (forwarding to vanilla, logging)");
+    }
+
+    bool HandBackTypeRegistries()
+    {
+        State& st = S();
+        if (!st.installed) return true;
+        if (st.used.load(std::memory_order_acquire)) {
+            LOG_WARN("type registries: stand-down after Havok started — CB's stay in place, forwarding, and own nothing");
+            return false;
+        }
+        void** typeInfo  = Global(eng::hkTypeInfoRegistry_Global);
+        void** vtable    = Global(eng::hkVtableClassRegistry_Global);
+        void** className = Global(eng::hkClassNameRegistry_Global);
+        if (*typeInfo == &g_typeInfo) *typeInfo = nullptr;
+        if (*vtable == &g_vtable) *vtable = nullptr;
+        if (*className == &g_className) *className = nullptr;
+        st.installed = false;
+        LOG_INFO("type registries: stand-down — handed back before Havok's start-up, which creates its own");
+        return true;
     }
 
     void OnOwnedObject(std::string_view cls, ObjectHook hook)

@@ -14,6 +14,7 @@
 #include <hky/decompile/BehaviorDecompile.h>
 #include <hky/compile/SharedBehaviors.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -32,19 +33,30 @@ namespace CB::feature {
         virtual ~IFeatureLog() = default;
     };
 
-    /// @brief One compile-time symbol declaration (a BDI config entry): an event, or a WORD variable with its raw
-    ///        4-byte value (a REAL's float bits).
+    /// @brief One declared component, from a BDI config entry or another plugin's message (<CB-Components.h>): an event,
+    ///        or a variable with its starting value.
     struct SymbolDecl {
-        std::string  name;
-        bool         isEvent = false;
-        std::string  varType;          ///< VARIABLE_TYPE_* (variables only)
-        std::int32_t value = 0;        ///< raw word (variables only)
+        std::string          name;
+        bool                 isEvent = false;
+        std::string          varType;   ///< VARIABLE_TYPE_* (variables only)
+        std::int32_t         value = 0; ///< BOOL and INTs: the value; REAL: its bits (variables only)
+        std::array<float, 4> quad{};    ///< VECTOR3/4 and QUATERNION
+        std::string          source;    ///< the owner every report names: "bdi:<file>" or "plugin:<SKSE sender>"
     };
 
-    /// @brief The declarations scoped to a graph (BDI's projectPath match) — loaded by the host, read by the feature.
+    /// @brief The declarations scoped to a graph, in the one order they are used in: BDI's files by path, then plugins
+    ///        by sender name, each sorted (config/components). Loaded by the host, read by the feature.
     struct ISymbolDecls {
         virtual std::vector<SymbolDecl> For(std::string_view graphKey) const = 0;
         virtual ~ISymbolDecls() = default;
+    };
+
+    /// @brief Where the declared-components feature reports what each declaration became in each graph: one line per
+    ///        declaration and graph, tab-separated (graph, kind, name, type, value, source, outcome), for components.tsv.
+    /// @note  Called from the compile's threads: thread-safe.
+    struct IComponentReport {
+        virtual void Row(std::string line) = 0;
+        virtual ~IComponentReport() = default;
     };
 
     // Per-graph inputs a feature may read. Grows as features need it (settings, id-minting, …) — each
@@ -58,6 +70,8 @@ namespace CB::feature {
         const ISymbolDecls*   symbols  = nullptr;    // BDI declarations, or null
         /// @brief Every bundle's shared behavior that passed its checks (participation\<name>.json), or null.
         const std::vector<hky::compile::SharedBehavior>* shared = nullptr;
+        /// @brief Where cb.declared-components reports each declaration's outcome, or null.
+        IComponentReport*     components = nullptr;
     };
 
     // What a feature did — the host logs a summary from this.
