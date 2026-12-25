@@ -78,6 +78,7 @@ namespace CB::feature {
             float                    feet = 0;           ///< the feet's height in the capsule's frame (its original bottom)
             float                    height = 0, radius = 0;   ///< the capsule CB holds it at (Havok units, scaled)
             float                    ownHeight = 0, ownRadius = 0;   ///< the character's own (the file's or the controller's), held at when nothing is asked
+            float                    scale = 1;          ///< the actor's scale: what the graph asks is at scale 1
             double                   profileAt = -1.0e9;
             double                   stepAt    = -1.0e9;   ///< when the capsule was last eased
             bool                     onCapsule = false;    ///< the game was asked to put her on her capsule (CharShape)
@@ -293,6 +294,7 @@ namespace CB::feature {
                 float h = 0, r = 0, scale = 1;
                 const bool authored = CharacterCapsule(ctrl, h, r, scale);
                 const float oldH = s.ownHeight, oldR = s.ownRadius;
+                s.scale = scale > 0.0f ? scale : 1.0f;
                 if (authored) s.ownHeight = h * scale, s.ownRadius = r * scale;
                 else          s.ownHeight = High(s.origA, s.origB) + s.origRadius - s.feet, s.ownRadius = s.origRadius;
                 if ((std::fabs(oldH - s.ownHeight) > kMinChange || std::fabs(oldR - s.ownRadius) > kMinChange) && LogBudget())
@@ -305,8 +307,8 @@ namespace CB::feature {
             const bool      asked = ch::IsPlayer(&ctrl) && ch::shape::Asked(want);
             {
                 constexpr float kToHavok = 1.0f / 69.99125f, kGameRate = 5.0f;   ///< the game's own UpdateSlopeTilt, Havok units/s
-                const float     wantH = asked && want.height > 0.0f ? want.height * kToHavok : s.ownHeight;
-                const float     wantR = asked && want.radius > 0.0f ? want.radius * kToHavok : s.ownRadius;
+                const float     wantH = asked && want.height > 0.0f ? want.height * s.scale * kToHavok : s.ownHeight;
+                const float     wantR = asked && want.radius > 0.0f ? want.radius * s.scale * kToHavok : s.ownRadius;
                 const double    now   = Now();
                 const float     dt    = static_cast<float>(std::clamp(now - s.stepAt, 0.0, 0.1));
                 s.stepAt              = now;
@@ -334,8 +336,8 @@ namespace CB::feature {
             }
             if (asked) {
                 constexpr float kToGame = 69.99125f;
-                ch::shape::Grant(top >= askedTop - kMinChange && std::fabs(s.radius - (want.radius > 0.0f ? want.radius / kToGame : s.ownRadius)) < kMinChange,
-                                 (roomTop - s.feet) * kToGame);
+                ch::shape::Grant(top >= askedTop - kMinChange && std::fabs(s.radius - (want.radius > 0.0f ? want.radius * s.scale / kToGame : s.ownRadius)) < kMinChange,
+                                 (roomTop - s.feet) * kToGame / s.scale);
             }
             const float ride  = std::clamp(ctrl.m_stepHeight, 0.0f, (std::max)(0.0f, top - s.feet - 2.0f * radius - kMinCore));
             const float lowZ  = s.feet + ride + radius;

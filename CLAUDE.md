@@ -66,7 +66,7 @@ src/                         CB's code. src/ is the plugin's private include roo
                              physics/ = the game's backends of HKY-SDK's runtime interfaces: GameWorld
                              (hky::physics::IPhysicsWorld over bhkWorld: rays, sweeps of a live collidable) and
                              GameGraph (hky::runtime::IBehaviorRuntime over an actor's graph variables and events).
-                             anim/ = the player's animation float slots by name (<platform/anim/FloatSlots.h>).
+                             anim/ = the animation float slots by name (<platform/anim/FloatSlots.h>): the player's, or a scope of any actor's.
   features/<Owner>/          self-registered graph features (CB_REGISTER_FEATURE, CB::feature::), compiled
                              straight into the plugin; ERGate.h (the ER wildcard-gate hook) lives here too
   converter/                 the GLFW+ImGui Behavior Converter (BehaviorConverter.exe, CB::converter::);
@@ -103,14 +103,15 @@ features/                    authored FEATURE BUNDLES as data — not code (that
                              Git LFS, `git lfs pull` before building; repacked only deliberately with `hky-tool pack`,
                              never by the build), loose files shipped at their path (manifest.json, hand-authored
                              patch units), generate/ — JSON configs naming a generator hky-tool knows (today:
-                             clipSelectorBehavior, rosterPatch, motionCurves — the last measures every clip's motion
-                             curves into the clip itself) that writes files derived from a partition, so they can
+                             clipSelectorBehavior, rosterPatch, motionCurves, clipMarks — the last two write motion
+                             float tracks into the clips themselves) that writes files derived from a partition, so they can
                              never drift from it — and inject/ —
                              JSON configs {"targets": [{"path" or "under" (every animation below a prefix), "field",
                              "values"}]} keyed by a file's path inside the
                              bundle, writing the fields HKY-SDK's schema/metadata/injectables.json allows per file kind (today:
-                             animation -> curves, floatTracks, motionTarget, preload; anything else fails the build). A hand-authored
-                             curve replaces the measured curve of its name.
+                             animation -> floatTracks, motionTarget, preload; anything else fails the build). A hand-authored
+                             float track replaces the measured one of its name. A float track the skeleton has no slot for
+                             is search-only: the pose search reads it, the compiled clip leaves it out.
 include/ + API/              the public CB-API facade (<CB-API.h>) + its INTERFACE target and drift-gate
                              (cb-api-check). Consumed by Skyrim Content Tools (FetchContent, API-only, pinned by
                              commit) — a change there bumps its pin. Nothing private goes in include/.
@@ -274,6 +275,7 @@ A unit (`<x>.hkx/`) is `graph.yaml` (its header: the root, at the top, by that n
 per node, each holding its own arrays inline. CB reads a file by the `id` and `class` inside: **folders, depth and file
 names mean nothing to CB**, at any layer, so merge ignores them too. Folders exist for editors: BK groups nodes by them,
 and which layer's folder wins is BK's call. CB only carries them (`Identity::folder`) so a re-emit puts a file back.
+A paired animation (`Paired_X.hkx/`) is no unit: `pair.yaml` (a `paired:` header with its `roles:`) plus one half per role, each an animation (`hky::anim` PairedAnimation). It is one animation at the folder's path, merged from its halves before it compiles, and a roster counts it once.
 - A bone file holds `class: hkaBone`, `skeleton`, `name` (its identity) and no `id`.
 - A YAML that is neither node nor bone, a root outside graph.yaml, and a node or bone stated twice are errors. Any other
   extension is ignored.

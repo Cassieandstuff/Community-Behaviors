@@ -2,9 +2,12 @@
   "note": "The player's own keys: the menu saves them to player.ini, which no deploy touches. default is the code's default today; player.ini keeps only values that differ from it, so a later round's better default still reaches the player.",
   "keys": [
     { "section": "Camera", "key": "bEnable", "default": "true" },
+    { "section": "Performance", "key": "iNavWorkers", "default": "2" },
+    { "section": "Performance", "key": "iNavCells", "default": "9" },
     { "section": "Dodge", "key": "bAdvancedDodge", "default": "true" },
     { "section": "Shouts", "key": "bChargeJump", "default": "true" },
     { "section": "Shouts", "key": "bThuumPool", "default": "true" },
+    { "section": "Performance", "key": "iWorkers", "default": "0" },
 
     { "section": "Camera", "key": "iLockMode", "default": "1" },
     { "section": "Camera", "key": "iMaxTargetsToBlend", "default": "3" },
@@ -17,6 +20,8 @@
     { "section": "Camera", "key": "iLockKey", "default": "0" },
     { "section": "Camera", "key": "iLockGamepadKey", "default": "0" },
     { "section": "Camera", "key": "bTargetMarkers", "default": "true" },
+    { "section": "Camera", "key": "fClimbFraming", "default": "1" },
+    { "section": "Camera", "key": "fClimbFacing", "default": "1" },
     { "section": "Camera", "key": "fPreferredDistance", "default": "330" },
     { "section": "Camera", "key": "bManualZoom", "default": "true" },
     { "section": "Camera", "key": "bFirstPerson", "default": "true" },

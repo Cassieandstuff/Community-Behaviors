@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "tests.paused-reading",
+      "group": "Tests",
+      "kind": "experiment",
+      "default": false,
+      "owner": "books",
+      "label": "Reading while the game is paused",
+      "help": "Press K while standing with nothing drawn, in third person: a menu of ours pauses the game for about 15 seconds and advances only her. She opens the game's own book, a page turns, and her right hand reaches for the page's edge. K, Tab or Escape ends it early. The proof for reading books in her hands (OI-1). AE only. Read at launch.",
+      "a": "K pauses the game and she reads a book",
+      "b": "off: K does nothing, no menu is registered",
+      "look": "The world stands still while she moves. The book's page turns with her hand, then her right hand goes to the page's edge and stays about 3 seconds. Afterwards she walks on as before. CB's log has it all in the lines 'paused reading:', the verdict last."
+    }
+  ]
+}

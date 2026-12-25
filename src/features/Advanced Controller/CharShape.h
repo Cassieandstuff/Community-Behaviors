@@ -28,7 +28,7 @@ namespace CB::feature::controller::shape {
     void Ask(const RE::Actor* actor, const Want& want);
     /// @brief What the graph asks of the player now; false when it asks for nothing.
     bool Asked(Want& out);
-    /// @brief What physics granted the player this step (CharPogo): the whole of what was asked, and how high the top could be.
+    /// @brief What physics granted the player this step (CharPogo): the whole of what was asked, and how high the top could be (game units at scale 1).
     void Grant(bool fits, float room);
     /// @brief The last grant; false when none is fresh (not on her capsule yet, or nothing asked).
     bool Granted(bool& fits, float& room);

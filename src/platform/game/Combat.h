@@ -10,6 +10,13 @@
 
 namespace CB::platform::game {
 
+    /// @brief Runs an action on its source actor: the idle tree picks what it does, and its event goes to the graph. The
+    ///        player's presses and an AI's choices all come through here (TESActionData::Process, ActorMediator's queue).
+    /// @param action `flags` bit 0: only a test of whether it could run, nothing is sent (the AI looks before it asks)
+    /// @return whether the graph took it
+    /// @note  It may call itself once more for the same action.
+    bool ActorMediator_RunAction(void* mediator, RE::TESActionData* action);
+
     /// @brief Subtracts `damage` from `actor`'s Health: every source of health damage funnels here (weapon and arrow
     ///        hits, hostile magic, reflected damage, falls, drowning and water damage).
     /// @note Scales `damage` by the difficulty multiplier first (with `dontAdjustDifficulty`, only when that lowers
@@ -23,6 +30,13 @@ namespace CB::platform::game {
     ///       (actor) on the magnitude, clamps it to 1 and does nothing at <= 0; otherwise sets the graph's
     ///       staggerMagnitude / staggerDirection and fires the Stagger action. `aggressor` may be null.
     void Actor_Stagger(RE::Actor* actor, float magnitude, RE::Actor* aggressor);
+
+    /// @brief Hands `attacker`'s weapon hit to `target`, whoever picked it: on-hit spells, HitData, skill experience, the impact, block, stagger
+    ///        and damage. The clip's HitFrame ends here after the game's own pick.
+    /// @param arrow the projectile, null for a melee hit
+    /// @note  Reads the attacker's process for its attack data and weapon; does nothing to a ghost, or for an attacker with no process.
+    /// @pre   The main thread, as the game's own call (a HitFrame on a job thread is queued to it).
+    void Actor_DeliverWeaponHit(RE::Actor* attacker, RE::Actor* target, void* arrow, bool leftHand);
 
     /// @brief The weapon/arrow hit delivery's Actor::IsGhost(target) CALL: true returns before anything is built, so
     ///        the hit passes through (no HitData, impact, stagger, on-hit spell, block XP or damage).

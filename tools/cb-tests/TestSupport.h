@@ -12,5 +12,6 @@ void RunComponentsTests();
 void RunQueryStatsTests();
 void RunFloatSlotTests();
 void RunTrackSmoothingTests();
+void RunFaceValueTests();
 
 }  // namespace CB::config::tests

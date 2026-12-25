@@ -58,6 +58,10 @@ namespace CB::feature::controller::motion {
         const ::hkClass* getClassType() const override;
     };
     HKY_LAYOUT_CHECK(PoseSearchChannel, hky::layout::CBPoseSearchChannel);
+    HKY_LAYOUT_FIELD(PoseSearchChannel, m_kind, hky::layout::CBPoseSearchChannel, kind);
+    HKY_LAYOUT_FIELD(PoseSearchChannel, m_carry, hky::layout::CBPoseSearchChannel, carry);
+    HKY_LAYOUT_FIELD(PoseSearchChannel, m_source, hky::layout::CBPoseSearchChannel, source);
+    HKY_LAYOUT_FIELD(PoseSearchChannel, m_query, hky::layout::CBPoseSearchChannel, query);
 
     /// @brief CBPoseSearchWeight. POD in the loaded file's array.
     struct PoseSearchWeight {

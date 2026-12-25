@@ -24,7 +24,10 @@ namespace CB::feature::path::walk {
     void Begin();
     /// @brief On, resting, and what the next question goes by that no graph knows: her body, with which hands are free, and whose turn it is.
     /// @note  The node asks again after this even for the goal it had. Never stated, the body is measured off the actor with both hands free.
+    /// @note  After it the graph does not hear that she has arrived before Arrive.
     void Prepare(const hky::locomotion::ReachBody& body, hky::locomotion::Hand turn);
+    /// @brief What starts on her arrival can start: the node raises its end event, now or once she is there.
+    void Arrive();
     /// @brief Holds her where she is, turned as `to` faces.
     void Hold(const hky::locomotion::Stand& to);
     void Rest();
@@ -39,6 +42,7 @@ namespace CB::feature::path::walk {
         const char*                  why     = "";      ///< Fails: a literal
         hky::locomotion::Stand       to;
         float                        left = 0.0f;
+        std::uint32_t                turn = 0;          ///< another number each time someone changed what she does
     };
     Now State();
     /// @brief Whether the stick the movement model has is this walk's, not the player's.
@@ -61,6 +65,9 @@ namespace CB::feature::path::walk {
     hky::locomotion::WayWalk::Told Tell(std::uint32_t turn);
     /// @brief The corners of the way found for question `turn`; none while it is looked for, or when she is led by something else since.
     std::optional<std::vector<hky::physics::Vec3>> Corners(std::uint32_t turn);
+    /// @brief An attachment takes over the hold (WayWalk::Pin), turned to `at` when nothing led her to a stand.
+    /// @return the number it holds her under, for State and Let; 0: whoever has her does not want her held
+    std::uint32_t Pin(const RE::Actor& actor, const hky::physics::Vec3& at);
     /// @brief The node is done with question `turn`: unless something else has her since, it ends.
     void Let(std::uint32_t turn);
     /// @}

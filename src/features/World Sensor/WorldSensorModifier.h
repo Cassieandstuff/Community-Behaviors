@@ -8,7 +8,7 @@
 
 /// @file
 /// @brief CBWorldSensorModifier, CB's own Havok modifier: what the world is doing to the character, for the graph (water on her
-///        body, the ground's material). The layout is schema/modifiers/CBWorldSensorModifier.yaml's: the platform registers the
+///        body, the ground's material, its normal and slope). The layout is schema/modifiers/CBWorldSensorModifier.yaml's: the platform registers the
 ///        class from that descriptor (platform/classes) and checks the sizes agree.
 
 namespace CB::feature::sensor {
@@ -21,6 +21,10 @@ namespace CB::feature::sensor {
         ::hkInt32 m_material;     ///< +0x5c, out: MATERIAL_ID under her feet, 0 off the ground
         ::hkBool  m_onGround;     ///< +0x60, out
         ::hkInt32 m_read;         ///< +0x64, runtime: nonzero once it has read the world
+        ::hkReal  m_normalTime;   ///< +0x68, seconds for m_groundNormal to follow
+        ::hkReal  m_slope;        ///< +0x6c, out: deg along the way she faces, up positive
+        ::hkVector4 m_groundNormal;   ///< +0x70, out: world, unit, eased
+        ::hkReal  m_airTime;      ///< +0x80, runtime: seconds off the ground
 
         /// @brief The finish constructor: the vtable on loaded bytes; serialized members stay as loaded.
         explicit WorldSensorModifier(::hkFinishLoadedObjectFlag flag);

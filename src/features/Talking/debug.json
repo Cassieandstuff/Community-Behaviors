@@ -1,0 +1,24 @@
+{
+  "entries": [
+    {
+      "id": "talking.pose-search",
+      "group": "NPCs",
+      "kind": "experiment",
+      "default": true,
+      "owner": "idles",
+      "label": "Talking gestures by pose search",
+      "help": "Whoever stands or walks on pose search and talks makes vanilla's gestures as the pose search picks them, on the arms and trunk only. Off, vanilla's idle graph starts them, on the whole body. Works at once, no restart.",
+      "a": "the pose search picks each gesture, one after another while the voice runs",
+      "b": "vanilla's idle graph starts them, as before",
+      "look": "two people talking in Whiterun's market: whether one gesture leads into the next without a jump, whether the last one plays out when the line ends, and whether their legs go on with what they did"
+    },
+    {
+      "id": "logs.talking",
+      "group": "Logs",
+      "kind": "log",
+      "default": true,
+      "label": "talking gestures",
+      "help": "Logs each talking gesture the pose search picks: who, which clip, its cost, what asked for it, and the line's mood. At most 400 lines a session. Read at launch."
+    }
+  ]
+}
