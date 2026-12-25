@@ -1828,7 +1828,7 @@ namespace CB::feature {
                 /// @note Nothing of ours runs in those states (water, flying), and the resync comes only once she is out: a move or a ride
                 ///       ends here, or her heading and hands stay on the hold while she swims (the review).
                 if (ch::IsPlayer(&c)) {
-                    if (ch::moves::New() && ch::moves::On()) ch::moves::Lose("a vanilla state");
+                    if (ch::moves::New()) ch::moves::Lose("a vanilla state");
                     if (ch::dragon::On()) ch::dragon::Lose(c, "a vanilla state");
                 }
                 if (t.mode == Mode::Airborne) c.m_fallTime = 0.0f;
@@ -2087,7 +2087,7 @@ namespace CB::feature {
             if (controller->m_flags & kChaseOrRagdoll) {
                 /// @note A ragdoll (knocked down, a death) on a dragon: she is off it now, not pulled back to it when she gets up.
                 if (ch::IsPlayer(controller) && ch::dragon::On()) ch::dragon::Lose(*controller, "a ragdoll");
-                if (ch::IsPlayer(controller) && ch::moves::New() && ch::moves::On()) ch::moves::Lose("a ragdoll");
+                if (ch::IsPlayer(controller) && ch::moves::New()) ch::moves::Lose("a ragdoll");
                 return false;
             }
             if (!controller->GetHavokWorld()) return false;
