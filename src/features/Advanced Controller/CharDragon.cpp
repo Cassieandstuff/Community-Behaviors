@@ -2,9 +2,13 @@
 
 #include "CharDragon.h"
 
+#include "CharMotionMatching.h"
+#include "CharGraph.h"
 
 #include <core/debug/Settings.h>
+#include <hky/locomotion/HoldClimb.h>
 #include <hky/locomotion/SkinHolds.h>
+#include <platform/physics/GameGraph.h>
 #include <platform/thread/Thread.h>
 
 #include <BSHavok/bhkCharacterController.h>
@@ -36,7 +40,7 @@ namespace CB::feature::controller::dragon {
 
     namespace {
 
-        namespace ph = hky::physics;
+        namespace hp = hky::physics;
         namespace lc = hky::locomotion;
 
         constexpr float k = 69.99125f;   ///< game units per Havok unit
@@ -46,28 +50,29 @@ namespace CB::feature::controller::dragon {
         constexpr double kScanEvery = 0.5;
         /// @brief A catch within this long of her hands meeting the hold is taken (seconds); a longer one waits for a later step.
         constexpr float kCatchWithin = 0.35f;
-        /// @brief How long the move from one hold to the next takes at the least and the most (seconds).
-        constexpr float kMoveLeast = 0.25f, kMoveMost = 0.8f;
-        /// @brief Shortcut body: on its back (skin facing up past kBack) she crouches kReach behind the hold, kOnSkin off the skin; on a
-        ///        flank she hangs kDrop under it, kOut off the skin. Her hands, from her feet in flight, for the catch: kHands up.
-        constexpr float kBack = 0.5f, kReach = 30.0f, kOnSkin = 4.0f, kDrop = 137.0f, kOut = 15.0f, kHands = 130.0f;
         /// @brief Off by Jump: up and along the stick on top of the hold's own speed (units/s).
         constexpr float kJumpUp = 350.0f, kJumpOn = 200.0f;
+        /// @brief Her hands, from her feet in flight, for the catch: this far up.
+        constexpr float kHands = 130.0f;
+        /// @brief A hold whose skin faces up at least this much is one the attach key may put her on.
+        constexpr float kBack = 0.5f;
+        /// @brief After she is off, the climb is updated this long still (seconds): it brings her upright and tells the graph it is over
+        ///        (TR_MovesEnd), HoldClimbTunables::release and a little.
+        constexpr double kTail = 0.8;
         constexpr std::uint32_t kNoCharacterCollisions = 1u << 27;
 
         double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-        ph::Vec3 Add(ph::Vec3 a, ph::Vec3 b) { return { a.x + b.x, a.y + b.y, a.z + b.z }; }
-        ph::Vec3 Sub(ph::Vec3 a, ph::Vec3 b) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }
-        ph::Vec3 Mul(ph::Vec3 a, float s) { return { a.x * s, a.y * s, a.z * s }; }
-        float    Len(ph::Vec3 a) { return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z); }
-        ph::Vec3 Lerp(ph::Vec3 a, ph::Vec3 b, float t) { return Add(a, Mul(Sub(b, a), t)); }
+        hp::Vec3 Add(hp::Vec3 a, hp::Vec3 b) { return { a.x + b.x, a.y + b.y, a.z + b.z }; }
+        hp::Vec3 Sub(hp::Vec3 a, hp::Vec3 b) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }
+        hp::Vec3 Mul(hp::Vec3 a, float s) { return { a.x * s, a.y * s, a.z * s }; }
+        float    Len(hp::Vec3 a) { return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z); }
 
         /// @brief `m` (p' = m p, NiMatrix3's rows) as a quaternion.
-        ph::Quat QuatOf(const RE::NiMatrix3& m)
+        hp::Quat QuatOf(const RE::NiMatrix3& m)
         {
             const auto& e     = m.entry;
             const float trace = e[0][0] + e[1][1] + e[2][2];
-            ph::Quat    q;
+            hp::Quat    q;
             if (trace > 0.0f) {
                 const float s = std::sqrt(trace + 1.0f) * 2.0f;
                 q             = { (e[2][1] - e[1][2]) / s, (e[0][2] - e[2][0]) / s, (e[1][0] - e[0][1]) / s, 0.25f * s };
@@ -82,7 +87,7 @@ namespace CB::feature::controller::dragon {
                 q             = { (e[0][2] + e[2][0]) / s, (e[1][2] + e[2][1]) / s, 0.25f * s, (e[1][0] - e[0][1]) / s };
             }
             const float n = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
-            return n > 0.0f ? ph::Quat{ q.x / n, q.y / n, q.z / n, q.w / n } : ph::Quat{};
+            return n > 0.0f ? hp::Quat{ q.x / n, q.y / n, q.z / n, q.w / n } : hp::Quat{};
         }
 
         /// @brief The holds of one dragon model, found once on a worker thread.
@@ -97,8 +102,6 @@ namespace CB::feature::controller::dragon {
             float           distance = 0.0f;
         };
 
-        enum class Phase : std::uint8_t { None, Hung, Moving };
-
         struct State {
             std::mutex lock;
             std::optional<Seen>          seen;
@@ -111,14 +114,19 @@ namespace CB::feature::controller::dragon {
             RE::NiPointer<RE::NiAVObject>        root;
             std::shared_ptr<const lc::SkinHolds> holds;
             std::vector<RE::NiAVObject*>        bones;
-            std::vector<ph::Transform>          pose, posePrev;
+            std::vector<hp::Transform>          pose, posePrev;
             double                              poseAt = -1.0, posePrevAt = -1.0;
             float                               frame = 1.0f / 60.0f;   ///< seconds between the last two distinct poses
 
-            Phase    phase = Phase::None;
-            int      hold = -1, to = -1;
-            ph::Vec3 from;                 ///< Moving: her feet where it began, when it began from no hold (the catch)
-            float    moved = 0.0f, moveFor = 0.0f;
+            /// @brief Moves' climb (HoldClimb): where her body is, how it lies, her hands and the graph's words, from the holds in this step.
+            std::optional<lc::HoldClimb> climb;
+            double                       clock = 0.0;      ///< seconds of her steps: a paused game loses nothing
+            bool                         on = false;       ///< she is on it, or on her way to it
+            double                       freedAt = -1.0e9; ///< `clock` when she was last off it
+            int                          hold = -1;        ///< the climb's `on`
+            float                        heading = 0.0f;   ///< hers while `on`
+            hp::Quat                     tilt;             ///< how she is drawn, about her feet (RootOffset's Incline)
+            std::array<lc::HandAnswer, 2> hands{};         ///< for CharHands, 0 the left
             std::uint32_t jumps = 0, sneaks = 0;
             bool     hadNoCollide = false;
             double   loggedAt = -1.0e9;
@@ -236,7 +244,7 @@ namespace CB::feature::controller::dragon {
         /// @brief Takes `s.seen`'s dragon as the one: its 3D, its holds once found, its bones by name. @pre The lock is held.
         bool Bind(State& s)
         {
-            if (s.phase != Phase::None) {
+            if (s.on) {
                 const auto on = s.dragon.get();
                 return on && s.root && on->Get3D() == s.root.get();
             }
@@ -264,7 +272,7 @@ namespace CB::feature::controller::dragon {
         /// @brief Reads the bones' drawn pose; when it has moved since the last read, the last one becomes the one before. @pre The lock is held.
         void ReadPose(State& s)
         {
-            std::vector<ph::Transform> now(s.bones.size());
+            std::vector<hp::Transform> now(s.bones.size());
             for (std::size_t i = 0; i < s.bones.size(); ++i) {
                 if (!s.bones[i]) continue;
                 const RE::NiTransform& w = s.bones[i]->world;
@@ -284,7 +292,7 @@ namespace CB::feature::controller::dragon {
         }
 
         /// @brief Hold `i` now, led on by its own velocity for `lead` seconds; `velocity` is that velocity. @pre The lock is held.
-        lc::SkinHoldNow Lead(const State& s, int i, float lead, ph::Vec3& velocity)
+        lc::SkinHoldNow Lead(const State& s, int i, float lead, hp::Vec3& velocity)
         {
             const lc::SkinHoldNow now  = lc::PlaceSkinHold(s.holds->holds[i], s.pose);
             const lc::SkinHoldNow prev = lc::PlaceSkinHold(s.holds->holds[i], s.posePrev);
@@ -294,44 +302,74 @@ namespace CB::feature::controller::dragon {
             return led;
         }
 
-        /// @brief Where her feet go for a hold `h` (the shortcut body). `facing` is the way the dragon heads, level, unit.
-        ph::Vec3 FeetFor(const lc::SkinHoldNow& h, ph::Vec3 facing)
-        {
-            if (h.skin.z >= kBack) return Add(Sub(h.at, Mul(facing, kReach)), Mul(h.skin, kOnSkin));
-            const float l = std::hypot(h.skin.x, h.skin.y);
-            const ph::Vec3 out = l > 1.0e-3f ? ph::Vec3{ h.skin.x / l, h.skin.y / l, 0.0f } : ph::Vec3{};
-            return Add(h.at, Add(Mul(out, kOut), { 0.0f, 0.0f, -kDrop }));
-        }
-
-        ph::Vec3 FacingOf(const State& s)
-        {
-            const auto  actor = s.dragon.get();
-            const float a     = actor ? actor->GetAngleZ() : 0.0f;
-            return { std::sin(a), std::cos(a), 0.0f };
-        }
-
         void Collide(::bhkCharacterController& c, State& s, bool on)
         {
             if (on) s.hadNoCollide = (c.m_flags & kNoCharacterCollisions) != 0, c.m_flags |= kNoCharacterCollisions;
             else if (!s.hadNoCollide) c.m_flags &= ~kNoCharacterCollisions;
         }
 
-        void Begin(::bhkCharacterController& c, State& s, int hold, const ph::Vec3& feet, float seconds, const char* how)
+        /// @brief The hold `id` in this step, for the climb; none for a hold on a bone her 3D lacks. @pre The lock is held.
+        std::optional<lc::ClimbHold> HoldNow(const State& s, int id)
         {
-            s.phase = Phase::Moving, s.hold = -1, s.to = hold, s.from = feet, s.moved = 0.0f;
-            s.moveFor = std::clamp(seconds, 0.12f, kMoveMost);
-            Collide(c, s, true);
-            g_on.store(true, std::memory_order_relaxed);
-            const auto& h = s.holds->holds[hold];
-            LOG_INFO("dragon: {} hold {} on '{}' (in the bone at ({:.1f}, {:.1f}, {:.1f}), size {:.0f}, weight {:.2f}), {:.2f} s to it", how, hold,
-                     s.holds->bones[h.bone], h.at.x, h.at.y, h.at.z, h.size, h.weight, s.moveFor);
+            if (!s.holds || id < 0 || id >= static_cast<int>(s.holds->holds.size())) return std::nullopt;
+            const int bone = s.holds->holds[id].bone;
+            if (bone < 0 || bone >= static_cast<int>(s.bones.size()) || !s.bones[bone] || bone >= static_cast<int>(s.pose.size())) return std::nullopt;
+            hp::Vec3              v;
+            const lc::SkinHoldNow h = Lead(s, id, s.frame, v);
+            return lc::ClimbHold{ h.at, h.skin, s.pose[bone].rotation, v };
+        }
+
+        /// @brief The climb's words to the graph, on the game thread in the order they came: every variable, then the events.
+        void Tell(lc::SeqOut words)
+        {
+            if (words.sets.empty() && words.events.empty()) return;
+            platform::thread::OnGameThread([words = std::move(words)] {
+                RE::Actor* player = RE::PlayerCharacter::GetSingleton();
+                if (!player) return;
+                for (const auto& [variable, value] : words.sets) {
+                    if (const auto* f = std::get_if<float>(&value)) SetGraphFloat(player, variable, *f);
+                    else if (const auto* i = std::get_if<std::int32_t>(&value)) SetGraphInt(player, variable, *i);
+                    else if (const auto* b = std::get_if<bool>(&value)) SetGraphBool(player, variable, *b);
+                    else if (const auto* v = std::get_if<std::array<float, 4>>(&value)) SetGraphPoint(player, variable, RE::NiPoint3{ (*v)[0], (*v)[1], (*v)[2] });
+                }
+                platform::physics::GameGraph graph(player);
+                for (const auto& e : words.events) graph.SendEvent(e);
+                static int lines = 0;
+                if (!words.events.empty() && lines++ < 400) LOG_INFO("dragon: told the graph {}", words.events.front());
+            });
         }
 
     }  // namespace
 
     bool On() { return g_on.load(std::memory_order_relaxed); }
 
-    Out Step(::bhkCharacterController& c, const Hull& hull, const ph::Vec3& velocity, bool falling, float dt)
+    bool Heading(float& heading)
+    {
+        if (!On()) return false;
+        State&           s = S();
+        std::scoped_lock lock(s.lock);
+        if (!s.on) return false;
+        heading = s.heading;
+        return true;
+    }
+
+    hky::physics::Quat Tilt()
+    {
+        State&           s = S();
+        std::scoped_lock lock(s.lock);
+        return s.tilt;
+    }
+
+    bool Hands(std::array<hky::locomotion::HandAnswer, 2>& out)
+    {
+        State&           s = S();
+        std::scoped_lock lock(s.lock);
+        if (!s.on && s.clock - s.freedAt >= kTail) return false;
+        out = s.hands;
+        return true;
+    }
+
+    Out Step(::bhkCharacterController& c, const Hull& hull, const hp::Vec3& velocity, bool falling, float dt)
     {
         State& s = S();
         AttachKey::Get().Register();
@@ -354,23 +392,27 @@ namespace CB::feature::controller::dragon {
         const bool          attach = AttachKey::Get().Take();
         const std::uint32_t jumps = hang::JumpPresses(), sneaks = hang::SneakPresses();
         const bool          jump = jumps != std::exchange(s.jumps, jumps), sneak = sneaks != std::exchange(s.sneaks, sneaks);
-        if (s.phase == Phase::None && (!s.seen || !hull.valid)) {
+        s.clock += dt;
+        const bool tail = s.climb && !s.on && s.clock - s.freedAt < kTail;
+        if (!s.on && !tail && (!s.seen || !hull.valid)) {
             if (attach) LOG_INFO("dragon: the attach key, but no dragon within {:.0f}", kNear);
             return {};
         }
         if (!Bind(s)) {
             if (attach) LOG_INFO("dragon: the attach key, but its holds aren't found yet");
-            if (s.phase != Phase::None) {
-                s.phase = Phase::None, g_on.store(false), Collide(c, s, false);
+            if (s.on) {
+                s.climb->Cancel();
+                Tell(s.climb->Update({ .now = s.clock, .dt = dt }).graph);
+                s.on = false, s.freedAt = s.clock, g_on.store(false), Collide(c, s, false);
                 LOG_INFO("dragon: lost it (gone, or its 3D changed); she falls");
                 return { Does::Off, velocity };
             }
             return {};
         }
         ReadPose(s);
-        const ph::Vec3 feet{ hull.cx * k, hull.cy * k, hull.feetZ * k };
-        const ph::Vec3 facing = FacingOf(s);
-        const float    lead   = s.frame;   ///< the drawn bones are a frame old: led on by one
+        if (!s.climb) s.climb.emplace([&s](int id) { return HoldNow(s, id); });
+
+        const hp::Vec3 feet{ hull.cx * k, hull.cy * k, hull.feetZ * k };
         lc::SkinAsk    ask;
         ask.pose = s.pose, ask.posePrev = s.posePrev, ask.dt = s.frame;
         ask.hands = Add(feet, { 0.0f, 0.0f, kHands }), ask.velocity = velocity;
@@ -378,86 +420,87 @@ namespace CB::feature::controller::dragon {
             bool  pushing = false;
             float heading = 0.0f;
             rail::Stick(pushing, heading);
-            ask.stick = pushing ? ph::Vec3{ std::sin(heading), std::cos(heading), 0.0f } : ph::Vec3{};
+            ask.stick = pushing ? hp::Vec3{ std::sin(heading), std::cos(heading), 0.0f } : hp::Vec3{};
+        }
+        lc::HoldClimbAsk a;
+        a.now = s.clock, a.dt = dt, a.feet = feet, a.velocity = velocity;
+        if (RE::Actor* player = RE::PlayerCharacter::GetSingleton()) {
+            a.heading = player->GetAngleZ();
+            a.plays   = motion::Plays(player->GetFormID());
+            if (motion::Playing p; motion::PlayingOf(player->GetFormID(), p)) a.hands = p.hands;
         }
 
-        if (s.phase == Phase::None) {
+        bool put = false;
+        if (!s.on) {
             if (attach) {
-                int   best = -1;
+                int   best  = -1;
                 float near_ = 1.0e9f;
-                for (std::size_t i = 0; i < s.holds->holds.size(); ++i) {
-                    const lc::SkinHoldNow h = lc::PlaceSkinHold(s.holds->holds[i], s.pose);
-                    if (h.skin.z < kBack) continue;
-                    if (const float d = Len(Sub(h.at, feet)); d < near_) near_ = d, best = static_cast<int>(i);
+                for (int i = 0; i < static_cast<int>(s.holds->holds.size()); ++i) {
+                    const auto h = HoldNow(s, i);
+                    if (!h || h->skin.z < kBack) continue;
+                    if (const float d = Len(Sub(h->at, feet)); d < near_) near_ = d, best = i;
                 }
-                if (best < 0) {
-                    LOG_INFO("dragon: the attach key, but none of its {} holds faces up", s.holds->holds.size());
-                    return {};
-                }
-                /// @note At once: put where she hangs from it on the game thread, then hung there; the follow takes up what it moved since.
-                Begin(c, s, best, feet, 0.0f, "the attach key puts her on");
-                s.phase = Phase::Hung, s.hold = best, s.to = -1;
-                ph::Vec3 v;
-                const ph::Vec3 there = FeetFor(Lead(s, best, s.frame, v), facing);
-                platform::thread::OnGameThread([there] {
-                    if (auto* player = RE::PlayerCharacter::GetSingleton()) player->SetPosition({ there.x, there.y, there.z + 2.0f }, true);
-                });
+                if (best < 0) LOG_INFO("dragon: the attach key, but none of its {} holds faces up", s.holds->holds.size());
+                else a.order = lc::ClimbOrder::Put, a.to = best, put = true;
             } else if (falling && jump && velocity.z < 0.0f) {
                 const lc::SkinPick pick = lc::CatchSkinHold(*s.holds, ask);
                 LOG_INFO("dragon: Jump falling at ({:.0f}, {:.0f}, {:.0f}), {:.0f} from it: {}", velocity.x, velocity.y, velocity.z, s.seen ? s.seen->distance : 0.0f,
                          pick.hold < 0 ? std::string("no hold in reach") : std::format("hold {} in {:.2f} s at {:.0f}/s", pick.hold, pick.seconds, pick.speed));
-                if (pick.hold < 0 || pick.seconds > kCatchWithin) return {};
-                Begin(c, s, pick.hold, feet, pick.seconds, "she catches");
-            } else
-                return {};
-        }
-
-        Out out;
-        out.does = Does::Holds;
-        ph::Vec3 holdVelocity;
-        ph::Vec3 want;
-        if (s.phase == Phase::Moving) {
-            const lc::SkinHoldNow to = Lead(s, s.to, lead, holdVelocity);
-            ph::Vec3              v;
-            const ph::Vec3        start = s.hold >= 0 ? FeetFor(Lead(s, s.hold, lead, v), facing) : s.from;
-            s.moved += dt;
-            const float u = std::clamp(s.moved / s.moveFor, 0.0f, 1.0f), e = u * u * (3.0f - 2.0f * u);
-            want = Lerp(start, FeetFor(to, facing), e);
-            if (u >= 1.0f) s.phase = Phase::Hung, s.hold = s.to, s.to = -1;
-        } else {
-            const lc::SkinHoldNow h = Lead(s, s.hold, lead, holdVelocity);
-            want                    = FeetFor(h, facing);
-            if (jump || sneak) {
-                out.does     = Does::Off;
-                out.velocity = jump ? Add(holdVelocity, Add(Mul(ask.stick, kJumpOn), { 0.0f, 0.0f, kJumpUp })) : holdVelocity;
-            } else if (Len(ask.stick) > 0.0f) {
-                ask.on                  = s.hold;
-                const lc::SkinPick pick = lc::NextSkinHold(*s.holds, ask);
-                if (pick.hold >= 0 && pick.hold != s.hold) {
-                    s.phase = Phase::Moving, s.to = pick.hold, s.moved = 0.0f, s.moveFor = std::clamp(pick.seconds, kMoveLeast, kMoveMost);
-                    LOG_INFO("dragon: on from hold {} to hold {} on '{}', {:.2f} s{}", s.hold, pick.hold, s.holds->bones[s.holds->holds[pick.hold].bone], s.moveFor,
-                             pick.leap ? ", a leap" : "");
+                if (pick.hold >= 0 && pick.seconds <= kCatchWithin) {
+                    s.climb->tunables.catches = std::clamp(pick.seconds, 0.12f, 0.4f);
+                    a.order = lc::ClimbOrder::Catch, a.to = pick.hold;
                 }
             }
+            if (a.order != lc::ClimbOrder::None) {
+                const auto& h = s.holds->holds[a.to];
+                LOG_INFO("dragon: {} hold {} on '{}' (in the bone at ({:.1f}, {:.1f}, {:.1f}), size {:.0f}, weight {:.2f}); her feet at ({:.0f}, {:.0f}, {:.0f})",
+                         put ? "the attach key puts her on" : "she catches", a.to, s.holds->bones[h.bone], h.at.x, h.at.y, h.at.z, h.size, h.weight, feet.x, feet.y, feet.z);
+                s.on = true, g_on.store(true), Collide(c, s, true);
+            }
+        } else if (jump || sneak) {
+            a.order = lc::ClimbOrder::LetGo;
+        } else if (s.climb->Stage() == lc::ClimbStage::Holds && Len(ask.stick) > 0.0f) {
+            ask.on                  = s.hold;
+            const lc::SkinPick pick = lc::NextSkinHold(*s.holds, ask);
+            if (pick.hold >= 0 && pick.hold != s.hold) {
+                a.order = lc::ClimbOrder::Go, a.to = pick.hold;
+                LOG_INFO("dragon: on from hold {} to hold {} on '{}', {:.0f} away{}", s.hold, pick.hold, s.holds->bones[s.holds->holds[pick.hold].bone],
+                         Len(Sub(pick.now.at, ask.hands)), pick.leap ? ", a leap" : "");
+            }
         }
-        if (out.does == Does::Off) {
-            LOG_INFO("dragon: off hold {} by {} at ({:.0f}, {:.0f}, {:.0f}), {:.0f}/s of it the hold's", s.hold, jump ? "Jump" : "Sneak (let go)", out.velocity.x, out.velocity.y,
-                     out.velocity.z, Len(holdVelocity));
-            s.phase = Phase::None, s.hold = s.to = -1, g_on.store(false), Collide(c, s, false);
+
+        const lc::HoldClimbOut o = s.climb->Update(a);
+        s.hold = o.on, s.tilt = o.tilt, s.hands = o.hands, s.heading = o.heading;
+        Tell(o.graph);
+        if (o.caught || o.arrived) LOG_INFO("dragon: {} hold {}", o.caught ? "caught" : "arrived at", o.on);
+        if (!s.on) return {};   // the tail: she comes upright, and the graph hears the end
+        if (o.freed || !o.has) {
+            Out out{ Does::Off, o.freed ? o.velocity : velocity };
+            if (jump) out.velocity = Add(out.velocity, Add(Mul(ask.stick, kJumpOn), { 0.0f, 0.0f, kJumpUp }));
+            LOG_INFO("dragon: off hold {} ({}) at ({:.0f}, {:.0f}, {:.0f})", o.on, o.freed ? o.why : "the climb has her no more", out.velocity.x, out.velocity.y, out.velocity.z);
+            s.on = false, s.freedAt = s.clock, g_on.store(false), Collide(c, s, false);
             return out;
         }
-        out.velocity = Mul(Sub(want, feet), 1.0f / (std::max)(dt, 1.0e-4f));
+        Out out{ Does::Holds, Mul(Sub(o.feet, feet), 1.0f / (std::max)(dt, 1.0e-4f)) };
+        if (put) {
+            /// @note Put at once: moved where the climb has her on the game thread; this step only goes with the hold.
+            out.velocity          = o.velocity;
+            const hp::Vec3 there  = o.feet;
+            platform::thread::OnGameThread([there] {
+                if (auto* player = RE::PlayerCharacter::GetSingleton()) player->SetPosition({ there.x, there.y, there.z + 2.0f }, true);
+            });
+        }
         if (const double now = Now(); now - s.loggedAt >= 0.1 && s.lines < 3000) {
             s.loggedAt = now, ++s.lines;
-            const int       on = s.phase == Phase::Moving ? s.to : s.hold;
-            const auto&     h  = s.holds->holds[on];
-            const auto      at = lc::PlaceSkinHold(h, s.pose);
-            const auto      actor = s.dragon.get();
-            LOG_INFO("dragon: {} hold {} '{}' at ({:.0f}, {:.0f}, {:.0f}) skin z {:.2f}, at {:.0f}/s, led {:.0f} over {:.3f} s; feet ({:.0f}, {:.0f}, {:.0f}) "
-                     "want ({:.0f}, {:.0f}, {:.0f}), {:.0f} off; her v ({:.0f}, {:.0f}, {:.0f}); the dragon {:.0f} from her",
-                     s.phase == Phase::Moving ? "moving to" : "on", on, s.holds->bones[h.bone], at.at.x, at.at.y, at.at.z, at.skin.z, Len(holdVelocity),
-                     Len(holdVelocity) * lead, lead, feet.x, feet.y, feet.z, want.x, want.y, want.z, Len(Sub(want, feet)), out.velocity.x, out.velocity.y,
-                     out.velocity.z, actor ? actor->GetPosition().GetDistance({ feet.x, feet.y, feet.z }) : -1.0f);
+            const auto  h     = HoldNow(s, o.on);
+            const auto  actor = s.dragon.get();
+            LOG_INFO("dragon: {} hold {} '{}' at ({:.0f}, {:.0f}, {:.0f}) skin z {:.2f}, {:.0f}/s, led {:.3f} s; feet ({:.0f}, {:.0f}, {:.0f}) want ({:.0f}, {:.0f}, {:.0f}), "
+                     "{:.0f} off; her v ({:.0f}, {:.0f}, {:.0f}), heading {:.2f}; hands {:.2f} {:.2f}; the dragon {:.0f} from her",
+                     s.climb->Stage() == lc::ClimbStage::Moving ? "moving from" : s.climb->Stage() == lc::ClimbStage::Catching ? "catching" : "on", o.on,
+                     o.on >= 0 ? s.holds->bones[s.holds->holds[o.on].bone] : std::string("-"), h ? h->at.x : 0.0f, h ? h->at.y : 0.0f, h ? h->at.z : 0.0f,
+                     h ? h->skin.z : 0.0f, h ? Len(h->velocity) : 0.0f, s.frame, feet.x, feet.y, feet.z, o.feet.x, o.feet.y, o.feet.z, Len(Sub(o.feet, feet)),
+                     out.velocity.x, out.velocity.y, out.velocity.z, o.heading, o.hands[0].weight, o.hands[1].weight,
+                     actor ? actor->GetPosition().GetDistance({ feet.x, feet.y, feet.z }) : -1.0f);
         }
         return out;
     }

@@ -11,6 +11,7 @@
 #include "CharDebugHud.h"
 #include "CharMovementTuning.h"
 #include "CharFacing.h"
+#include "CharDragon.h"
 #include "CharGround.h"
 #include "CharComponents.h"
 #include "CharMovementModel.h"
@@ -758,6 +759,7 @@ namespace CB::feature::controller {
             }
             move::Step(s, in, caps, cf.profile, pos.x, pos.y, deltaTime);
             if (rail::On()) hang::Face(s, heading, deltaTime), through::Face(s, heading, deltaTime);
+            if (float on = 0.0f; dragon::Heading(on)) s.yaw = on, s.yawRate = 0.0f;
             /// @note The capsule turns the body: the movement model's facing (speed-gated: it turns with the ground covered),
             ///       which the animation follows and never drives. The graph scales it (CBMotionModifier turnRateScale: an
             ///       attack or a state may hold the facing still).

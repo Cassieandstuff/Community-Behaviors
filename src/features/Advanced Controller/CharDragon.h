@@ -2,17 +2,21 @@
 
 #include "CharGround.h"
 
+#include <hky/locomotion/Hands.h>
 #include <hky/runtime/Physics.h>
+
+#include <array>
 
 /// @file
 /// @brief The player on a dragon (dragon-climb.md, the narrow version for the user's video): falling past one, Jump catches the
 ///        nearest hold in reach; hung there she goes where its bone goes, flying included; the stick takes her to the next hold;
-///        Jump leaps off and Sneak lets go, each with the hold's own speed.
+///        Jump leaps off and Sneak lets go, each with the hold's own speed. Where her body is, how it lies, her hands and what the graph
+///        hears are moves' climb (hky/locomotion/HoldClimb.h), from the holds in the same step.
 /// @note  The holds are traversal's (hky/locomotion/SkinHolds.h), found once per dragon model from its .nif. Their pose is the
 ///        dragon's drawn bones, a frame old, led on by each hold's own velocity.
 /// @note  Shortcuts (written down as the orchestrator asked; none is in the way of moving-holds.md): only the player, only dragons
-///        (ActorTypeDragon), one bone per hold, a fixed grip (she never lets go by herself), she stays upright to the world while
-///        it rolls, her body at a fixed offset from the hold, no clip of its own yet (moves').
+///        (ActorTypeDragon), one bone per hold, a fixed grip (she never lets go by herself); her capsule stays upright, only her drawn
+///        body lies along the skin.
 /// @note  With no dragon within kNear of her, Step returns None at once and nothing behaves differently.
 /// @note  Game units throughout.
 
@@ -37,5 +41,14 @@ namespace CB::feature::controller::dragon {
 
     /// @brief Whether she is on a dragon now.
     bool On();
+
+    /// @brief Her heading while she is on a dragon (the climb's): CharFacing's facing takes it in place of its own.
+    bool Heading(float& heading);
+    /// @brief How she is drawn, about her feet and in her own space (x right, y ahead, z up): RootOffset's Incline puts it before her root
+    ///        bone's rotation. Identity off a dragon; not only while she is on: she comes upright after.
+    hky::physics::Quat Tilt();
+    /// @brief Her hands on the holds, 0 the left; a weight above 0 replaces the hand's other answers (CharHands, after hang::Hands).
+    /// @return false off a dragon
+    bool Hands(std::array<hky::locomotion::HandAnswer, 2>& out);
 
 }  // namespace CB::feature::controller::dragon
