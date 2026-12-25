@@ -179,7 +179,7 @@ namespace CB {
         /// @note `outKey` is the CLIP's path: the patch's without its extension.
         auto collectAnimPatch = [&](NativeAnim a) {
             const std::string key = PathKey(a.outKey);
-            if (a.size == 0 || key.rfind("meshes/", 0) != 0 || key.find("/animations/") == std::string::npos) return;
+            if (a.size == 0 || key.find("meshes/actors/") == std::string::npos || key.find("/animations/") == std::string::npos) return;
             animPatches.push_back(std::move(a));
         };
         auto collectNativeAnim = [this](NativeAnim a) {
@@ -591,10 +591,6 @@ namespace CB {
                     for (auto& f : b.reader.filesUnderOrig("meshes/", ".hkx")) files.push_back(std::move(f));
                     /// @note A paired animation folder is one animation: its pair file names it (BundleAnimationPaths).
                     for (auto& f : b.reader.filesUnderOrig("meshes/", std::string(hky::anim::kPairFileName))) files.push_back(std::move(f));
-                    /// @note A patch's clip is an animation at the patch's path: one made `from` another clip is new there, and a
-                    ///       plain patch names a clip some bundle carries anyway.
-                    for (auto& f : b.reader.filesUnderOrig("meshes/", ".hkx" + std::string(hky::anim::kAnimationPatchExt)))
-                        files.push_back(f.substr(0, f.size() - hky::anim::kAnimationPatchExt.size()));
                     for (const std::string& f : b.reader.filesUnderOrig(std::string(hc::kRosterFolder) + "/", ".yaml")) {
                         std::string err       = "not a character's roster file (Characters\\<the character's path under meshes>.yaml)";
                         const auto  character = hc::CharacterOfRosterFile(f);
@@ -1083,30 +1079,16 @@ namespace CB {
             }
             if (carried) continue;
 
-            /// @note A patch made `from` another clip (the lowest one decides) makes a new clip at its own path out of that
-            ///       clip's file, in whichever bundle at or below it carries it: a stand-in made from the game's own file.
-            std::string fromPath;
-            try {
-                if (const auto text = ReadNativeAnim(over.front()))
-                    fromPath = hky::anim::ParseAnimationPatch(*text, over.front().stem + "/" + over.front().outKey).from;
-            } catch (const std::exception&) {
-                /// @note Said where it is laid on.
-            }
-            const std::string baseKey = fromPath.empty() ? key : PathKey(fromPath);
-
             NativeAnim base;
             int        best = -1;
             for (const auto& b : m_bundleFiles) {
                 const int r = rankOf(b.stem);
                 if (dropped.count(b.stem) || r < best || r > rankOf(over.back().stem)) continue;
                 if (b.arc) {
-                    if (const auto e = b.arc->entry(baseKey))
-                        base = fromPath.empty() ? NativeAnim{ e->path, b.arc, {}, e->size, e->crc, b.stem }
-                                                : NativeAnim{ over.front().outKey, b.arc, {}, e->size, e->crc, b.stem, e->path },
-                        best = r;
+                    if (const auto e = b.arc->entry(key)) base = { e->path, b.arc, {}, e->size, e->crc, b.stem }, best = r;
                 } else {
                     std::error_code       ec, ec2;
-                    const auto            file = b.dir / std::filesystem::path(fromPath.empty() ? over.front().outKey : fromPath);
+                    const auto            file = b.dir / std::filesystem::path(over.front().outKey);
                     const auto            size = std::filesystem::is_regular_file(file, ec) ? std::filesystem::file_size(file, ec2) : 0;
                     const auto            mt   = std::filesystem::last_write_time(file, ec);
                     if (size && !ec && !ec2)
@@ -1114,15 +1096,10 @@ namespace CB {
                 }
             }
             if (best < 0) {
-                if (fromPath.empty())
-                    LOG_WARN("Resolver: '{}' patches animation '{}', which no bundle below it carries - ignored.", over.back().stem, over.back().outKey);
-                else
-                    LOG_WARN("Resolver: '{}' makes animation '{}' from '{}', which no bundle at or below it carries - ignored.",
-                             over.front().stem, over.front().outKey, fromPath);
+                LOG_WARN("Resolver: '{}' patches animation '{}', which no bundle below it carries - ignored.", over.back().stem, over.back().outKey);
                 continue;
             }
-            /// @note A clip made `from` another is new: placed before the game's file scan and compiled, as its bundle's own.
-            base.patchedOnly = fromPath.empty();
+            base.patchedOnly = true;
             for (auto& p : over)
                 if (rankOf(p.stem) >= best) base.patches.push_back(std::move(p)), ++bound;
             m_nativeAnims.push_back(std::move(base));
