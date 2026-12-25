@@ -3,6 +3,7 @@
 #include "Scenes.h"
 
 #include "features/Doors/HingedMesh.h"
+#include "features/Doors/PhysicsDoor.h"
 #include "features/Sequence/SequenceModifier.h"
 
 #include <hky/locomotion/DoorHinge.h>
@@ -26,7 +27,7 @@
 ///        sends when no scene plays: a close, an opener that takes no part (a creature, the player in first person), or a
 ///        scene that could not start.
 /// @note  A hinged door (features/Doors, physics_doors) has no graph: it leads the scene as a placed member, on the grip
-///        whose face the opener stands before, and its motor turns it. An opener whose graph does not listen for "door"
+///        whose face the opener stands before, and its motor follows the opener's clip (doors::TakeForScene). An opener whose graph does not listen for "door"
 ///        leaves it to the motor alone. The graph door goes with SD-D7.
 
 namespace CB::feature::sequencer {
@@ -40,6 +41,8 @@ namespace CB::feature::sequencer {
         constexpr std::string_view kCategory  = "door";
         constexpr std::string_view kDoorRole  = "door";
         constexpr std::string_view kActorRole = "actor";
+        /// @brief The listener field the grip's place goes in; CB keeps its variable current while the panel turns.
+        constexpr std::string_view kHandleField = "handle";
 
         /// @return the project name of `ref`'s active graph (BShkbAnimationGraph::projectName), empty for none.
         std::string ProjectOf(RE::TESObjectREFR* ref)
@@ -64,6 +67,7 @@ namespace CB::feature::sequencer {
         struct DoorMark {
             loc::Bone                                                      mark;
             std::vector<std::pair<std::string, loc::SeqValue>>             fields;
+            std::size_t                                                    face = 0;   ///< the grip's index
         };
 
         /// @return `door`'s mark for `opener`; empty when its panel is not loaded or it has no grip.
@@ -86,7 +90,8 @@ namespace CB::feature::sequencer {
             if (!mark) return std::nullopt;
             const auto& at = grips[face].at;
             return DoorMark{ *mark,
-                             { { "side", static_cast<std::int32_t>(face) }, { "handle", std::array<float, 4>{ at[0], at[1], at[2], 0.0f } } } };
+                             { { "side", static_cast<std::int32_t>(face) }, { std::string(kHandleField), std::array<float, 4>{ at[0], at[1], at[2], 0.0f } } },
+                             face };
         }
 
         /// @brief A hinged door opened by `opener`: a scene when the opener listens for "door", else the motor alone.
@@ -101,11 +106,19 @@ namespace CB::feature::sequencer {
                 LOG_INFO("[sequencer] door {:08X}: no grip to lead from; its motor opens it alone", door.GetFormID());
                 return;
             }
-            SceneMember lead{ &door, std::string(kDoorRole), true, mark->mark };
-            SceneMember who{ actor, std::string(kActorRole), false };
+            const std::size_t face = mark->face;
+            SceneMember       lead{ &door, std::string(kDoorRole), true, mark->mark };
+            SceneMember       who{ actor, std::string(kActorRole), false };
             who.fields = std::move(mark->fields);
-            if (!StartScene({ std::move(lead), std::move(who) }, *part.shared, kCategory))
+            if (!StartScene({ std::move(lead), std::move(who) }, *part.shared, kCategory)) {
                 LOG_INFO("[sequencer] door {:08X}: no scene with {:08X}; its motor opens it alone", door.GetFormID(), actor->GetFormID());
+                return;
+            }
+            std::string handleVariable;
+            for (const auto& [field, variable] : part.shared->listener->fields)
+                if (field == kHandleField) handleVariable = variable;
+            if (!doors::TakeForScene(&door, actor, face, std::move(handleVariable)))
+                LOG_WARN("[sequencer] door {:08X}: in a scene, but the physics door does not follow it", door.GetFormID());
         }
 
         /// @pre The game thread.

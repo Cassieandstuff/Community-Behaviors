@@ -81,6 +81,23 @@ namespace CB::feature::sequencer {
     /// @brief `ref`'s mark: its role's annotation track at time 0, identity when its animation has none.
     void SetMark(RE::FormID ref, const hky::locomotion::Bone& mark);
 
+    /// @brief A scene's clock, as any member reads it: the clip of its clock member (the lead, or the first member with a
+    ///        graph).
+    struct SceneClock {
+        bool  released = false;   ///< the clips play: every member stands on its mark
+        float time     = 0.0f;    ///< the clock clip's local time, seconds
+        /// @brief The clock clip's animation's annotations, every track's, as (time, text), byte-exact; empty until it is bound.
+        std::vector<std::pair<float, std::string>> annotations;
+    };
+
+    /// @return the clock of `ref`'s scene; empty when `ref` is in no scene or its scene is ending.
+    /// @note  For a member with no graph (a physical door), which has no clip of its own to follow.
+    std::optional<SceneClock> ClockOf(RE::FormID ref);
+
+    /// @brief `ref`'s clip stands at `localTime`, its animation's annotations `annotations` (read once, when given). Only the
+    ///        scene's clock member's count.
+    void SetClip(RE::FormID ref, float localTime, std::vector<std::pair<float, std::string>>* annotations);
+
     /// @brief `ref`'s cluster deactivated: the first participant to leave ends the scene for all (as the engine's
     ///        onClipDeactivated), on the game thread: the others still in it get the done event, and every actor is
     ///        given back to its controller (bIsSynced off, kNoSim cleared).

@@ -52,6 +52,8 @@ namespace CB::feature::sequencer {
             bool                aligned  = false;
             bool                released = false;
             bool                ending   = false;
+            float               clipTime = 0.0f;   ///< `clock`'s clip, as SetClip last gave it
+            std::vector<std::pair<float, std::string>> annotations;   ///< `clock`'s animation's
         };
 
         struct Registry {
@@ -324,6 +326,27 @@ namespace CB::feature::sequencer {
         if (!Find(ref, &me) || me->marked) return;
         me->mark   = mark;
         me->marked = true;
+    }
+
+    std::optional<SceneClock> ClockOf(RE::FormID ref)
+    {
+        Registry&        r = R();
+        std::scoped_lock guard(r.lock);
+        Member*          me    = nullptr;
+        const Scene*     scene = Find(ref, &me);
+        if (!scene || scene->ending) return std::nullopt;
+        return SceneClock{ scene->released, scene->clipTime, scene->annotations };
+    }
+
+    void SetClip(RE::FormID ref, float localTime, std::vector<std::pair<float, std::string>>* annotations)
+    {
+        Registry&        r = R();
+        std::scoped_lock guard(r.lock);
+        Member*          me    = nullptr;
+        Scene*           scene = Find(ref, &me);
+        if (!scene || scene->clock != ref) return;
+        scene->clipTime = localTime;
+        if (annotations && scene->annotations.empty()) scene->annotations = std::move(*annotations);
     }
 
     void Leave(RE::FormID ref)

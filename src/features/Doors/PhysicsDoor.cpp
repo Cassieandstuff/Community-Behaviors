@@ -2,6 +2,9 @@
 
 #include "DoorOverlay.h"
 #include "HingedMesh.h"
+#include "PhysicsDoor.h"
+
+#include "features/Sequencer/Scenes.h"
 
 #include <BSHavok/bhkRigidBody.h>
 #include <BSHavok/bhkWorld.h>
@@ -20,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -32,6 +36,7 @@
 ///        swings it along the mesh's own curve; left open it is free, and whoever walks into it pushes it.
 /// @note  Everything here runs on the game thread: activation is handed to it, and the doors advance from the player's update.
 /// @note  Nothing is saved but the engine's own open state: a door that loads open stands at its open angle.
+/// @note  A door in a Sequencer scene (TakeForScene) follows the opener's clip from its grip to its release instead.
 
 namespace CB::feature::doors {
 
@@ -52,6 +57,14 @@ namespace CB::feature::doors {
         constexpr float kLimitSlack     = 0.02f;    ///< radians past the animation's own peak
         constexpr float kDegrees        = 57.2957795f;
 
+        /// @brief A door held by a scene: whose clip it follows, and the grip whose place goes into the opener's graph.
+        struct SceneHold {
+            RE::ActorHandle opener;
+            std::size_t     grip = 0;
+            RE::BSFixedString handleVariable;
+            bool            finishing = false;   ///< released, or never gripped: the motor finishes the opening
+        };
+
         struct Door {
             RE::ObjectRefHandle               ref;
             RE::NiPointer<RE::NiNode>         panel;
@@ -60,6 +73,7 @@ namespace CB::feature::doors {
             ::hkpConstraintInstance*          constraint = nullptr;   ///< one reference; null while the panel is keyframed
             Hinge*                            hinge      = nullptr;   ///< the constraint's own data
             bool                              motorOn    = false;
+            std::optional<SceneHold>          scene;
         };
         std::unordered_map<RE::FormID, Door> g_doors;
 
@@ -213,6 +227,9 @@ namespace CB::feature::doors {
             const RE::NiPointer<RE::TESObjectREFR> ref  = handle.get();
             Door* const                            door = Track(ref.get());
             if (!door) return;
+            /// @note A scene's door opens with the clip (FollowScene); a close ends the hold.
+            if (door->scene && open) return;
+            door->scene.reset();
             const auto& hinge = door->mesh->hinge;
             if (!Engage(*door)) {
                 Pose(*door, open ? hinge.openAngle : 0.0f);
@@ -268,6 +285,62 @@ namespace CB::feature::doors {
             }
         }
 
+        /// @return when the first annotation `text` (byte-exact) at or after `from` is on the scene's clip; empty for none.
+        std::optional<float> AnnotationAt(const sequencer::SceneClock& clock, std::string_view text, float from)
+        {
+            for (const auto& [time, t] : clock.annotations)
+                if (time >= from && t == text) return time;
+            return std::nullopt;
+        }
+
+        /// @brief The motor finishes the opening from where the panel stands: after the clip's release, or alone.
+        void Finish(Door& door, RE::FormID id, const char* why)
+        {
+            const auto& hinge = door.mesh->hinge;
+            if (door.scene) door.scene->finishing = true;
+            if (!Engage(door)) {
+                Pose(door, hinge.openAngle);
+                return;
+            }
+            door.drive.Open(hinge, AngleOf(door));
+            LOG_INFO("[doors] {:08X}: {}; the motor finishes the opening from {:.1f} deg", id, why, AngleOf(door) * kDegrees);
+        }
+
+        /// @brief One frame of a door a scene holds: the handle's place to the opener's graph, and the panel after the clip.
+        void FollowScene(Door& door, RE::FormID id)
+        {
+            const auto& hinge = door.mesh->hinge;
+            const auto  clock = sequencer::ClockOf(id);
+            if (!clock) {
+                const bool done = door.scene->finishing;
+                door.scene.reset();
+                if (!done) Finish(door, id, "its scene ended before the release");
+                return;
+            }
+            if (const RE::NiPointer<RE::Actor> opener = door.scene->opener.get(); opener && door.scene->grip < door.mesh->grips.size()) {
+                const auto& at = door.mesh->grips[door.scene->grip].at;
+                opener->SetGraphVariableNiPoint3(door.scene->handleVariable, door.panel->world * RE::NiPoint3(at[0], at[1], at[2]));
+            }
+            if (!clock->released || door.scene->finishing) return;
+            const auto grip = AnnotationAt(*clock, kDoorGrip, 0.0f);
+            if (!grip) {
+                Finish(door, id, "its clip has no DoorGrip");
+                return;
+            }
+            if (clock->time < *grip) return;
+            if (!door.constraint && !Engage(door)) {
+                door.scene->finishing = true;
+                Pose(door, hinge.openAngle);
+                return;
+            }
+            const auto release = AnnotationAt(*clock, kDoorRelease, *grip);
+            if (!release || clock->time >= *release || *release <= *grip) {
+                Finish(door, id, "the clip let go");
+                return;
+            }
+            door.drive.Follow(hinge, (clock->time - *grip) / (*release - *grip));
+        }
+
         DoorDrawing DrawingOf(const Door& door)
         {
             DoorDrawing d;
@@ -302,6 +375,7 @@ namespace CB::feature::doors {
                     Disengage(door);
                     door.drive = {};
                 }
+                if (door.scene) FollowScene(door, it->first);
                 if (door.constraint) Drive(door, it->first, dt);
                 if (DrawingOn()) drawings.push_back(DrawingOf(door));
                 ++it;
@@ -356,5 +430,18 @@ namespace CB::feature::doors {
         [[maybe_unused]] const bool s_update   = PlayerUpdate::Subscribe(&OnPlayerUpdate, hooks::Priority::Late, "Doors", kFlag);
 
     }  // namespace
+
+    bool TakeForScene(RE::TESObjectREFR* ref, RE::Actor* opener, std::size_t grip, std::string handleVariable)
+    {
+        if (!core::debug::On(kFlag) || !ref || !opener) return false;
+        Door* const door = Track(ref);
+        if (!door) return false;
+        /// @note The activation may have set the motor going already (Toggle): the panel is keyframed where it stands.
+        Disengage(*door);
+        door->drive = {};
+        door->scene = SceneHold{ opener->GetHandle(), grip, RE::BSFixedString(handleVariable) };
+        LOG_INFO("[doors] {:08X}: held by a scene with {:08X}; it opens with the clip", ref->GetFormID(), opener->GetFormID());
+        return true;
+    }
 
 }  // namespace CB::feature::doors
