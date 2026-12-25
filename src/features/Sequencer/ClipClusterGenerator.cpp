@@ -21,6 +21,7 @@
 #include <Behavior/Behavior/Generator/hkbGeneratorOutputUtils.h>
 #include <Common/Base/Reflection/hkClass.h>
 
+#include <algorithm>
 #include <cstring>
 #include <new>
 #include <optional>
@@ -33,7 +34,7 @@ namespace CB::feature::sequencer {
 
         constexpr const char* kClassName = "CBClipClusterGenerator";
         constexpr int         kNone      = -1;
-        constexpr ::hkUint32  kWarnedRow = 1, kWarnedBind = 2, kInScene = 4;
+        constexpr ::hkUint32  kWarnedRow = 1, kWarnedBind = 2, kInScene = 4, kGaveAnnotations = 8;
 
         namespace loc = hky::locomotion;
 
@@ -68,6 +69,22 @@ namespace CB::feature::sequencer {
                 return ToBone(mark);
             }
             return loc::Bone{};
+        }
+
+        /// @return every annotation of `clip`'s animation, every track's, as (time, text); empty while it is not bound.
+        std::vector<std::pair<float, std::string>> AnnotationsOf(const ::hkbClipGenerator& clip)
+        {
+            std::vector<std::pair<float, std::string>> out;
+            const ::hkaAnimationBinding* binding = clip.m_animationControl ? clip.m_animationControl->getAnimationBinding() : nullptr;
+            const ::hkaAnimation*        anim    = binding ? static_cast<const ::hkaAnimation*>(binding->m_animation) : nullptr;
+            if (!anim) return out;
+            for (int i = 0; i < anim->m_annotationTracks.getSize(); ++i)
+                for (int k = 0; k < anim->m_annotationTracks[i].m_annotations.getSize(); ++k) {
+                    const auto& a = anim->m_annotationTracks[i].m_annotations[k];
+                    if (const char* text = a.m_text.cString()) out.emplace_back(a.m_time, text);
+                }
+            std::sort(out.begin(), out.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+            return out;
         }
 
         void Finish(void* object)
@@ -141,7 +158,7 @@ namespace CB::feature::sequencer {
     {
         CB_ZONE(zone, "Clip cluster activate");
         m_current = kNone;
-        m_state &= ~kInScene;
+        m_state &= ~(kInScene | kGaveAnnotations);
         const RE::BShkbAnimationGraph* graph   = platform::game::GraphOf(context.m_character);
         const RE::TESObjectREFR*       ref     = RefOf(context.m_character);
         const std::string              project = graph && graph->projectName.c_str() ? graph->projectName.c_str() : "";
@@ -171,8 +188,8 @@ namespace CB::feature::sequencer {
         const char* animation = rows[row].m_animation.cString();
         if (!Bind(context.m_character, clone, animation ? animation : "")) {
             if (!(m_state & kWarnedBind))
-                LOG_WARN("[clip-cluster] '{}': project '{}' has no roster entry for '{}' - it plays nothing", NameOf(*this),
-                         project, animation ? animation : "");
+                LOG_WARN("[clip-cluster] '{}': project '{}' has no roster entry for '{}' (its folder is in no Characters\\ "
+                         "file of the project) - it plays nothing", NameOf(*this), project, animation ? animation : "");
             m_state |= kWarnedBind;
             return;
         }
@@ -199,6 +216,10 @@ namespace CB::feature::sequencer {
         if (frame.needMark)
             if (const auto mark = SampleMark(*clone, RoleOf(ref->GetFormID()))) SetMark(ref->GetFormID(), *mark);
         clone->m_playbackSpeed = frame.hold ? 0.0f : clip->m_playbackSpeed;
+        /// @note The annotations once an activation: the scene keeps them.
+        auto annotations = (m_state & kGaveAnnotations) ? std::vector<std::pair<float, std::string>>() : AnnotationsOf(*clone);
+        if (!annotations.empty()) m_state |= kGaveAnnotations;
+        SetClip(ref->GetFormID(), clone->m_localTime, annotations.empty() ? nullptr : &annotations);
     }
 
     void ClipClusterGenerator::deactivate(const ::hkbContext& context)

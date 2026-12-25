@@ -100,7 +100,7 @@ namespace CB {
         // Block the caller until Ready(). The compile gate calls this before it uses the resolver, so it
         // never compiles against a half-built Init. Returns immediately once Init has completed.
         void WaitReady() const;
-        /// @brief WaitReady, giving up after `limit`. @return Ready().
+        /// @brief WaitReady, giving up after `limit`; it closes the components too. @return Ready().
         bool WaitReadyFor(std::chrono::milliseconds limit) const;
 
         /// @brief Create an empty file at the path of every animation this launch compiles that has no file there yet,
@@ -164,8 +164,8 @@ namespace CB {
         // LOOSE .hkx binaries under Data\meshes\, found through the engine's startup loose scan
         // (actor animations resolve by crc32(path) against that scan, NOT via the on-demand Func3
         // community_behaviors_cache serve — hence loose). A path new this launch is in the scan only because
-        // PlaceNewAnimations created it first; one left empty here is removed. The
-        // clean name is rostered (folded into m_characterAnimNames at Init), so a clip binds it. Called
+        // PlaceNewAnimations created it first; one left empty here is removed. Its
+        // project's roster lists it, since rosters come from the bundles' folders (m_projectRosters), so a clip binds it. Called
         // from the warm-up; returns the count written. dataRoot is the Data folder (parent of meshes\).
         // onUnit (optional): called once per animation as it FINISHES (ok/skip/fail alike), for the
         // progress bar. Invoked from pool workers when exec is set, so it must be thread-safe — the
@@ -175,8 +175,8 @@ namespace CB {
                                           const std::function<void()>* onUnit = nullptr) const;
 
         // ── Cache reuse (skip the recompile when a prior run's cache is still wanted) ──────
-        // The warm-up recompile is a pure optimization; its OUTPUT (compiled graph files under
-        // <folderRoot>\community_behaviors_cache\ + synthesized <char>.br.hkx projects) persists on
+        // The warm-up recompile is a pure optimization; its OUTPUT (compiled graphs and the projects
+        // synthesized for them, all under Data\community_behaviors_cache\ by their vanilla paths) persists on
         // disk across runs. When bForceRegenerate is off and a completed cache is present, BR
         // can serve straight from it — no recompile.
         //   CachePresent()   — true iff MaterializeCacheToDisk's completion sentinel exists
@@ -331,8 +331,9 @@ namespace CB {
         // steer above-OAR cascade loads into BR's cache for owned children only.
         std::string QualifyChildRef(const std::string& graphKey, const std::string& childRef) const;
 
-        /// @brief A merged CHARACTER's compile stage: its project's roster in place of animationNames, then its dynamic
-        ///        and cluster clips, and its behavior reference cache-qualified.
+        /// @brief A merged CHARACTER's compile stage: its project's roster in place of animationNames, its dynamic and
+        ///        cluster clips checked against that roster (a clip it lacks is logged, never added), and its behavior
+        ///        reference cache-qualified.
         void ResolveCharacter(const std::string& key, hky::decompile::GraphEdit& edit);
         /// @brief Read one participation file into m_sharedDeclared; a file that does not parse is logged and skipped.
         void IngestParticipation(const std::string& text, const std::string& where);
@@ -345,12 +346,13 @@ namespace CB {
         std::vector<hky::compile::FolderClip> ClipsUnder(std::string_view projectRoot, std::string_view folder) const;
         /// @brief The clip cluster animations character `characterKey` plays: for every shared behavior one of its
         ///        projects takes part in, the rows those projects play in every graph the shared behavior reaches.
-        ///        The clip registration for clusters: a project registered as a participant brings its clips with it.
+        ///        Each must be in the character's roster: a participant lists the folder they sit in (the Sequencer's,
+        ///        `Common\Sequencer\Animations`) in its `Characters\` file.
         std::vector<std::string> ClusterRoster(const std::string& characterKey) const;
         /// @brief The serve keys `shared` reaches: its behavior, then every reference from there, at any depth.
         std::vector<std::string> SharedGraphsOf(const hky::compile::SharedBehavior& shared) const;
-        /// @brief The clips every CBDynamicClipGenerator of project `projectRoot` may play, so the project's characters
-        ///        roster them (a clip binds only through the roster). Built once, from every behavior a mod touches.
+        /// @brief The clips every CBDynamicClipGenerator of project `projectRoot` may play, checked against the project's
+        ///        roster (a clip binds only through it). Built once, from every behavior a mod touches.
         const std::vector<std::string>& DynamicClipRoster(const std::string& projectRoot) const;
 
         // Build the above-OAR redirect map (folderRoot -> owned characters) from m_sources and
@@ -502,6 +504,17 @@ namespace CB {
         // Mod-declared events/variables (BDI-format), unioned into each graph's data
         // at compile time. Loaded once in Init().
         SymbolInjector m_symbols;
+        /// @brief cb.declared-components' rows for components.tsv, collected while graphs compile side by side.
+        struct ComponentReport final : CB::feature::IComponentReport {
+            void Row(std::string line) override
+            {
+                std::scoped_lock guard(lock);
+                rows.push_back(std::move(line));
+            }
+            std::mutex               lock;
+            std::vector<std::string> rows;
+        };
+        mutable ComponentReport m_componentReport;
         std::mutex m_mutex;
         // Per bundle stem, the string values its units held as Havok's null marker (CB-15), summed over the graphs
         // Resolve merged; CompileAll names each bundle once. Guarded by m_mutex.

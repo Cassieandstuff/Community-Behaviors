@@ -41,6 +41,8 @@
 namespace PluginLogger {
 
     inline spdlog::logger* g_logger = nullptr;
+    /// @brief The file Init opened, for a message that tells the player where to look; empty before Init.
+    inline std::filesystem::path g_logPath;
 
     // Maximum number of old log files to keep in the debug log folder.
     inline constexpr int MAX_LOG_HISTORY = 5;
@@ -111,6 +113,7 @@ namespace PluginLogger {
                           logPath.string(), true);
         auto logger = std::make_shared<spdlog::logger>(pluginName, std::move(sink));
 
+        g_logPath = logPath;
         logger->set_level(spdlog::level::trace);
         logger->flush_on(spdlog::level::trace);
 

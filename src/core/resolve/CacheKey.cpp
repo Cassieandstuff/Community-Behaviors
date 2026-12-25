@@ -2,6 +2,8 @@
 
 #include "core/resolve/CacheKey.h"
 #include "core/debug/Settings.h"
+#include "core/resolve/ComponentMessages.h"
+#include <core/resolve/CompileSources.gen.h>   // kCompileSources (cmake/CompileSources.cmake)
 
 #include <hky/codec/resource/PathKey.h>
 #include <hky/codec/serialization/HkyArchive.h>
@@ -141,6 +143,10 @@ namespace CB::core::resolve {
                 const auto t0 = std::chrono::steady_clock::now();
                 const auto [dllName, dllValue] = CompilerLine();
                 lines.push_back({ "compiler", dllName, dllValue });
+                /// @note The sources that decide what the caches hold, hashed at build time: what the graphs, the
+                ///       animation ledger and the adsf summaries are keyed on in place of the whole DLL. Empty (a source
+                ///       the build couldn't read) is unreadable, so nothing matches it.
+                lines.push_back({ "sources", "compile sources", *kCompileSources ? std::string(kCompileSources) : std::string(kUnreadable) });
                 /// @note The schema is compiled into the DLL (the compiler line keys it too); its own hash names it here.
                 char schemaHash[17]{};
                 std::snprintf(schemaHash, sizeof(schemaHash), "%016llx",
@@ -151,6 +157,16 @@ namespace CB::core::resolve {
                 lines.push_back({ "loadorder", "loadorder.txt", FileValue(dataDir / "community_behaviors" / "loadorder.txt") });
                 lines.push_back({ "bdi", "BehaviorDataInjector",
                                   TreeContentValue(dataDir / "SKSE" / "Plugins" / "BehaviorDataInjector", false) });
+                /// @note One line per plugin that declared components (<CB-Components.h>), hashing its declarations in
+                ///       their one order: a changed, added or removed plugin misses the cache. The key is fixed once, so
+                ///       declarations close first.
+                CB::core::resolve::CloseComponents();
+                std::map<std::string, std::vector<CB::config::components::Declaration>> bySender;
+                for (const auto& d : CB::core::resolve::Components()) bySender[d.source].push_back(d);
+                for (auto& [sender, decls] : bySender) {
+                    CB::config::components::Sort(decls);
+                    lines.push_back({ "component", sender, Hex(CB::config::components::Hash(decls)) });
+                }
                 const fs::path plugins = dataDir / "community_behaviors" / "plugins";
                 std::error_code ec;
                 std::vector<fs::path> bundles;
@@ -242,9 +258,16 @@ namespace CB::core::resolve {
         return Hex(FoldLines(dataDir, { "compiler", "schema" }));
     }
 
+    std::string CompileIdentity(const fs::path& dataDir)
+    {
+        return Hex(FoldLines(dataDir, { "sources", "schema" }));
+    }
+
     std::uint64_t SharedGraphInputs(const fs::path& dataDir)
     {
-        return FoldLines(dataDir, { "compiler", "schema", "setting", "bdi" });
+        /// @note "component" too: every graph's own key seeds from this, so a changed declaration recompiles each graph
+        ///       it scopes instead of reusing the graph without it.
+        return FoldLines(dataDir, { "sources", "schema", "setting", "bdi", "component" });
     }
 
     std::uint64_t BundleFilesInput(const fs::path& dataDir, const std::function<bool(const std::string& unitKey)>& skipUnit)
@@ -310,12 +333,16 @@ namespace CB::core::resolve {
         const auto rows = hky::text::SplitLines(stored);
         if (rows.empty() || hky::text::Trim(rows[0]) != kHeader) return "no cache key (written by an older build)";
 
+        /// @note The DLL's own line is recorded but not compared: the "sources" line stands for it (CompileIdentity). A
+        ///       key written before that line existed lacks it, so it misses as "added".
         std::map<std::string, std::string> now;
-        for (const auto& l : StaticLines(dataDir)) now[l.Id()] = l.value;
+        for (const auto& l : StaticLines(dataDir))
+            if (l.kind != "compiler") now[l.Id()] = l.value;
         std::map<std::string, std::string> then;
         for (std::size_t i = 1; i < rows.size(); ++i) {
             const auto r = ParseRow(rows[i]);
             if (!r || IsOutputKind(r->kind)) continue;
+            if (r->kind == "compiler") continue;
             if (r->kind == "read") {
                 if (const std::string cur = FileValue(r->name); cur != r->value || cur == kUnreadable)
                     return "'" + r->name + "' changed";

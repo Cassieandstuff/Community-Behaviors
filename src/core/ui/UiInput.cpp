@@ -4,6 +4,7 @@
 #include "core/ui/UiInput.h"
 
 #include <core/debug/Settings.h>
+#include <platform/hooks/StandDown.h>
 
 #include <array>
 #include <mutex>
@@ -95,6 +96,7 @@ namespace CB::core::ui {
         /// @brief MASHER's taker: each press, release and typed character of a dispatch the host took from the game.
         void Translate(const masher::Event& e)
         {
+            if (platform::hooks::StoodDown()) return;
             if (e.kind == masher::Event::Kind::Char) {
                 Push({ Queued::Kind::Char, e.code, true, 0.0f });
                 return;
@@ -132,8 +134,10 @@ namespace CB::core::ui {
         }
 
         /// @invariant Settled by InstallInput before the hook can call it; never changes after.
+        /// @note Stood down, CB takes no input and runs nothing after a dispatch; MASHER's other hosts are untouched.
         void RunAfters()
         {
+            if (platform::hooks::StoodDown()) return;
             for (const After& a : Afters()) a.fn();
         }
 

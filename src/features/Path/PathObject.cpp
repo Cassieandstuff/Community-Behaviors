@@ -162,18 +162,6 @@ namespace CB::feature::path {
             return *r;
         }
 
-        /// @brief What `form` plays now, for what follows a clip.
-        lc::ClipNow Plays(std::uint32_t form)
-        {
-            namespace mo = CB::feature::controller::motion;
-            lc::ClipNow out;
-            mo::Playing p;
-            if (!mo::PlayingOf(form, p)) return out;
-            out.motion = mo::ClipMotionOf(p.clip);
-            out.clip = std::move(p.clip), out.time = p.time, out.rate = p.rate, out.traversal = p.traversal;
-            return out;
-        }
-
         bool IsPath(const ::hkReferencedObject* object)
         {
             return object && object->getClassType() == static_cast<const ::hkClass*>(platform::classes::ClassOf(kPathClassName));
@@ -246,6 +234,16 @@ namespace CB::feature::path {
         return true;
     }
 
+    bool Put(const ::hkbContext& context, std::string_view variable, ::hkReferencedObject* object)
+    {
+        const Slot slot = SlotOf(context, variable);
+        if (!slot.values) return false;
+        const ::hkReferencedObject* was = slot.values->m_variantVariableValues[slot.variant].val();
+        slot.values->m_variantVariableValues[slot.variant] = object;
+        Retire(was);
+        return true;
+    }
+
     const PathObject* Read(const ::hkbContext& context, std::string_view variable)
     {
         const Slot slot = SlotOf(context, variable);
@@ -300,7 +298,7 @@ namespace CB::feature::path {
 
     std::optional<hky::physics::Vec3> Hold(std::uint32_t form, const hky::physics::Vec3& feet, float dt)
     {
-        return Rides().Holds(form) ? Rides().Step(form, feet, dt, Plays(form)) : std::nullopt;
+        return Rides().Holds(form) ? Rides().Step(form, feet, dt, CB::feature::controller::motion::Plays(form)) : std::nullopt;
     }
 
     std::optional<float> Facing(std::uint32_t form) { return Rides().Facing(form); }
@@ -399,8 +397,12 @@ namespace CB::feature::path {
             if (m_useGoal) {
                 walk::Wish wish;
                 wish.goal = { goal, m_goalFacing }, wish.longest = m_longest, wish.breaks = m_breaks;
-                if (m_offsetIn) wish.offset = m_offsetIn->Offset();
-                else wish.offset.hand = lc::OffsetHand::None;
+                if (const attach::OffsetObject* offset = attach::AsOffset(m_offsetIn)) wish.offset = offset->Offset();
+                else {
+                    wish.offset.hand = lc::OffsetHand::None;
+                    static std::atomic<bool> told{ false };
+                    if (!told.exchange(true)) LOG_WARN("path: '{}' is given no offset, so she is sent onto the goal itself", Text(m_name));
+                }
                 rt->turn = walk::Ask(actor, wish);
             } else {
                 const auto   p = bound ? bound->Path() : nullptr;

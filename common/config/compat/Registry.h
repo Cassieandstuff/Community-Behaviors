@@ -15,8 +15,10 @@
 namespace CB::config::compat {
 
     /// @brief How bad the clash is. Note: tell the user, change nothing. Warn: tell the user, CB still works. Incompatible:
-    ///        the mod and a CB feature fight over the same thing; the actions switch that feature off.
-    enum class Severity { Note, Warn, Incompatible };
+    ///        the mod and a CB feature fight over the same thing; the actions switch that feature off. Banned: the mod
+    ///        changes what a graph is made of while the game runs (the user, 2026-12-24: graphs are composed only in the
+    ///        compiler), so CB shows a message and stands down, and the converter builds nothing.
+    enum class Severity { Note, Warn, Incompatible, Banned };
 
     /// @brief One thing CB does when a mod is found.
     struct Action {
@@ -35,6 +37,8 @@ namespace CB::config::compat {
         std::span<const std::string_view> dlls;      ///< file names in Data/SKSE/Plugins; any one present means the mod is
         Severity                          severity;
         std::span<const Action>           actions;
+        /// @brief Banned only: what to use instead, one sentence for the message box, the log and the converter.
+        std::string_view                  instead = {};
     };
 
     /// @brief What a probe found for one entry.
@@ -53,7 +57,7 @@ namespace CB::config::compat {
     /// @return The entries with at least one DLL the probe reports present, in table order.
     std::vector<Finding> Match(const Probe& present);
 
-    /// @return "note", "warn" or "incompatible".
+    /// @return "note", "warn", "incompatible" or "banned".
     std::string_view SeverityName(Severity severity);
 
 }  // namespace CB::config::compat

@@ -5,6 +5,9 @@
 #include "core/serve/AnimationDataServer.h"
 #include <hky/exec/Parallel.h>
 #include "core/discover/BundleReader.h"
+#include "core/discover/PlannedBundles.h"
+#include "core/discover/ServeKey.h"
+#include "core/serve/AnimationSummaries.h"
 #include "core/resolve/CacheKey.h"          // ReadCacheInput — OAR config.json is an input of the cached adsf
 #include "core/bootstrap/CompileGate.h"     // CB::EnsureCompiledAndArmed — lazy compile driven by the first open
 
@@ -158,20 +161,14 @@ namespace CB::core::serve {
         ServeResult r;
         r.attempted = true;
         std::error_code ec;
-        const fs::path pluginsRoot = dataDir / "community_behaviors" / "plugins";
-        const auto     order       = hky::codec::ReadLoadOrder(loadOrderIni).value_or(hky::codec::LoadOrder{});
-
-        /// @note Every bundle, lowest priority first (the master, then mods by load order): an animation is read from
-        ///       the HIGHEST bundle that carries it.
+        /// @note Every bundle, lowest priority first (the master, then mods in the Resolver's order, PlannedBundles): an
+        ///       animation is read from the HIGHEST bundle that carries it, and a bundle the graphs leave out is left out here.
         std::vector<std::pair<int, BundleReader>> bundles;
-        if (fs::is_directory(pluginsRoot, ec))
-            for (fs::directory_iterator bi(pluginsRoot, ec), bend; !ec && bi != bend; bi.increment(ec)) {
-                if (!HasExt(bi->path().filename().string(), ".hky")) continue;
-                const std::string stem = PathKey(bi->path().stem().string());
-                auto rd = BundleReader::Open(bi->path());
-                if (!rd) { LOG_WARN("AnimData: cannot read bundle '{}' — skipped.", bi->path().string()); continue; }
-                bundles.emplace_back(stem == "skyrim" ? -1 : order.Rank(stem), std::move(*rd));
-            }
+        for (core::discover::PlannedBundle& b : core::discover::PlannedBundles(dataDir, loadOrderIni)) {
+            BundleReader* rd = b.Reader();
+            if (!rd) { LOG_WARN("AnimData: cannot read bundle '{}' — skipped.", b.path.string()); continue; }
+            bundles.emplace_back(b.stem == "skyrim" ? -1 : b.rank, std::move(*rd));
+        }
         std::stable_sort(bundles.begin(), bundles.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
         if (bundles.empty() || bundles.front().first != -1) {
             r.error = "no Skyrim.hky master (its project index is the adsf's project list)";
@@ -191,12 +188,21 @@ namespace CB::core::serve {
         /// @note Animations are parsed once, in parallel (gigabytes of keyframe YAML; the engine's adsf open waits on
         ///       this), each with its actor motion resolved — its record, or extracted from a folded root.
         std::unordered_map<std::string, std::optional<hky::anim::AnimationDef>> anims;
-        const auto parse = [](const std::string& text, const std::string& path) -> std::optional<hky::anim::AnimationDef> {
+        /// @note What the projection needs of an animation whose text is unchanged comes from the last launch's summaries
+        ///       (AnimationSummaries): a cold start then parses only the animations that changed.
+        /// @warning A kept AnimationDef holds five fields alone (AnimationSummaries.h): reading another one here or in the
+        ///       projection means adding it there first.
+        const fs::path     summariesPath = dataDir / discover::kConsolidatedCacheDir / discover::kAnimationSummariesFile;
+        AnimationSummaries summaries;
+        summaries.Load(summariesPath, resolve::CompileIdentity(dataDir));
+        const auto parse = [&summaries](const std::string& text, const std::string& path) -> std::optional<hky::anim::AnimationDef> {
+            if (auto kept = summaries.Find(path, text)) return kept;
             try {
                 auto def = hky::anim::AnimationYamlLoader::LoadFromString(text, path);
                 /// @note A motionMatching clip is never projected (AnimDataProjection), so its motion is not extracted.
                 if (def.motionTarget != hky::anim::AnimationDef::MotionTarget::MotionMatching)
                     def.motion = hky::anim::ResolveRootMotion(def);
+                summaries.Keep(path, text, def);
                 return def;
             } catch (const std::exception& e) {
                 LOG_WARN("AnimData: animation '{}' unreadable: {}", path, e.what());
@@ -304,6 +310,10 @@ namespace CB::core::serve {
         }
         r.ok             = true;
         r.cachePath      = cachePath.string();
+        if (std::string serr; !summaries.Save(summariesPath, serr))
+            LOG_WARN("AnimData: the animation summaries weren't kept ({}): the next projection reads every animation again.", serr);
+        LOG_INFO("AnimData: {} of {} animation(s) came from the kept summaries, {} were read.", summaries.Hits(), anims.size(),
+                 anims.size() - std::min(anims.size(), summaries.Hits()));
         const auto ms = [](auto a, auto b) { return std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count(); };
         LOG_INFO("AnimData: projected {} anim project(s) — {} clip(s), {} motion(s), {} animation(s) — from {} bundle(s) in "
                  "{} ms; wrote {}.", st.projects, st.clips, st.motions, anims.size(), bundles.size(), ms(t0, t1), r.cachePath);

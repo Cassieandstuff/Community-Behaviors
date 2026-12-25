@@ -3,13 +3,12 @@
 #include "CharItemReach.h"
 
 #include "CharDebugHud.h"
+#include "CharFooted.h"
 #include "CharGraph.h"
 #include "CharHands.h"
 #include "CharHeldItem.h"
 #include "CharMotionMatching.h"
 #include "CharMovementModel.h"
-#include "CharRail.h"
-#include "CharThrough.h"
 
 #include "features/Path/PathWalk.h"
 
@@ -65,7 +64,8 @@ namespace CB::feature::controller::itemreach {
         constexpr float kWalkedOff = 30.0f;
 
         /// @brief Seconds within which the pickup clip must be playing (its hand track read), else the graph has none and the hand goes alone.
-        constexpr double kPoseIn = 0.35;
+        /// @note  Three graph updates of it go to the events on the way: she has arrived, she is held, the clip starts.
+        constexpr double kPoseIn = 0.45;
         /// @brief Seconds after which a clip that never says it touched is done with: the latest touch is at 0.85.
         constexpr double kPoseMost = 1.3;
         /// @brief Seconds from the touch to the clip's end, and to setting off for the next item instead.
@@ -81,7 +81,7 @@ namespace CB::feature::controller::itemreach {
         constexpr double kSheathes = 1.5;
         /// @brief Seconds what she took stays in her hand at the most: the clips say when it is stowed, 0.9 to 1 after the touch.
         constexpr double kHolds = 1.3;
-        /// @brief Seconds an item out of her reach waits for her to come down, or through what she is climbing, before it is taken from there.
+        /// @brief Seconds an item waits for her to come down from a jump, or off a move, before it is taken from there.
         constexpr double kLands = 2.0;
         /// @brief Seconds the graph needs between one pickup's end and the next one's start: a state does not go over into itself.
         constexpr double kBetween = 0.15;
@@ -246,29 +246,11 @@ namespace CB::feature::controller::itemreach {
             return since;
         }
 
-        /// @brief The player's shoulders, arm lengths and hands. False without her third-person skeleton.
+        /// @brief Body for the player, her weapons on their way back counting as away: she goes to the item meanwhile (Ready waits for the hand itself).
         bool BodyOf(RE::PlayerCharacter& player, lc::ReachBody& out)
         {
-            RE::NiAVObject* root = player.Get3D(false);
-            if (!root) return false;
-            static const RE::BSFixedString kBones[2][3] = {
-                { "NPC L UpperArm [LUar]", "NPC L Forearm [LLar]", "NPC L Hand [LHnd]" },
-                { "NPC R UpperArm [RUar]", "NPC R Forearm [RLar]", "NPC R Hand [RHnd]" },
-            };
-            for (std::size_t h = 0; h < 2; ++h) {
-                const RE::NiAVObject* upper = root->GetObjectByName(kBones[h][0]);
-                const RE::NiAVObject* fore  = root->GetObjectByName(kBones[h][1]);
-                const RE::NiAVObject* hand  = root->GetObjectByName(kBones[h][2]);
-                if (!upper || !fore || !hand) return false;
-                out.shoulder[h] = V(upper->world.translate);
-                out.arm[h]      = (fore->world.translate - upper->world.translate).Length() + (hand->world.translate - fore->world.translate).Length() +
-                             kPalm * hand->world.scale;
-            }
-            out.feet   = V(player.GetPosition());
-            out.facing = player.GetAngleZ();
-            /// @note Weapons on their way back count as away: she goes to the item meanwhile (Ready waits for the hand itself).
-            out.free   = FreeHands(player, Drawn(player) && !Puts());
-            out.top    = out.feet.z + player.GetHeight();
+            if (!Body(player, out)) return false;
+            if (Puts()) out.free = FreeHands(player, false);
             return true;
         }
 
@@ -307,6 +289,9 @@ namespace CB::feature::controller::itemreach {
 
         /// @brief The phase, for who only wants to know whether there is anything to do.
         std::atomic<Phase> g_phase{ Phase::Idle };
+        /// @brief Whether a pickup had her or an arm at the end of the last Tick (Claims).
+        /// @note  The phase is in it too: it goes Idle a moment before the hand it leaves on its way is stated.
+        std::atomic<bool> g_claims{ false };
 
         /// @brief The presses not taken yet, the first one in hand. Main thread only.
         struct Queue {
@@ -354,6 +339,7 @@ namespace CB::feature::controller::itemreach {
             };
             std::mutex         lock;
             std::array<Aim, 2> hand;
+            bool               yields = false;   ///< a move or a hold has her: a hand it wants more is its own
         };
 
         /// @brief What is queued, for the game's pick to leave out: written by Tick, read where the game picks.
@@ -439,6 +425,13 @@ namespace CB::feature::controller::itemreach {
             return true;
         }
 
+        /// @brief Since when something but her feet has had her (OffFeet), as Tick saw it.
+        std::optional<double>& OffSince()
+        {
+            static std::optional<double> at;
+            return at;
+        }
+
         /// @return nullptr when a press on `ref` sends her to it, `look` then saying how it lies; else why it is taken at once (a literal).
         const char* WhyAtOnce(RE::PlayerCharacter& player, RE::TESObjectREFR& ref, Look& look)
         {
@@ -446,6 +439,8 @@ namespace CB::feature::controller::itemreach {
             if (player.IsOnMount()) return "on a horse";
             if (player.AsActorState()->IsSwimming()) return "swimming";
             if (player.IsInCombat()) return "in combat";
+            /// @note A vault is over in a moment and waited for (Begin). On a hold there is no pickup to play: it'd take a hand off it.
+            if (const auto& off = OffSince(); off && Now() - *off >= kLands) return "climbing";
             Selection& sel = Sel();
             if (!LookAt(player, ref, sel.ref == ref.GetHandle() ? sel.hand : lc::Hand::None, look)) return "not an item, or not loaded";
             return nullptr;
@@ -456,7 +451,7 @@ namespace CB::feature::controller::itemreach {
         {
             move::Snapshot snap;
             if (!move::Current(snap)) return "CB does not move her now";
-            if (rail::Keeps() || through::Busy() || player.IsInMidair()) return "she is not on open ground";
+            if (player.IsInMidair()) return "she is not on open ground";
             if (player.AsActorState()->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) return "sitting";
             return nullptr;
         }
@@ -478,6 +473,9 @@ namespace CB::feature::controller::itemreach {
         void SetPhase(Phase p, double now)
         {
             Q().since = now;
+            /// @note Taken, or dropped: her graph lets go of her (CB_Attach). The clip has its own end (EndPose).
+            if (g_phase.load(std::memory_order_acquire) == Phase::Reaches && (p == Phase::Idle || p == Phase::Rises))
+                if (auto* player = RE::PlayerCharacter::GetSingleton()) platform::physics::GameGraph(player).SendEvent("Interact:Done");
             if (p == Phase::Idle) Q().last = lc::Hand::None, Puts().reset();
             if (p == Phase::Idle) walk::End();
             else if (p == Phase::Rises) walk::Begin(), walk::Rest();
@@ -512,7 +510,7 @@ namespace CB::feature::controller::itemreach {
             const double     gone   = now - std::exchange(last, now);
             if (gone <= kPause) return;
             for (double* at : { &Q().since, &Pending().startedAt, &Back().at0, &Stows()[0].at, &Stows()[1].at }) *at = (std::min)(*at + gone, now);
-            for (std::optional<double>* at : { &Q().waits, &Puts() })
+            for (std::optional<double>* at : { &Q().waits, &Puts(), &OffSince() })
                 if (*at) **at = (std::min)(**at + gone, now);
             helditem::Skip(gone);
         }
@@ -677,8 +675,10 @@ namespace CB::feature::controller::itemreach {
 
         /// @brief The hand goes out, with the pickup for the item's height when the graph has one.
         /// @param on   The place on the item.
+        /// @param led  Her graph walked her here, and says itself that she has arrived; else it is said for it. Either way it is the graph that
+        ///             starts the clip: Interact:Arrived has CB_Attach hold her, and that raises TR_PickUp.
         /// @param fake It is out of her reach: the clip plays all the same, and the item is in her hand at the touch.
-        void StartReach(RE::PlayerCharacter& player, RE::ObjectRefHandle item, lc::Hand hand, const ph::Vec3& on, double now, bool fake = false)
+        void StartReach(RE::PlayerCharacter& player, RE::ObjectRefHandle item, lc::Hand hand, const ph::Vec3& on, double now, bool led, bool fake = false)
         {
             const ph::Vec3 feet     = V(player.GetPosition());
             const bool     sneaking = player.AsActorState()->IsSneaking();
@@ -689,10 +689,13 @@ namespace CB::feature::controller::itemreach {
             /// @note Of a faked one only the way up or down counts, so it is one there is a clip for, sneaking too.
             if (fake) r.high = lc::TouchAt(sneaking ? (std::min)(r.high, kSneakMost) : r.high).high;
             r.at = fake ? ClipPalm(player, r.high, hand) : on;
+            /// @note With no clip to play the graph is not told at all: she is held as she is, by the walk.
             if (!(sneaking && r.high > kSneakMost)) {
                 /// @note Before the event: the state's first search reads them.
-                if (SetGraphInt(&player, "PU_Hand", static_cast<std::int32_t>(hand)) && SetGraphFloat(&player, "PU_Height", r.high))
-                    r.posed = platform::physics::GameGraph(&player).SendEvent("TR_PickUp");
+                if (SetGraphInt(&player, "PU_Hand", static_cast<std::int32_t>(hand)) && SetGraphFloat(&player, "PU_Height", r.high)) {
+                    if (led) walk::Arrive();
+                    r.posed = led || platform::physics::GameGraph(&player).SendEvent("Interact:Arrived");
+                }
             }
             SetPhase(Phase::Reaches, now);
             Note("reaching");
@@ -704,8 +707,8 @@ namespace CB::feature::controller::itemreach {
         void FromHere(RE::PlayerCharacter& player, RE::ObjectRefHandle item, const Look& look, const char* why, double now)
         {
             lc::Hand hand = NextHand(look.body);
-            /// @note On a rail, in a climb or in the air she does not turn to it, so there it is the item's side that says, not whose turn it is.
-            if (hand == lc::Hand::None || rail::Keeps() || through::Busy() || player.IsInMidair()) hand = look.pick.hand != lc::Hand::None ? look.pick.hand : look.from;
+            /// @note In the air she does not turn to it, so there it is the item's side that says, not whose turn it is.
+            if (hand == lc::Hand::None || player.IsInMidair()) hand = look.pick.hand != lc::Hand::None ? look.pick.hand : look.from;
             if (!look.body.free[static_cast<std::size_t>(hand)]) hand = Other(hand);
             const bool  fake = lc::CannotReach(look.body, look.pick, look.at) != nullptr;
             const float dx = look.at.x - look.body.feet.x, dy = look.at.y - look.body.feet.y;
@@ -722,7 +725,9 @@ namespace CB::feature::controller::itemreach {
             static int lines = 0;
             if (lines++ < 200) LOG_INFO("item reach: so from where she is, {:.0f} off and {:.0f} up{}", std::hypot(dx, dy), look.at.z - look.body.feet.z,
                                         fake ? ": out of reach, it comes to her hand" : "");
-            StartReach(player, item, hand, look.at, now, fake);
+            /// @note After Go(false): with its walk still on, the graph would look for a way to it again.
+            SetGraphPoint(&player, "IN_Target", { look.at.x, look.at.y, look.at.z });
+            StartReach(player, item, hand, look.at, now, false, fake);
         }
 
         /// @brief Sets about the first item in the queue: goes to it, or takes it from where she is. Only where there is no pickup to play (combat, a
@@ -736,13 +741,18 @@ namespace CB::feature::controller::itemreach {
                 Look                                   look;
                 const char*                            why = ref ? WhyAtOnce(player, *ref, look) : "gone before her hand came";
                 if (!why) {
+                    /// @note Pressed on a move: once it is over she goes to it. Weapons stay where they are till then.
+                    if (OffFeet()) {
+                        if (!q.waits) q.waits = now;
+                        return SetPhase(Phase::Rises, now);
+                    }
                     if (PutAway(player, now)) LookAt(player, *ref, lc::Hand::None, look);
                     const char*    stays = WhyStays(player);
                     const lc::Hand turn  = NextHand(look.body);
                     q.asks               = 0;
                     if (!stays) return q.waits.reset(), Ask(player, look, turn != lc::Hand::None ? turn : look.pick.hand, now);
-                    /// @note A jump or a climb is over in a moment, and she can go to it then: Rises comes back here each frame.
-                    if ((through::Busy() || player.IsInMidair()) && lc::CannotReach(look.body, look.pick, look.at)) {
+                    /// @note A jump is over in a moment, and she can go to it then: Rises comes back here each frame.
+                    if (player.IsInMidair() && lc::CannotReach(look.body, look.pick, look.at)) {
                         if (!q.waits) q.waits = now;
                         if (now - *q.waits < kLands) return SetPhase(Phase::Rises, now);
                     }
@@ -871,6 +881,7 @@ namespace CB::feature::controller::itemreach {
             const char* stop   = player.IsInCombat()                 ? "combat" :
                                  camera && camera->IsInFirstPerson() ? "first person" :
                                  led.broke                           ? "the stick broke it off" :
+                                 OffFeet() && !Q().waits             ? "she climbs" :   ///< a move of her own, as the stick; what waits was pressed on one
                                                                        nullptr;
             if (stop) return Drop(player, stop);
             if (!Drawn(player)) Puts().reset();
@@ -899,12 +910,13 @@ namespace CB::feature::controller::itemreach {
                 if (!ref || !LookAt(player, *ref, to.hand, look)) return at("gone before her hand came");
                 const ph::Vec3 lies = Middle(look);
                 if (std::hypot(lies.x - q.lay.x, lies.y - q.lay.y, lies.z - q.lay.z) > kMoved && q.asks < kAsks) return Ask(player, look, to.hand, now);
+                if (to.hand == lc::Hand::None) return here("her graph gave no hand for it");
                 if (!look.body.free[static_cast<std::size_t>(to.hand)]) return here("that hand is full now");
                 if (led.there) {
                     if (!Ready(player, to.hand, now)) break;
                     lc::ReachBody body = look.body;
                     const ph::Vec3 place = look.handle.fixed ? look.handle.at : lc::NearestOn(look.handle.box, body.shoulder[static_cast<std::size_t>(to.hand)]);
-                    StartReach(player, item, to.hand, place, now);
+                    StartReach(player, item, to.hand, place, now, true);
                 } else if (led.at != At::Goes) here(led.at == At::Fails ? led.why : "her graph let her go");
                 else if (t > kWalkMost) here("too long on the way");
                 break;
@@ -951,13 +963,20 @@ namespace CB::feature::controller::itemreach {
         {
             const Reach&                r = Pending();
             const Return&               b = Back();
+            /// @brief Seconds in which a hand still on its way with what it took is given up to a move or a hold.
+            constexpr double kYields = 0.12;
             std::array<HandOut::Aim, 2> aim{ Behind(player, 0, now), Behind(player, 1, now) };
             if (b.hand != lc::Hand::None)
                 if (const float weight = Lingers(b.hand, now); weight > 0.0f) aim[static_cast<std::size_t>(b.hand)] = { b.at, weight };
             if (r.active) aim[static_cast<std::size_t>(r.hand)] = { r.at, Outward(r, now) };
+            const auto& off = OffSince();
+            if (off)
+                for (auto& a : aim) a.weight *= 1.0f - Ease((now - *off) / kYields);
+            g_claims.store(g_phase.load(std::memory_order_acquire) != Phase::Idle || r.active || Stows()[0].on || Stows()[1].on || Lingers(b.hand, now) > 0.0f,
+                           std::memory_order_release);
             HandOut&         o = Out();
             std::scoped_lock lock(o.lock);
-            o.hand = aim;
+            o.hand = aim, o.yields = off.has_value();
         }
 
         /// @note Main thread, once a game frame, after the input dispatch: the player's update, where the game (and BTPS) pick,
@@ -970,6 +989,8 @@ namespace CB::feature::controller::itemreach {
             if (!player || !ui || !pick || ui->GameIsPaused()) return;
             const double now = Now();
             SkipPause(now);
+            if (!OffFeet()) OffSince().reset();
+            else if (!OffSince()) OffSince() = now;
             Drive(*player, now);
             helditem::Tick(now);
             PublishHand(*player, now);
@@ -1052,14 +1073,40 @@ namespace CB::feature::controller::itemreach {
         return phase == Phase::Frees || phase == Phase::Reaches || phase == Phase::Rises;
     }
 
+    bool Body(RE::Actor& actor, hky::locomotion::ReachBody& out)
+    {
+        RE::NiAVObject* root = actor.Get3D(false);
+        if (!root) return false;
+        static const RE::BSFixedString kBones[2][3] = {
+            { "NPC L UpperArm [LUar]", "NPC L Forearm [LLar]", "NPC L Hand [LHnd]" },
+            { "NPC R UpperArm [RUar]", "NPC R Forearm [RLar]", "NPC R Hand [RHnd]" },
+        };
+        for (std::size_t h = 0; h < 2; ++h) {
+            const RE::NiAVObject* upper = root->GetObjectByName(kBones[h][0]);
+            const RE::NiAVObject* fore  = root->GetObjectByName(kBones[h][1]);
+            const RE::NiAVObject* hand  = root->GetObjectByName(kBones[h][2]);
+            if (!upper || !fore || !hand) return false;
+            out.shoulder[h] = V(upper->world.translate);
+            out.arm[h]      = (fore->world.translate - upper->world.translate).Length() + (hand->world.translate - fore->world.translate).Length() +
+                         kPalm * hand->world.scale;
+        }
+        out.feet   = V(actor.GetPosition());
+        out.facing = actor.GetAngleZ();
+        out.free   = FreeHands(actor, Drawn(actor));
+        out.top    = out.feet.z + actor.GetHeight();
+        return true;
+    }
+
+    bool Claims() { return g_phase.load(std::memory_order_acquire) != Phase::Idle || g_claims.load(std::memory_order_acquire); }
+
     void Hands(std::array<hky::locomotion::HandAnswer, 2>& hand)
     {
         HandOut&         o = Out();
         std::scoped_lock lock(o.lock);
         for (std::size_t i = 0; i < 2; ++i) {
             const HandOut::Aim& aim = o.hand[i];
-            if (aim.weight <= 0.0f) continue;
             hky::locomotion::HandAnswer& h = hand[i];
+            if (aim.weight <= 0.0f || (o.yields && h.weight > aim.weight)) continue;
             h.weight = aim.weight, h.at = aim.at, h.normal = { 0.0f, 0.0f, 1.0f }, h.kind = lc::HoldKind::Top, h.held = true;
         }
     }

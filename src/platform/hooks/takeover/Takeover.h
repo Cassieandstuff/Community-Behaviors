@@ -61,4 +61,15 @@ namespace CB::platform::hooks {
     /// @pre Called at kDataLoaded, once every plugin has installed its hooks.
     void RecheckTakeover();
 
+    /// @brief Hands every replaced function back to vanilla, for CB's stand-down (core/bootstrap/Compat.h).
+    /// @note  An entry that still holds CB's jump gets vanilla's bytes back. One another plugin's entry detour sits on keeps
+    ///        that detour, which reaches CB's matched body; the chains pass through when stood down, so that body runs
+    ///        with no subscriber, as vanilla does.
+    /// @return how many functions stay behind another plugin's detour (CB's matched body runs them).
+    std::size_t HandBackTakeover();
+
+    /// @return one line per replaced function another plugin patched after the takeover installed: its name, and where
+    ///         the patch sits and what it reaches ("OpenAnimationReplacer.dll+0x1234"). For a stand-down's snapshot.
+    std::vector<std::string> ForeignPatches();
+
 }  // namespace CB::platform::hooks

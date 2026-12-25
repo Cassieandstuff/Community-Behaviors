@@ -43,7 +43,8 @@ namespace CB::feature::controller::hang {
     bool Reached(const Hull& hull, const hky::physics::Vec3& velocity, float left, float dt);
     /// @brief Falling, past a hold of our own tiles' (step 4c) higher than where she left the ground (`from`, units): her hands have it, and the
     ///        hang begins. Whatever she was doing in the air.
-    bool Grab(const Hull& hull, const hky::physics::Vec3& velocity, float from, float dt);
+    /// @param leftEdge she walked or jumped off ground at `from` (not launched: a let-go, a throw), so the careful catch of the edge she left may run.
+    bool Grab(const Hull& hull, const hky::physics::Vec3& velocity, float from, float dt, bool leftEdge = true);
     /// @brief Careful down from a top (the user's, 2026-12-20; traversal-hfw.md P1.6): she has just walked off an edge with the careful
     ///        trigger held where the arc off it lands far under it (HangsOver). Sends the graph a Down step: its warp carries her from the top
     ///        to hang from that edge (DownStep). @return whether she goes down by it; else she falls, and Grab may catch the edge
@@ -55,9 +56,12 @@ namespace CB::feature::controller::hang {
     Downs DownStep(const Hull& hull, bool follows);
     /// @brief How many times Jump has been pressed, every device as mapped, the air included (where the game asks for none).
     std::uint32_t JumpPresses();
+    /// @brief How many times Sneak has been pressed, as JumpPresses counts Jump.
+    std::uint32_t SneakPresses();
     /// @brief One step of hanging. `velocity` (units/s) carries her; `leap` is set with HangMove::Leap.
     hky::locomotion::HangMove Step(const Hull& hull, float dt, hky::physics::Vec3& velocity, rail::Leap& leap);
-    void Leave(const char* why);
+    /// @param letGo she let go of it (Sneak): Grab leaves that hold alone for kLetGoFor, so the next falling step doesn't catch it again.
+    void Leave(const char* why, bool letGo = false);
     /// @brief Her climb up, or reach by hand, through the graph (traversal-hfw.md P1.6): what `move`, the coded hang's, becomes while the
     ///        step sent for it runs. `follows`: the graph's warp carries her this step. While it does she climbs (a reach goes on as the
     ///        coded hang has it); once it has landed her she stands (a reach: she hangs there); a step the graph never took leaves the coded

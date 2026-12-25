@@ -5,6 +5,7 @@
 #include <platform/hooks/registry/SchemaIdentity.gen.h>
 #include <platform/hooks/takeover/Takeover.h>
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -69,8 +70,10 @@ namespace CB::platform::hooks {
                     return true;
                 }
                 *original = reinterpret_cast<void*>(*cell);
-                *cell     = reinterpret_cast<std::uintptr_t>(detour);
-                how       = "the takeover's cell";
+                /// @note The fence keeps the original's store before the cell's; a cell isn't aligned, so no atomic_ref.
+                std::atomic_thread_fence(std::memory_order_release);
+                *cell = reinterpret_cast<std::uintptr_t>(detour);
+                how   = "the takeover's cell";
                 return true;
             }
             const engine::Symbol& s = Identity<F>::symbol;

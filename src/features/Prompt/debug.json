@@ -1,0 +1,7 @@
+{
+  "entries": [
+    { "id": "tools.prompt", "group": "Tools", "kind": "tool", "default": true,
+      "label": "timed button on a dragon's head",
+      "help": "While she is on a dragon, asks for the shout button on its head again and again: 4 s, then 2.5 s, then 1.5 s, 2 s apart. Writes pressed or missed to the log. The shout itself isn't cast while the button is up. Needs TrueHUD to be seen. On for this round of testing, and back to off before a release." }
+  ]
+}

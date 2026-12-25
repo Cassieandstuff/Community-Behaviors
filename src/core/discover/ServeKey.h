@@ -47,6 +47,9 @@ namespace CB::core::discover {
     ///        vanilla's single-file style (hky::anim::WriteMmCache), never read by the engine.
     /// @note  Its first line versions it (hky::anim::kMmCacheFormat), so a layout change keeps the name.
     inline constexpr const char* kMotionMatchingCacheFile = "motionmatchingdatasinglefile.txt";
+    /// @brief What the adsf projection keeps of each animation between launches (core/serve/AnimationSummaries.h), in the
+    ///        consolidated cache folder.
+    inline constexpr const char* kAnimationSummariesFile = "animationsummaries.bin";
 
     // A behavior/character serve key is "<folderRoot>/<subdir>/…/<file>.hkx" where folderRoot
     // is the actor's PROJECT folder root (dirname of the .hkx project the engine loads — every

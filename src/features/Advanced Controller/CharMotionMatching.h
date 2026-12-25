@@ -2,6 +2,7 @@
 
 #include "CharFacing.h"
 
+#include <hky/locomotion/ClipTravel.h>
 #include <hky/locomotion/Warp.h>
 #include <hky/locomotion/BodyTurn.h>
 #include <hky/locomotion/Footfalls.h>
@@ -127,6 +128,11 @@ namespace CB::feature::controller::motion {
     /// @note  Thread-safe.
     bool PlayingOf(RE::FormID actor, Playing& out, double within = 0.25);
 
+    /// @brief PlayingOf as HKY's warp and path take it. No clip in it: none shown lately.
+    /// @param withMotion fill in its root motion too (ClipMotionOf): the first ask for a clip measures it on the asking thread
+    /// @note  Thread-safe.
+    hky::locomotion::ClipNow Plays(RE::FormID actor, bool withMotion = true);
+
     /// @brief What the player's node plays now, for her footfalls (locomotion::NextFootfalls): the clip's feet, where in it she is, its rate.
     /// @return false with no clip playing, none lately (the graph is elsewhere), or one whose feet were not measured
     /// @note  Thread-safe. The feet are the database's, which is never freed.
@@ -147,13 +153,13 @@ namespace CB::feature::controller::motion {
     /// @return false as ContactsOf, or where nobody predicts its path
     bool BodyAskOf(RE::FormID actor, hky::locomotion::BodyAsk& out);
 
-    /// @brief How steep `actor`'s predicted way is, and where in its stride the clip is that plays (features/Slope Layer).
+    /// @brief How steep `actor`'s predicted way is, and where in its stride the clip is that plays (CBWorldSensorModifier reads the first for stairs).
     /// @return false as BodyAskOf; in the air and sneaking as well
     bool SlopeAskOf(RE::FormID actor, hky::locomotion::SlopeAsk& out);
-    /// @brief One stride of the clip `animationName`, the bones a slope changes (locomotion::MeasureStride), from its animation unit.
-    /// @return none when CB ships no unit for it, it has no strides, or the load order is not read yet
+    /// @brief The clip `animationName` (as a clip generator names it), from its animation unit.
+    /// @return none when CB ships no unit for it or the load order is not read yet
     /// @note  Thread-safe, and slow, as RootPathOf.
-    hky::locomotion::StrideShape StrideShapeOf(const std::string& animationName);
+    std::optional<hky::anim::AnimationDef> AnimationOf(const std::string& animationName);
 
     /// @brief The player's motion matching state for a diagnostic line: the clip, its database and frame playing, the
     ///        dead blend's time left and the seconds since the last switch.

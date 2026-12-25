@@ -32,6 +32,9 @@ namespace CB::feature::controller {
         CameraRulesMicros,    ///< of which the camera rules' step (their conditions evaluated)
         CameraLockMicros,     ///< of which the target lock's step (the combatants ranked)
         CameraNodeMicros,     ///< of which the camera root's NiNode update
+        PredictStill,         ///< predictions that cast nothing ahead: she neither moves nor asks to, on ground that holds
+        PredictFlat,          ///< NPC predictions that cast nothing ahead for distance (CharPredictor: fNpcPredictFlat)
+        PredictThreadSeconds, ///< each thread counts once for every wall-clock second it predicted in
         kCount
     };
 

@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "combat.held-strike",
+      "group": "Combat",
+      "kind": "experiment",
+      "default": false,
+      "owner": "combat",
+      "label": "Our own strike while she holds on",
+      "help": "While she hangs or rides a dragon with a one-handed weapon out, the attack button sends our own attack to her graph in place of the game's. Needs the Combat bundle: without it the game's attack goes, as when this is off. Can be switched while playing.",
+      "a": "our strike: the pose search picks the clip and her left hand keeps its hold",
+      "b": "the game's own attack, as it works today",
+      "look": "On a dragon, attack a few times with each. Does she stay on with her left hand, does the swing look right, does the dragon lose health? The log has a line for each: 'held strike:' for ours, 'dragon: strike:' for every hit either way."
+    }
+  ]
+}
