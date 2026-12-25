@@ -43,7 +43,8 @@ namespace CB::feature::controller::hang {
     bool Reached(const Hull& hull, const hky::physics::Vec3& velocity, float left, float dt);
     /// @brief Falling, past a hold of our own tiles' (step 4c) higher than where she left the ground (`from`, units): her hands have it, and the
     ///        hang begins. Whatever she was doing in the air.
-    bool Grab(const Hull& hull, const hky::physics::Vec3& velocity, float from, float dt);
+    /// @param leftEdge she walked or jumped off ground at `from` (not launched: a let-go, a throw), so the careful catch of the edge she left may run.
+    bool Grab(const Hull& hull, const hky::physics::Vec3& velocity, float from, float dt, bool leftEdge = true);
     /// @brief Careful down from a top (the user's, 2026-12-20; traversal-hfw.md P1.6): she has just walked off an edge with the careful
     ///        trigger held where the arc off it lands far under it (HangsOver). Sends the graph a Down step: its warp carries her from the top
     ///        to hang from that edge (DownStep). @return whether she goes down by it; else she falls, and Grab may catch the edge

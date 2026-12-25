@@ -1200,7 +1200,8 @@ namespace CB::feature {
             if (t.mode == Mode::Airborne && !t.hanging && !(t.leaping && t.leapHold) &&
                 (t.entry == AirEntry::Jumped || t.entry == AirEntry::Launched || t.entry == AirEntry::WalkedOff)) {
                 const ::hkVector4 v = c.m_outVelocity;
-                if (ch::hang::Grab(hull, { v(0) * kGameUnitsPerHavok, v(1) * kGameUnitsPerHavok, v(2) * kGameUnitsPerHavok }, t.launchHeight, dt)) {
+                if (ch::hang::Grab(hull, { v(0) * kGameUnitsPerHavok, v(1) * kGameUnitsPerHavok, v(2) * kGameUnitsPerHavok }, t.launchHeight, dt,
+                                    t.entry != AirEntry::Launched)) {
                     t.hanging = true, t.leaping = t.leapHold = false;
                     /// @note A hold caught on the way down ends the step she fell by (a let go, a drop): it lands here, not on the ground.
                     if (std::exchange(t.leapSent, false))

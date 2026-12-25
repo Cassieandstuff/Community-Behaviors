@@ -831,7 +831,7 @@ namespace CB::feature::controller::hang {
     std::uint32_t JumpPresses() { return Presses::Get().Jumps(); }
     std::uint32_t SneakPresses() { return Presses::Get().Sneaks(); }
 
-    bool Grab(const Hull& hull, const ph::Vec3& velocity, float from, float dt)
+    bool Grab(const Hull& hull, const ph::Vec3& velocity, float from, float dt, bool leftEdge)
     {
         /// @brief How far off where she would hang from it she may be: an arm's play; and how much over where she left the ground a lip has to
         ///        be (units): the edge she walked or leapt off is not caught again.
@@ -861,7 +861,9 @@ namespace CB::feature::controller::hang {
             if (fresh && std::hypot(p.at.x - s.fromLip.at.x, p.at.y - s.fromLip.at.y) < kLetGoNear && std::fabs(p.at.z - s.fromLip.at.z) < kLetGoHeight) return;
             if (std::fabs(p.at.z - from) < kOver) {
                 const float outward = (feet.x - p.at.x) * p.nx + (feet.y - p.at.y) * p.ny;
-                if (!down || back || outward <= 0.0f || outward > kEdgeReach || feet.z > p.at.z - kEdgeUnder) return;
+                /// @note Only off an edge she walked or jumped off: launched (after a let-go), `from` is no edge she just left, and the
+                ///       edge's catch, with no limit under it, would pull her back up to the hold she let go of (the review).
+                if (!leftEdge || !down || back || outward <= 0.0f || outward > kEdgeReach || feet.z > p.at.z - kEdgeUnder) return;
                 if (!lc::HangsOver(lc::FallUnder(known->field, p, std::hypot(velocity.x, velocity.y), rail::Launch().fallGravity))) return;
                 best = &p, back = true;
                 return;
