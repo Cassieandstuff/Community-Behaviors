@@ -62,6 +62,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -327,6 +328,17 @@ namespace CB::feature {
             return ea::MeasureMmClip(name, path, *text, fp, needs.rig, needs.schemas);
         }
 
+        /// @brief Says once of each clip without a root track that it was measured as standing still. Right for a rider's or an arm's clip; one that should
+        ///        carry her has lost its track.
+        void TellStill(const ea::MmCachedClip& clip)
+        {
+            if (clip.hasRoot) return;
+            static std::mutex            lock;
+            static std::set<std::string> told;
+            std::scoped_lock             held(lock);
+            if (told.insert(clip.name).second) LOG_WARN("motion matching: '{}' has no root track - measured as standing still", clip.name);
+        }
+
         /// @brief Every database asked for, by the selector it was built from (DatabaseSpec::Key).
         /// @note  A node asks with what it loaded, so its database is the one its own graph states. Published entries
         ///        are never freed (process lifetime), so a slot's pointer outlives anything.
@@ -415,6 +427,7 @@ namespace CB::feature {
             first = false;
             const std::size_t played = fresh.size();
             for (auto& c : fresh) {
+                TellStill(c);
                 std::string name = c.name;
                 cache.insert_or_assign(std::move(name), std::move(c));
             }
@@ -2129,6 +2142,7 @@ namespace CB::feature {
             std::replace(path.begin(), path.end(), '\\', '/');
             if (const auto text = reader->nativeAnimation(path)) {
                 const ea::MmCachedClip c = ea::MeasureMmClip(name, path, *text, 0, nullptr, {});
+                TellStill(c);
                 auto built = std::make_shared<ps::DistanceCurve>(ps::BuildDistanceCurve(c.rootPositions, c.frames, c.frameDuration, marker));
                 if (built->Valid()) curve = std::move(built);
             }
@@ -2159,7 +2173,9 @@ namespace CB::feature {
             std::string path = std::string(kProjectDir) + name;
             std::replace(path.begin(), path.end(), '\\', '/');
             if (const auto text = reader->nativeAnimation(path)) {
-                auto made = std::make_shared<hky::locomotion::WarpClip>(hky::locomotion::WarpClipOf(ea::MeasureMmClip(name, path, *text, 0, nullptr, {})));
+                const ea::MmCachedClip c = ea::MeasureMmClip(name, path, *text, 0, nullptr, {});
+                TellStill(c);
+                auto made = std::make_shared<hky::locomotion::WarpClip>(hky::locomotion::WarpClipOf(c));
                 if (made->rootPositions.size() >= 6) clip = std::move(made);
             }
         } catch (const std::exception& e) {
@@ -2201,6 +2217,7 @@ namespace CB::feature {
                 return false;
             }
             ea::MmCachedClip c     = ea::MeasureMmClip(name, path, *text, 0, nullptr, {});
+            TellStill(c);
             const auto       mark  = [&](std::string_view curve, float& out) {
                 const auto it = std::find_if(c.curves.begin(), c.curves.end(), [&](const auto& a) { return a.name == curve; });
                 if (it == c.curves.end() || it->keys.empty()) return false;
