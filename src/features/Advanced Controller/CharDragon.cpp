@@ -88,6 +88,7 @@ namespace CB::feature::controller::dragon {
         constexpr float kLost = 600.0f, kLostFlying = 2000.0f;
         /// @brief How much more than her last speed times the step's time a gap must be, on top of kLost: a dragon speeding up in a hitch.
         constexpr float kGapSlack = 1.5f;
+        constexpr double kGapSince = 0.5;
         constexpr double kStopEvery = 0.15;
         /// @brief The most her velocity closes on where the climb has her, beyond the climb's own (units/s).
         constexpr float kCorrect = 2000.0f;
@@ -1131,7 +1132,10 @@ namespace CB::feature::controller::dragon {
             /// @note A gap is a jump past what her own speed explains over the step's real time: the dragon's bones move once a frame, so after a
             ///       hitch (a video being recorded) the whole hitch's way comes in one step, at 2,000/s some 600 in 0.3 s; a teleport comes at the
             ///       speed it had before. The game clock, so a pause explains nothing. Whether the game caps a step's time isn't known here.
-            const double since   = s.lastStepAt >= 0.0 ? (std::max)(0.0, input::GameClock() - s.lastStepAt) : static_cast<double>(dt);
+            /// @note At least the step's own time (the clock may move after the physics step), at most kGapSince: steps stopped a while with
+            ///       the game running would otherwise allow a pull of any length in one step, which is what the check is there to stop.
+            const double clock   = s.lastStepAt >= 0.0 ? input::GameClock() - s.lastStepAt : 0.0;
+            const double since   = std::clamp((std::max)(clock, static_cast<double>(dt)), 0.0, kGapSince);
             const float  allowed = (flying ? kLostFlying : kLost) + kGapSlack * s.lastSpeed * static_cast<float>(since);
             const bool   gap     = Len(Sub(o.feet, feet)) > allowed;
             s.stuck            = off > most ? s.stuck + dt : 0.0f;
