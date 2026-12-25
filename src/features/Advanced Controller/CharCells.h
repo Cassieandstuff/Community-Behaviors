@@ -21,6 +21,7 @@
 namespace hky::locomotion {
     struct NavCellBuild;
     class CellField;
+    struct LinkSpot;
 }
 
 namespace CB::feature::controller::cells {
@@ -56,6 +57,9 @@ namespace CB::feature::controller::cells {
     /// @brief One of our links' moves, as a traveller's parts read them (NavCells::StopsOf); empty for a link of a cell built again since.
     ///        Any thread.
     std::vector<hky::locomotion::LinkStop> StopsOf(const hky::nav::Link& link);
+    /// @brief The same link's moves as the player's parkour takes them (NavCells::SpotsOf, a person's body): what an NPC's run is given
+    ///        one by one (CharNpcMoves). Any thread. Only where NavCells.h is included is the element whole.
+    std::vector<hky::locomotion::LinkSpot> SpotsOf(const hky::nav::Link& link);
 
     /// @brief The cell's navmeshes as they are now, copied (the game's own floor, for NavWorld::AddCell). Main thread only.
     hky::nav::CellSource NavmeshesOf(RE::TESObjectCELL& cell);

@@ -387,13 +387,13 @@ namespace CB::feature::controller::pathlog {
             /// @note Its links, for CharTravel to take when the actor comes to each (an empty list clears the last way's).
             std::vector<travel::LinkLeg> legs;
             for (std::size_t i = 0; i + 1 < ours.corners.size(); ++i)
-                if (i < ours.via.size() && ours.via[i]) legs.push_back({ ours.corners[i], ours.corners[i + 1], ours.via[i]->kind, ours.via[i]->id, {} });
+                if (i < ours.via.size() && ours.via[i]) legs.push_back({ ours.corners[i], ours.corners[i + 1], ours.via[i]->kind, ours.via[i]->id, ours.via[i]->source, {} });
             const std::size_t links = legs.size();
             /// @note And its narrow tops (lc::BeamsOf), each a leg of its own, in their places among the links by how far along the way they begin.
             {
                 for (const hky::locomotion::TravelPart& part : hky::locomotion::BeamsOf(hky::locomotion::PartsOfPath(ours, {}).parts, cells::Fields()))
                     if (part.kind == hky::locomotion::TravelPart::Kind::Beam && part.line.size() >= 2)
-                        legs.push_back({ part.line.front(), part.line.back(), hky::nav::LinkKind::Leap, 0, part.line });
+                        legs.push_back({ part.line.front(), part.line.back(), hky::nav::LinkKind::Leap, 0, -1, part.line });
                 const auto along = [&](const hky::nav::Vec3& at) {
                     float sum = 0.0f, best = 1.0e30f, there = 0.0f;
                     for (std::size_t i = 0; i + 1 < ours.corners.size(); ++i) {

@@ -7,6 +7,7 @@
 #include "CharGraph.h"
 #include "CharHands.h"
 #include "CharHang.h"
+#include "CharNpcMoves.h"
 #include "CharRail.h"
 #include "features/Sequence/SequenceModifier.h"
 #include "features/Path/PathObject.h"
@@ -99,6 +100,7 @@ namespace CB::feature::controller::travel {
             std::string  name;
             /// @brief On a link of a way our router wrote into its path (8c-3, stage c): its leg is gone here, and its end told to its graph.
             bool         onLink = false;
+            bool         newMoves = false;        ///< ... and goes its moves on the player's parkour run (CharNpcMoves), not by the old hang clip
             bool         linkLost = false;        ///< ... and it came off the leg: the step failed
             std::uint32_t linkId = 0;
             ph::Vec3     linkEnd;                 ///< ... where it ends: landing elsewhere is a failed step
@@ -728,7 +730,13 @@ namespace CB::feature::controller::travel {
             } else {
                 hky::nav::PathResult path;
                 hky::nav::Link       link;
-                link.kind = leg->kind, link.id = leg->id, link.from = leg->from, link.to = leg->to;
+                link.kind = leg->kind, link.id = leg->id, link.from = leg->from, link.to = leg->to, link.source = leg->source;
+                if (npcmoves::On() && npcmoves::Begin(npc, link)) {
+                    t.newMoves = true, t.goal = leg->to, t.foundAt = now, t.there = false, t.perch.reset(), t.step = {}, t.step.heading = npc.GetAngleZ();
+                    t.seen = now;
+                    out    = { t.step.heading, 0.0f, t.step.heading };
+                    return true;
+                }
                 /// @note From where it stands, on foot to the link's start first: a leap left from up to kReach off would fly another
                 ///       arc than the one its clearance was found for (the follower sim: through the edge it climbs onto).
                 path.corners = { ph::Vec3{ p.x, p.y, p.z }, leg->from, leg->to }, path.via = { std::nullopt, link, std::nullopt };
@@ -746,6 +754,12 @@ namespace CB::feature::controller::travel {
                 }
             }
         }
+        /// @note On a link's new moves its physics step moves it, and the frame only holds the AI off.
+        if (t.newMoves) {
+            t.seen = now, t.feet = { p.x, p.y, p.z };
+            out    = { t.step.heading, 0.0f, t.step.heading };
+            return true;
+        }
         if (t.onLink) CountSteps(npc.GetFormID(), t);
         /// @note The link gone (or given up): its graph hears its steps are done, on the game's thread, and the engine's follower has it back.
         if (t.onLink && !t.way.Going()) {
@@ -756,7 +770,8 @@ namespace CB::feature::controller::travel {
             constexpr float kLanded = 64.0f, kLandedUp = 48.0f;
             if (Level(ph::Vec3{ p.x, p.y, p.z }, t.linkEnd) > kLanded || std::fabs(p.z - t.linkEnd.z) > kLandedUp) t.linkLost = true;
             /// @note A failed step leaves that link out of its ways a while: else the engine asks again, gets the same way, and it comes
-            ///       back to the same link (a guard in Riften, 82 times).
+            ///       back to the same link (a guard in Riften, 82 times). New moves told their own graph already: no step events then.
+            const bool told = t.steps == 0 && t.stepsDone == 0;
             if (t.linkLost) {
                 Legs&            legs = L();
                 std::scoped_lock held(legs.lock);
@@ -764,8 +779,8 @@ namespace CB::feature::controller::travel {
                 std::erase_if(mine, [&](const auto& f) { return f.second <= now; });
                 mine.push_back({ t.linkId, now + kLinkShunned });
                 legs.of.erase(id);
-                Tell(id, "TR_StepFailed", t.steps > t.stepsDone ? 1 : 0);
-            } else Tell(id, "TR_StepDone", t.steps - t.stepsDone);
+                if (!told) Tell(id, "TR_StepFailed", t.steps > t.stepsDone ? 1 : 0);
+            } else if (!told) Tell(id, "TR_StepDone", t.steps - t.stepsDone);
         }
         if (now - t.seen > 1.0) t.feet = { p.x, p.y, p.z };
         t.seen = now, t.wanted = wants;
@@ -835,10 +850,30 @@ namespace CB::feature::controller::travel {
         const auto actor = ManagedActor(ctrl);
         Traveller* t     = actor ? Known(actor->GetFormID()) : nullptr;
         const auto* clip = hang::Clip();
-        if (!t || !clip) return false;
+        if (!t) return false;
         const RE::FormID      self = actor->GetFormID();
         std::unique_lock      lock(t->lock);
+        const ph::Vec3        was = t->feet;
         t->feet = { hull.cx * k, hull.cy * k, hull.feetZ * k }, t->steppedAt = Now(), t->stepDt = dt;
+        /// @note A link's new moves (CharNpcMoves): the run has the body, or lets it go on its own, until the moves are made or given up.
+        if (t->newMoves) {
+            const ph::Vec3 velocity{ (t->feet.x - was.x) / (std::max)(dt, 1.0e-4f), (t->feet.y - was.y) / (std::max)(dt, 1.0e-4f), (t->feet.z - was.z) / (std::max)(dt, 1.0e-4f) };
+            /// @note Flag 8 is kSupport: something under its feet holds it.
+            const bool     grounded = ctrl.IsFlagSet(8);
+            const npcmoves::Motion m = npcmoves::Step(*actor, t->feet, velocity, grounded, dt);
+            t->step.heading          = m.heading;
+            using Do                 = npcmoves::Motion::Do;
+            if (m.does == Do::Done || m.does == Do::Failed) {
+                npcmoves::End(self);
+                t->newMoves = false, t->linkLost = m.does == Do::Failed;
+                return false;
+            }
+            if (m.does == Do::Own) return false;
+            out = {}, out.does = m.does == Do::Carry ? lc::TravelStep::Do::Carry : lc::TravelStep::Do::Wait, out.velocity = m.velocity, out.air = m.air;
+            out.heading = m.heading, out.facing = m.heading, t->step = out;
+            return true;
+        }
+        if (!clip) return false;
         Says(self, *t);
         if (!t->way.Going()) {
             /// @note Where a way ended on something narrow the floor's rays may miss it, and there they stay put.

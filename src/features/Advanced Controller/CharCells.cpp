@@ -551,6 +551,16 @@ namespace CB::feature::controller::cells {
         return out;
     }
 
+    std::vector<lc::LinkSpot> SpotsOf(const hn::Link& link)
+    {
+        lc::NavCells* cells = nullptr;
+        {
+            std::lock_guard lock(Sh().lock);
+            cells = Sh().cells;
+        }
+        return cells ? cells->SpotsOf(link) : std::vector<lc::LinkSpot>{};
+    }
+
     std::shared_ptr<const hn::NavWorld> FloorAt(const ph::Vec3& at)
     {
         const RE::FormID cell = world::CellAt(at);

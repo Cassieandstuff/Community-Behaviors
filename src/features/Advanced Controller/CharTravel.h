@@ -67,6 +67,7 @@ namespace CB::feature::controller::travel {
         hky::physics::Vec3 from, to;
         hky::nav::LinkKind kind = hky::nav::LinkKind::Leap;
         std::uint32_t      id   = 0;
+        std::int32_t       source = -1;   ///< its number in its cell's build (hky::nav::Link::source): its moves are found by it
         /// @brief Not empty: no link but a narrow top (a beam, a railing) the way walks along, this its line (lc::BeamsOf): she is carried
         ///        along it, as on a link, and the follower has her again where it ends.
         std::vector<hky::physics::Vec3> beam;
