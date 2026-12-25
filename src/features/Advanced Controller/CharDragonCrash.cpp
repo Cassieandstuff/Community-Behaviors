@@ -143,6 +143,9 @@ namespace CB::feature::controller::crash {
             LOG_INFO("dragon crash: the watch ends ({})", why);
         }
 
+        Request Build(RE::Actor& dragon, const RE::NiPoint3& want, RE::NiPoint3& at);
+        bool    HasMover(const RE::Actor& a);
+
         /// @brief One look of the watch. @pre The main thread.
         void Look()
         {
@@ -150,7 +153,7 @@ namespace CB::feature::controller::crash {
             if (!w.on) return;
             const double now    = Now();
             const auto   dragon = w.dragon.get();
-            if (!dragon || dragon->IsDead() || !dragon->Get3D()) return End("the dragon is gone or dead");
+            if (!dragon || dragon->IsDead() || !dragon->Get3D() || !HasMover(*dragon)) return End("the dragon is gone, dead or without its mover");
             if (now - w.started >= kWatchFor) return End("20 s");
             const Request cur      = Current(dragon.get());
             const bool    mine     = cur && cur.get() == w.ours.get();
@@ -172,12 +175,58 @@ namespace CB::feature::controller::crash {
                      now - w.started, !cur ? "none" : mine ? "ours" : "another", flyLand, kind, idle, lands.x, lands.y, lands.z, flyLand ? lands.GetDistance(w.asked) : -1.0f,
                      static_cast<int>(dragon->AsActorState()->GetFlyState()), at.x, at.y, at.z, dragon->DoGetMovementSpeed(), dragon->IsInCombat() ? "" : "not ",
                      package ? package->GetFormID() : 0u, injured);
-            /// @note Replaced by its AI: sent again, at most every kResendEvery and kResends times (the game does so for the dragon you ride).
-            if (!mine && w.resends < kResends && now - w.sentAt >= kResendEvery) {
-                Send(dragon.get(), &w.ours);
-                w.sentAt = now, ++w.resends;
-                LOG_INFO("dragon crash: its request was replaced; sent again ({} of {})", w.resends, kResends);
+            /// @note Replaced by its AI, sent again (the game does so for the dragon you ride): a new request, at most every kResendEvery and
+            ///       kResends times, only while it still cruises, may still be asked, and what replaced ours isn't a landing of its own (the
+            ///       game leaves an active fly-land request alone). A landed dragon's walk or attack is never overwritten.
+            if (!mine && !flyLand && w.resends < kResends && now - w.sentAt >= kResendEvery) {
+                if (const char* why = Refused(*dragon)) {
+                    LOG_INFO("dragon crash: its request was replaced, not sent again: {}", why);
+                    w.resends = kResends;
+                } else if (RE::NiPoint3 at; (w.ours = Build(*dragon, w.asked, at))) {
+                    Request sent = w.ours;
+                    Send(dragon.get(), &sent);
+                    w.sentAt = now, ++w.resends;
+                    LOG_INFO("dragon crash: its request was replaced; a new one sent ({} of {})", w.resends, kResends);
+                } else {
+                    LOG_INFO("dragon crash: its request was replaced; no navmesh for a new one");
+                    w.resends = kResends;
+                }
             }
+        }
+
+        /// @brief Whether `a` has the mover its pathing goes through (actor +0x148): Send and Current use it unchecked, as the game's own calls do.
+        bool HasMover(const RE::Actor& a) { return a.GetActorRuntimeData().movementController != nullptr; }
+
+        /// @brief A new crash-landing request for `dragon` toward `want`, put on the navmesh (`at`: where): made, filled from where it is now,
+        ///        its fields set after the fill as the game does. Empty without a navmesh there. A new one each time: the fill writes its start.
+        /// @pre The main thread.
+        Request Build(RE::Actor& dragon, const RE::NiPoint3& want, RE::NiPoint3& at)
+        {
+            void* pathing = *reinterpret_cast<void**>(engine::Resolve(engine::Pathing_Singleton));
+            if (!pathing) return {};
+            alignas(RE::BSPathingLocation) std::byte raw[sizeof(RE::BSPathingLocation)]{};
+            auto& place = *reinterpret_cast<RE::BSPathingLocation*>(raw);
+            using LocFn = void* (*)(void*, RE::BSPathingLocation*, RE::Actor*);
+            using SetFn = void (*)(RE::BSPathingLocation*, const RE::NiPoint3*);
+            reinterpret_cast<LocFn>(engine::Resolve(engine::Pathing_ActorLocation))(pathing, &place, &dragon);
+            reinterpret_cast<SetFn>(engine::Resolve(engine::BSPathingLocation_SetPoint))(&place, &want);
+            RE::FindTriangleForLocationFilterCheckDeltaZ any;
+            if (!place.ResolveToClosestNavmeshAndTriangle(any)) {
+                std::destroy_at(&place);
+                return {};
+            }
+            at = place.location;
+            using MakeFn = RE::BSPathingRequest* (*)(void*);
+            using FillFn = void (*)(RE::Actor*, Request*, const RE::NiPoint3*, RE::TESObjectCELL*, RE::TESWorldSpace*, float, void*);
+            void*   mem = RE::malloc(kSize);
+            Request req(reinterpret_cast<MakeFn>(engine::Resolve(engine::FlyLandRequest_Ctor))(mem));
+            reinterpret_cast<FillFn>(engine::Resolve(engine::Actor_FillFlyLandRequest))(&dragon, &req, &place.location, dragon.GetParentCell(), dragon.GetWorldspace(), -1.0f,
+                                                                                         nullptr);
+            std::destroy_at(&place);
+            At<RE::ActorHandle>(req, kActor) = dragon.GetHandle();
+            At<std::uint32_t>(req, kKind)    = kCrash;
+            At<float>(req, kSlack)           = (std::numeric_limits<float>::max)();
+            return req;
         }
 
         /// @brief The key's ask. @pre The main thread.
@@ -194,7 +243,11 @@ namespace CB::feature::controller::crash {
             auto* player = RE::PlayerCharacter::GetSingleton();
             auto* lists  = RE::ProcessLists::GetSingleton();
             static auto* key = RE::TESForm::LookupByEditorID<RE::BGSKeyword>("ActorTypeDragon");
-            if (!player || !lists || !key) return;
+            if (!key) {
+                LOG_WARN("dragon crash: no ActorTypeDragon keyword in the load order: nothing asked");
+                return;
+            }
+            if (!player || !lists) return;
             RE::NiPointer<RE::Actor> best;
             float                    nearest = kNear;
             const RE::NiPoint3       me      = player->GetPosition();
@@ -203,7 +256,7 @@ namespace CB::feature::controller::crash {
                 if (!a || !a->HasKeyword(key)) continue;
                 const float d = a->GetPosition().GetDistance(me);
                 if (d >= nearest) continue;
-                if (const char* why = Refused(*a)) {
+                if (const char* why = !HasMover(*a) ? "it has no mover" : Refused(*a)) {
                     LOG_INFO("dragon crash: not {} ({:.0f} away): {}", a->GetDisplayFullName(), d, why);
                     continue;
                 }
@@ -229,33 +282,14 @@ namespace CB::feature::controller::crash {
                 return;
             }
             const RE::NiPoint3 ground{ hit->point.x, hit->point.y, hit->point.z };
-            alignas(RE::BSPathingLocation) std::byte raw[sizeof(RE::BSPathingLocation)]{};
-            auto& place = *reinterpret_cast<RE::BSPathingLocation*>(raw);
-            using LocFn = void* (*)(void*, RE::BSPathingLocation*, RE::Actor*);
-            using SetFn = void (*)(RE::BSPathingLocation*, const RE::NiPoint3*);
-            void* pathing = *reinterpret_cast<void**>(engine::Resolve(engine::Pathing_Singleton));
-            if (!pathing) return;
-            reinterpret_cast<LocFn>(engine::Resolve(engine::Pathing_ActorLocation))(pathing, &place, best.get());
-            reinterpret_cast<SetFn>(engine::Resolve(engine::BSPathingLocation_SetPoint))(&place, &ground);
-            RE::FindTriangleForLocationFilterCheckDeltaZ any;
-            const bool navmesh = place.ResolveToClosestNavmeshAndTriangle(any);
-            const RE::NiPoint3 point = place.location;
-            if (!navmesh) {
+            RE::NiPoint3  point;
+            const Request req = Build(*best, ground, point);
+            if (!req) {
                 LOG_INFO("dragon crash: no navmesh at ({:.0f}, {:.0f}, {:.0f}) ahead of {}: nothing asked", ground.x, ground.y, ground.z, best->GetDisplayFullName());
-                std::destroy_at(&place);
                 return;
             }
-            using MakeFn = RE::BSPathingRequest* (*)(void*);
-            using FillFn = void (*)(RE::Actor*, Request*, const RE::NiPoint3*, RE::TESObjectCELL*, RE::TESWorldSpace*, float, void*);
-            void*   mem = RE::malloc(kSize);
-            Request req(reinterpret_cast<MakeFn>(engine::Resolve(engine::FlyLandRequest_Ctor))(mem));
-            reinterpret_cast<FillFn>(engine::Resolve(engine::Actor_FillFlyLandRequest))(best.get(), &req, &place.location, best->GetParentCell(), best->GetWorldspace(),
-                                                                                         -1.0f, nullptr);
-            std::destroy_at(&place);
-            At<RE::ActorHandle>(req, kActor) = best->GetHandle();
-            At<std::uint32_t>(req, kKind)    = kCrash;
-            At<float>(req, kSlack)           = (std::numeric_limits<float>::max)();
-            Send(best.get(), &req);
+            Request sent = req;
+            Send(best.get(), &sent);
 
             Watch& w = W();
             w.on = true, w.dragon = best->GetHandle(), w.ours = req, w.asked = point;
