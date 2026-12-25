@@ -477,6 +477,8 @@ namespace CB::feature::controller::config {
             lockEdit |= ImGuiMCP::SliderFloat("Lock range", &ls.range, 500.0f, 6000.0f, "%.0f");
             lockEdit |= ImGuiMCP::SliderFloat("Full framing weight within", &ls.fullWeightAt, 0.0f, 3000.0f, "%.0f");
             lockEdit |= ImGuiMCP::SliderFloat("No framing weight beyond", &ls.zeroWeightAt, ls.fullWeightAt + 1.0f, 6000.0f, "%.0f");
+            lockEdit |= ImGuiMCP::SliderFloat("Climb framing", &ls.climbFraming, 0.0f, 1.0f, "%.2f");
+            ImGuiMCP::TextDisabled("On a dragon: frames her with the part of it ahead of her, and follows it smoothly. 0 is off.");
             ImGuiMCP::TextDisabled("A flick of the look stick switches the target the body faces and attacks go at.");
             if (lockEdit) camera::lock::Set(ls);
             ImGuiMCP::TextDisabled("Engaged now: %s", camera::lock::Engaged() ? "yes" : "no");

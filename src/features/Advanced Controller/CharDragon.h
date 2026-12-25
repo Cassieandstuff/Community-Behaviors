@@ -41,6 +41,15 @@ namespace CB::feature::controller::dragon {
 
     /// @brief Whether she is on a dragon now.
     bool On();
+
+    /// @brief What the camera frames of a climb (Camera.cpp's framing sources): the bone she holds by, to carry its anchor with the dragon, and
+    ///        the part of the dragon ahead of her. Read their world placement in the camera's own frame, on the game thread.
+    struct Frame {
+        RE::NiPointer<RE::NiAVObject> on, ahead;
+        bool                          holds = false;   ///< she is on it, or on her way: else only easing out after she let go
+    };
+    /// @return false off a dragon (and after the tail once she let go)
+    bool Framing(Frame& out);
     /// @brief The collision group of the dragon whose contacts her controller drops now, 0 for none. @note One atomic: the physics step's.
     std::uint32_t DropGroup();
     /// @brief The contact callback dropped `contacts` of hers with that group in one call. Off the dragon, a run of calls with none (or

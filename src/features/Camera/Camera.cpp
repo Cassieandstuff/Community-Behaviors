@@ -9,6 +9,7 @@
 #include "TargetMarkers.h"
 #include "TrackSmoothing.h"
 
+#include "features/Advanced Controller/CharDragon.h"
 #include "features/Advanced Controller/CharLoad.h"
 #include "features/Advanced Controller/CharSweep.h"
 
@@ -199,6 +200,11 @@ namespace CB::feature::camera {
             bool                  blocking     = false;   ///< last frame held the block recenter (BlockFacing)
             float                 blockYaw     = 0.0f;    ///< the yaw the blocking body faces, turned by the look stick
             float                 framingExtra = 0.0f;    ///< the boom length the framing adds over the zoom, eased
+            /// @brief The climb as a framing source (CharDragon.h, Framing): its weight eased in and out, and the bone she holds by as it
+            ///        was last frame, to carry the anchor with the dragon.
+            float                 climbWeight = 0.0f;
+            const void*           climbBone   = nullptr;
+            rig::Vec3             climbLast;
             int                   diags  = 0;
             Clock::time_point     last{};
             Clock::time_point     lastDiag{};
@@ -530,6 +536,28 @@ namespace CB::feature::camera {
                          static_cast<int>(sit), body, mounted, at.z, height, comZ, l.comOffset.z, rider.x, rider.y, rider.z, l.mountPivot.x,
                          l.mountPivot.y, l.mountPivot.z, pivot.x, pivot.y, pivot.z);
             }
+            /// @note Framing sources besides the fight, in one list (the lean comes here too): each eases its weight, may carry the anchor
+            ///       with what it moves with, and gives a point to keep in frame. The climb: on a dragon the anchor goes with the bone she
+            ///       holds by before it is smoothed, so the smoothing works in the dragon's frame (at 2,600 units/s up, the anchor's 0.06 s
+            ///       halflife alone trails some 225 units, which comes and goes as it turns); the part of it ahead of her is framed with
+            ///       her. Its bones are read here, in the frame they are drawn in, or she shakes against them. It turns nothing: the horizon
+            ///       stays level and the look stick is the look stick's.
+            std::vector<rig::FramePoint> sourcePoints;
+            {
+                namespace dragon = CB::feature::controller::dragon;
+                dragon::Frame climb;
+                const bool    framed = dragon::Framing(climb);
+                l.climbWeight        = rig::Damp(l.climbWeight, framed && climb.holds ? lock::Current().climbFraming : 0.0f, 0.3f, dt);
+                if (framed) {
+                    const RE::NiPoint3& b = climb.on->world.translate;
+                    const rig::Vec3     at{ b.x, b.y, b.z };
+                    if (l.climbBone == climb.on.get() && l.rig.anchor.init) l.rig.anchor.pos = l.rig.anchor.pos + (at - l.climbLast) * l.climbWeight;
+                    l.climbBone = climb.on.get(), l.climbLast = at;
+                    const RE::NiPoint3& a = climb.ahead->world.translate;
+                    if (l.climbWeight > 1.0e-3f) sourcePoints.push_back({ { a.x, a.y, a.z }, 150.0f, l.climbWeight });
+                } else
+                    l.climbBone = nullptr;
+            }
             rig::AnchorParams anchorParams = profile.anchor;
             anchorParams.halflifeXY        = shape(rules::Output::AnchorLag, anchorParams.halflifeXY);
             anchorParams.halflifeZ         = shape(rules::Output::AnchorLag, anchorParams.halflifeZ);
@@ -621,12 +649,14 @@ namespace CB::feature::camera {
                 primary                  = { c.x, c.y, c.z };
             }
             std::erase_if(l.framed, [](const Live::Framed& f) { return !f.candidate && f.point.weight < 0.01f; });
+            points.insert(points.end(), sourcePoints.begin(), sourcePoints.end());
             const float                fov  = camera->GetRuntimeData2().worldFOV;
             const float                tanH = std::tan((fov > 1.0f ? fov : 75.0f) * 0.5f * 0.01745329f);
             const rig::FramingOut framing = rig::StepFraming({}, { follow, points, basis, boomIn.shoulder, tanH, tanH * 9.0f / 16.0f });
             l.fightCentre  = framing.centre;
             l.fightWeight  = framing.weight;
-            const float extraGoal = locked.engaged && framing.weight > 0.0f ? (std::max)(0.0f, (std::min)(framing.distance, ls.maxDistance) - boomLength) : 0.0f;
+            const bool  sourced   = !sourcePoints.empty();
+            const float extraGoal = (locked.engaged || sourced) && framing.weight > 0.0f ? (std::max)(0.0f, (std::min)(framing.distance, ls.maxDistance) - boomLength) : 0.0f;
             l.framingExtra = rig::Damp(l.framingExtra, extraGoal, 0.3f, dt);
             lock::PublishPrimary(locked.engaged && havePrimary, primary.x, primary.y);
 

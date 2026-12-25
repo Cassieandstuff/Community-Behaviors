@@ -80,6 +80,7 @@ namespace CB::feature::camera::lock {
                                     ? input::Key{ input::Device::Mouse, static_cast<std::uint32_t>(key) - kMouseBase }
                                     : input::Key{ input::Device::Keyboard, static_cast<std::uint32_t>(key) };
             v.gamepadKey      = { input::Device::Gamepad, static_cast<std::uint32_t>((std::max)(0L, ReadInt("iLockGamepadKey", 0))) };
+            v.climbFraming    = std::clamp(ReadFloat("fClimbFraming", v.climbFraming), 0.0f, 1.0f);
             const std::string markers = Text("bTargetMarkers");
             if (markers == "true" || markers == "1") v.markers = true;
             else if (markers == "false" || markers == "0") v.markers = false;
@@ -249,6 +250,7 @@ namespace CB::feature::camera::lock {
         ok = set("iLockKey", std::to_string(key)) && ok;
         ok = set("iLockGamepadKey", std::format("0x{:X}", now.gamepadKey.code)) && ok;
         ok = set("bTargetMarkers", now.markers ? "true" : "false") && ok;
+        ok = set("fClimbFraming", std::format("{:g}", now.climbFraming)) && ok;
         LOG_INFO("camera lock: saved to player.ini [Camera]{}", ok ? "" : " (with errors)");
         return ok;
     }

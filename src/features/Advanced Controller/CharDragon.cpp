@@ -139,6 +139,7 @@ namespace CB::feature::controller::dragon {
             double                       freedAt = -1.0e9; ///< `clock` when she was last off it
             int                          hold = -1;        ///< the climb's `on`
             int                          target = -1;      ///< the hold the last order went to (Put, Catch, Fly, Go): the log's while she gets there
+            int                          headBone = -1, spineBone = -1;   ///< SkinHolds::bones' NPC Head and NPC Spine2, for the camera
             /// @brief What the frame and the graph read of the climb, under their own lock: the graph's update reads them every frame.
             std::mutex                   shownLock;
             bool                         shownOn = false;   ///< she is on, or in the tail
@@ -146,6 +147,9 @@ namespace CB::feature::controller::dragon {
             hp::Quat                     tilt;              ///< how she is drawn, about her feet (RootOffset's Incline)
             std::array<lc::HandAnswer, 2> hands{};          ///< for CharHands, 0 the left
             bool                         putting = false;   ///< the attach key put her on, and her body isn't there yet
+            /// @brief For the camera (Framing): the bone she holds by and the one ahead of her, read by it in its own frame. Shown under
+            ///        shownLock; let go of only on the game thread.
+            RE::NiPointer<RE::NiAVObject> shownOnBone, shownAhead;
             float                        stuck = 0.0f;      ///< seconds her body has been far from where the climb has her: something holds it
             /// @brief shoutStop is sent again every kStopEvery till this (steady seconds), till a traversal clip plays: a graph in a blend
             ///        drops an event, and nothing else leaves the shout state.
@@ -400,6 +404,11 @@ namespace CB::feature::controller::dragon {
             for (std::size_t i = 0; i < holds->bones.size(); ++i)
                 if (s.bones[i].reset(root->GetObjectByName(holds->bones[i].c_str())), !s.bones[i]) ++missing;
             s.pose.clear(), s.posePrev.clear(), s.poseAt = s.posePrevAt = -1.0;
+            s.headBone = s.spineBone = -1;
+            for (int i = 0; i < static_cast<int>(holds->bones.size()); ++i) {
+                if (holds->bones[i] == "NPC Head") s.headBone = i;
+                if (holds->bones[i] == "NPC Spine2") s.spineBone = i;
+            }
             LOG_INFO("dragon: bound, {} holds on {} bones ({} not in its 3D)", holds->holds.size(), holds->bones.size(), missing);
             return true;
         }
@@ -476,11 +485,37 @@ namespace CB::feature::controller::dragon {
             return lc::ClimbHold{ h.at, h.skin, s.pose[bone].rotation, v };
         }
 
+        /// @brief `slot` to `to`, the one it held let go of on the game thread: it may be the last hold on a dragon's 3D.
+        void SetShown(RE::NiPointer<RE::NiAVObject>& slot, RE::NiAVObject* to)
+        {
+            if (slot.get() == to) return;
+            if (slot) platform::thread::OnGameThread([old = std::move(slot)]() mutable { old.reset(); });
+            slot.reset(to);
+        }
+
+        /// @brief The bone of the hold she has or goes to, and the part of the dragon ahead of her for the camera: the head while she is on its
+        ///        back (the neck and head ahead), its spine while she is on a flank. @pre The lock and shownLock are held.
+        void ShowBones(State& s, int hold)
+        {
+            RE::NiAVObject* on = nullptr;
+            RE::NiAVObject* ahead = nullptr;
+            if (s.holds && hold >= 0 && hold < static_cast<int>(s.holds->holds.size())) {
+                const int bone = s.holds->holds[hold].bone;
+                if (bone >= 0 && bone < static_cast<int>(s.bones.size())) on = s.bones[bone].get();
+                const auto h    = HoldNow(s, hold);
+                const int  pick = h && h->skin.z >= kBack ? s.headBone : s.spineBone;
+                if (pick >= 0 && pick < static_cast<int>(s.bones.size())) ahead = s.bones[pick].get();
+            }
+            SetShown(s.shownOnBone, on);
+            SetShown(s.shownAhead, ahead ? ahead : on);
+        }
+
         /// @brief What the frame and the graph read of the climb this step. @pre The lock is held.
         void Show(State& s, const lc::HoldClimbOut& o, bool on)
         {
             std::scoped_lock shown(s.shownLock);
             s.shownOn = on, s.tilt = o.tilt, s.hands = o.hands, s.heading = o.heading;
+            ShowBones(s, o.on >= 0 ? o.on : s.target);
         }
 
         /// @brief Off it and past the tail: nothing of the climb is shown any more. @pre The lock is held.
@@ -489,6 +524,7 @@ namespace CB::feature::controller::dragon {
             std::scoped_lock shown(s.shownLock);
             if (!s.shownOn) return;
             s.shownOn = false, s.tilt = {}, s.hands = {};
+            SetShown(s.shownOnBone, nullptr), SetShown(s.shownAhead, nullptr);
         }
 
         /// @brief settings `[Dragon] fPullRange`: how near a dragon has to be for Whirlwind Sprint to pull her onto it; half a cell by default.
@@ -602,6 +638,15 @@ namespace CB::feature::controller::dragon {
         platform::thread::OnGameThread([] {
             if (auto* player = RE::PlayerCharacter::GetSingleton()) platform::physics::GameGraph(player).SendEvent("shoutStop");
         });
+        return true;
+    }
+
+    bool Framing(Frame& out)
+    {
+        State&           s = S();
+        std::scoped_lock lock(s.shownLock);
+        if (!s.shownOn || !s.shownOnBone || !s.shownAhead) return false;
+        out.on = s.shownOnBone, out.ahead = s.shownAhead, out.holds = On();
         return true;
     }
 
