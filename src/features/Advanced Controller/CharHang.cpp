@@ -44,6 +44,10 @@ namespace CB::feature::controller::hang {
         constexpr const char* kClip = "animations\\Parkour\\Ledge\\ledge_catch_climb.hkx";
 
         enum class Phase : std::uint8_t { None, Flying, Hanging, Down };   ///< Down: the graph's warp carries her from a top to hang from its edge
+        /// @brief What the player's graph was last told of her hold, by the frame or by a step: the one record, so which of the two comes
+        ///        first never matters. Step: a move off the hold is asked for or sent as the graph's step (a climb, a reach, a corner), and
+        ///        the step has the graph: "she hangs" would cut it.
+        enum class Told : std::uint8_t { Nothing, Wall, Hang, Step };
 
         /// @brief Jump and Sneak as pressed, every device as mapped. In the air the game asks for neither.
         class Presses final : public RE::BSTEventSink<RE::InputEvent*> {
@@ -127,6 +131,7 @@ namespace CB::feature::controller::hang {
             double                       cornerAt = 0.0;
             /// @brief A leap step carries her to this hold (P1.6), not landed yet; and the graph comes to the catch by it, and is not told to.
             bool                         leapSent = false, viaStep = false;
+            Told                         told = Told::Nothing;   ///< what her graph was last told of the hold (Told)
         };
         /// @note Never freed: a clip still being read at exit has somewhere to end.
         State& S()
@@ -604,10 +609,7 @@ namespace CB::feature::controller::hang {
             RE::Actor* player = out ? PlayerOf(controller) : nullptr;
             if (!player || deltaTime <= 0.0f || !rail::On()) return;
             Presses::Get().Register();
-            /// @brief What the graph was told.
-            enum class Told : std::uint8_t { Nothing, Wall, Hang };
-            static Told told = Told::Nothing;
-            Told        want = Told::Nothing;
+            Told        want = Told::Nothing, told = Told::Nothing;
             float       at   = 0.0f;
             lc::HangAsk  ask;
             lc::HangPose pose;
@@ -659,12 +661,17 @@ namespace CB::feature::controller::hang {
                     settled = Now() - s.since > kSettles;
                 }
                 viaStep = s.viaStep;
+                /// @note A move off the hold asked for (hanging to go on up over it, s.up, till her step takes it) or sent as a step: the step
+                ///       has the graph, so the frame tells it nothing. However the physics step and this frame fall, "she hangs" never cuts the
+                ///       climb. In the flight before it the graph is told as before: "she hangs" then comes before the climb, not after.
+                if (want == Told::Hang && (s.sent != State::Sent::None || (s.up && s.phase == Phase::Hanging))) want = Told::Step;
+                told = s.told;
                 if (s.phase != Phase::Hanging) s.body.reset();
-                if (want == Told::Hang) {
-                    if (told != Told::Hang) s.poser.Clear();
+                if (want == Told::Hang || want == Told::Step) {
+                    if (told != Told::Hang && told != Told::Step) s.poser.Clear();
                     ask.time = at, pose = s.poser.Step(ask, deltaTime);
                 }
-                if (want == Told::Hang) at /= (std::max)(s.clip.Length(), 0.1f);
+                if (want == Told::Hang || want == Told::Step) at /= (std::max)(s.clip.Length(), 0.1f);
                 /// @note On her way to a slope she comes to lie along it as her foot or her hands get there.
                 constexpr float kTurns = 3.5f, kOn = 0.2f;
                 const float     most = s.phase == Phase::Hanging ? s.hang.Lean(s.clip) : s.phase == Phase::Flying && (s.toWall >= 0.0f ? s.air - s.left > s.toWall : s.left < kOn) ? s.lip.lean : 0.0f;
@@ -672,15 +679,29 @@ namespace CB::feature::controller::hang {
                 g_lean.store(was + std::clamp(most - was, -kTurns * deltaTime, kTurns * deltaTime), std::memory_order_relaxed);
             }
             if (want == Told::Wall) SetGraphFloat(player, "TR_WallTime", std::clamp(at, 0.0f, 1.0f));
-            if (want == Told::Hang) Play(*player, pose, at);
+            if (want == Told::Hang || want == Told::Step) Play(*player, pose, at);
+            /// @brief Writes what her graph was told, under the lock: only over what this frame read, so a step's end written meanwhile on the
+            ///        physics step (a reach landed: hanging) is never overwritten by what the frame saw before it.
+            const auto tells = [told](Told t) {
+                State&           s = S();
+                std::scoped_lock lock(s.lock);
+                if (s.told == told) s.told = t;
+            };
             /// @note Her catch as a surface (traversal-hfw.md P1.6): TR_OnCatch plays still or along it, which way, braced or free, from what the
             ///       coded hang does; her climb's own step sets its clip while it runs.
             if (graph && want == Told::Hang && settled && !climbing)
                 SetGraphBool(player, "TR_SeqHold", along), SetGraphInt(player, "TR_SeqClip", right ? 1 : 0), SetGraphBool(player, "TR_SeqFree", free);
             if (want == told) return;
+            /// @note A step has the graph: it tells it what it needs itself, and is told done or failed when it ends.
+            if (want == Told::Step) {
+                tells(want);
+                static int stepLines = 0;
+                if (stepLines++ < 60) LOG_INFO("hang: the graph isn't told she hangs: a move off the hold has it");
+                return;
+            }
             /// @note A leap step brings the graph to the catch by itself: told again, the catch's clip would be cut.
             if (graph && want == Told::Hang && viaStep) {
-                told = want;
+                tells(want);
                 return;
             }
             const char* const hangs = graph ? "TR_Along" : "TR_Hang";
@@ -692,7 +713,7 @@ namespace CB::feature::controller::hang {
                 if (deaf++ < 20) LOG_INFO("hang: the graph does not hear yet that she {}", want == Told::Hang ? "hangs" : "goes up a wall");
                 return;
             }
-            told = want;
+            tells(want);
             if (lines++ < 60) LOG_INFO("hang: the graph is told {}{}", want == Told::Hang ? "she hangs" : want == Told::Wall ? "she goes up a wall" : "it is over", heard ? "" : " - and did not take it");
         }
 
@@ -1088,6 +1109,8 @@ namespace CB::feature::controller::hang {
         }
         if (s.followed) {
             s.sent = Sent::None, s.followed = false;
+            /// @note A reach or a corner ends with her hanging there by the step's own end, as before: not told again. A climb ends standing.
+            if (!climb) s.told = Told::Hang;
             TellGraph("TR_StepDone");
             LOG_INFO("hang: the graph's warp has her {}", climb ? "up" : corner ? "round the corner" : "at the hold over her");
             return climb ? lc::HangMove::Up : move;
@@ -1095,6 +1118,7 @@ namespace CB::feature::controller::hang {
         /// @note One the graph never carried ends as the coded one does: stood up, both hands on the hold over her, or round the corner.
         if (Now() - s.sentAt > kTakes && (climb ? move == lc::HangMove::Up : corner ? s.cornerWay == 0 : s.hang.Hands().Still())) {
             s.sent = Sent::None;
+            if (!climb) s.told = Told::Hang;
             TellGraph("TR_StepDone");
             LOG_INFO("hang: the graph never carried her {}; the coded one did", what);
         }
