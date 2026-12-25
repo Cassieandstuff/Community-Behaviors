@@ -268,6 +268,16 @@ namespace CB::feature::controller::dragon {
             }
             const auto fromSkin = [&](RE::TESObjectARMO* skin, const char* where) {
                 if (!path.empty() || !skin) return;
+                /// @note The addon for her race's body, as the game picks it: a skin's first addon may be another body (the generic Dragon's
+                ///       base skin gave Underskin.nif, not what is drawn).
+                if (auto* race = actor.GetRace()) {
+                    RE::TESObjectARMA* addon = skin->GetArmorAddonByMask(race, RE::BGSBipedObjectForm::BipedObjectSlot::kBody);
+                    if (!addon) addon = skin->GetArmorAddon(race);
+                    if (addon && !(path = model(addon->bipedModels[sex].GetModel())).empty()) {
+                        source = where;
+                        return;
+                    }
+                }
                 for (auto* addon : skin->armorAddons)
                     if (addon && !(path = model(addon->bipedModels[sex].GetModel())).empty()) {
                         source = where;
