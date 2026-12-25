@@ -231,7 +231,7 @@ add_custom_target(cb_compile_sources
             "-DOUT_H=${_cb_compile_sources}"
             "-DROOTS=${_cb_compile_roots_arg}"
             "-DFEATURES=${CMAKE_SOURCE_DIR}/src/features"
-            "-DTOOLCHAIN=${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} $<CONFIG> ${CMAKE_CXX_FLAGS} ${CMAKE_MSVC_RUNTIME_LIBRARY}"
+            "-DTOOLCHAIN=${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} $<CONFIG> ${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_RELWITHDEBINFO} ${CMAKE_CXX_FLAGS_RELEASE} ${CMAKE_CXX_FLAGS_DEBUG} ${CMAKE_MSVC_RUNTIME_LIBRARY}"
             -P "${CMAKE_SOURCE_DIR}/cmake/CompileSources.cmake"
     BYPRODUCTS "${_cb_compile_sources}"
     COMMENT "Hashing the sources the compile's caches depend on"

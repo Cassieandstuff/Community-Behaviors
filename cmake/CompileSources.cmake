@@ -86,8 +86,9 @@ foreach(_r IN LISTS _roots)
         foreach(_f IN LISTS _files)
             file(RELATIVE_PATH _rel "${_path}" "${_f}")
             # Build trees and git's own files inside a root, by the path inside it: a root that itself sits under a
-            # build folder (a fetched dependency) is still hashed whole.
-            if(_rel MATCHES "(^|/)(\\.git|build|out|_deps)/")
+            # build folder (a fetched dependency) is still hashed whole. A root's own tests/ feed no plugin code. Home's
+            # CMakeUserPresets.json holds the tree's own paths, so the same sources in another tree would hash otherwise.
+            if(_rel MATCHES "(^|/)(\\.git|build|out|_deps)/" OR _rel MATCHES "^tests/" OR _rel MATCHES "(^|/)CMakeUserPresets\\.json$")
                 continue()
             endif()
             file(SHA256 "${_f}" _h)
