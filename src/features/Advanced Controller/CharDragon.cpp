@@ -723,7 +723,9 @@ namespace CB::feature::controller::dragon {
                 /// @note The camera's goal: near the spine's line the head (at the head, with a margin out, on along the neck); off it, on
                 ///       a flank, a leg, a wing, the spine. By her place, not by which way the skin faces (`crawl`): a steep climb or a bank
                 ///       turns its back away from up, and the top of a wing or a thigh faces up (the review). `off` is 0 with no spine found.
-                const bool line = place.along >= 0.0f && place.off <= lc::SkinHoldTunables{}.spineNear;
+                /// @note A hold on the head's own bone counts as on the line, however far out (a horn, the jaw, the snout): else the view
+                ///       turned back to the body from it.
+                const bool line = (place.along >= 0.0f && place.off <= lc::SkinHoldTunables{}.spineNear) || (bone >= 0 && bone == s.headBone);
                 want            = static_cast<int>(dragon::Goal::Spine);
                 if (line) {
                     const bool  head = s.headBone >= 0 && s.headBone < static_cast<int>(s.pose.size());
