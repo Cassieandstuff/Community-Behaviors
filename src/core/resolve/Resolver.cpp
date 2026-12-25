@@ -1337,7 +1337,8 @@ namespace CB {
                         if (fn == "animationdatasinglefile.txt" || fn == "animationsetdatasinglefile.txt" ||
                             fn == "speeddatasinglefile.txt" || fn == "components.tsv" ||
                             fn == "animations.ledger" || fn == "cache.ready" ||
-                            fn == PathKey(CB::core::discover::kMotionMatchingCacheFile))
+                            fn == PathKey(CB::core::discover::kMotionMatchingCacheFile) ||
+                            fn == PathKey(CB::core::discover::kAnimationSummariesFile))
                             continue;
                         /// @note The packfile caches older builds wrote (motionmatching.hkx, motionmatching-v2.hkx) fall
                         ///       through to the sweep: never kept, so they are deleted below.

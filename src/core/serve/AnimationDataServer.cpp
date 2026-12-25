@@ -6,6 +6,8 @@
 #include <hky/exec/Parallel.h>
 #include "core/discover/BundleReader.h"
 #include "core/discover/PlannedBundles.h"
+#include "core/discover/ServeKey.h"
+#include "core/serve/AnimationSummaries.h"
 #include "core/resolve/CacheKey.h"          // ReadCacheInput — OAR config.json is an input of the cached adsf
 #include "core/bootstrap/CompileGate.h"     // CB::EnsureCompiledAndArmed — lazy compile driven by the first open
 
@@ -186,12 +188,19 @@ namespace CB::core::serve {
         /// @note Animations are parsed once, in parallel (gigabytes of keyframe YAML; the engine's adsf open waits on
         ///       this), each with its actor motion resolved — its record, or extracted from a folded root.
         std::unordered_map<std::string, std::optional<hky::anim::AnimationDef>> anims;
-        const auto parse = [](const std::string& text, const std::string& path) -> std::optional<hky::anim::AnimationDef> {
+        /// @note What the projection needs of an animation whose text is unchanged comes from the last launch's summaries
+        ///       (AnimationSummaries): a cold start then parses only the animations that changed.
+        const fs::path     summariesPath = dataDir / discover::kConsolidatedCacheDir / discover::kAnimationSummariesFile;
+        AnimationSummaries summaries;
+        summaries.Load(summariesPath, resolve::CompilerIdentity(dataDir));
+        const auto parse = [&summaries](const std::string& text, const std::string& path) -> std::optional<hky::anim::AnimationDef> {
+            if (auto kept = summaries.Find(path, text)) return kept;
             try {
                 auto def = hky::anim::AnimationYamlLoader::LoadFromString(text, path);
                 /// @note A motionMatching clip is never projected (AnimDataProjection), so its motion is not extracted.
                 if (def.motionTarget != hky::anim::AnimationDef::MotionTarget::MotionMatching)
                     def.motion = hky::anim::ResolveRootMotion(def);
+                summaries.Keep(path, text, def);
                 return def;
             } catch (const std::exception& e) {
                 LOG_WARN("AnimData: animation '{}' unreadable: {}", path, e.what());
@@ -299,6 +308,10 @@ namespace CB::core::serve {
         }
         r.ok             = true;
         r.cachePath      = cachePath.string();
+        if (std::string serr; !summaries.Save(summariesPath, serr))
+            LOG_WARN("AnimData: the animation summaries weren't kept ({}): the next projection reads every animation again.", serr);
+        LOG_INFO("AnimData: {} of {} animation(s) came from the kept summaries, {} were read.", summaries.Hits(), anims.size(),
+                 anims.size() - std::min(anims.size(), summaries.Hits()));
         const auto ms = [](auto a, auto b) { return std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count(); };
         LOG_INFO("AnimData: projected {} anim project(s) — {} clip(s), {} motion(s), {} animation(s) — from {} bundle(s) in "
                  "{} ms; wrote {}.", st.projects, st.clips, st.motions, anims.size(), bundles.size(), ms(t0, t1), r.cachePath);
