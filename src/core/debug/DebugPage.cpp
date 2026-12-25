@@ -114,6 +114,17 @@ namespace CB::core::debug {
             const std::string label(e.label);
             if (g.checkbox(label.c_str(), &on)) Set(e, on);
             Tip(e.help);
+            if (e.restart) {
+                g.sameLine(0.0f, -1.0f);
+                Call(g.disabled, "%s", "(from the next start)");
+            }
+            if (const std::string forced = ForcedOffReason(e.id); !forced.empty()) {
+                g.sameLine(0.0f, -1.0f);
+                Call(g.disabled, "(off: %s)", forced.c_str());
+            } else if (const bool built = BuildOn(e.id); on != built) {
+                g.sameLine(0.0f, -1.0f);
+                Call(g.disabled, "(yours; the build's is %s)", built ? "on" : "off");
+            }
             if (e.kind == EntryKind::drawing || e.kind == EntryKind::text) {
                 g.sameLine(0.0f, -1.0f);
                 if (g.smallButton("only")) {
@@ -128,8 +139,14 @@ namespace CB::core::debug {
         {
             g.inputHint("##search", "search", g_search, sizeof g_search, 0, nullptr, nullptr);
             g.sameLine(0.0f, -1.0f);
-            if (g.button("All off", Vec2{ 0.0f, 0.0f }))
-                for (const Entry& e : kEntries) Set(e, false);
+            /// @note Drawings and text only: a choice outlives an update, so one press must not leave an experiment or the
+            ///       Havok runtime off for good.
+            if (g.button("Drawings and text off", Vec2{ 0.0f, 0.0f }))
+                for (const Entry& e : kEntries)
+                    if (e.kind == EntryKind::drawing || e.kind == EntryKind::text) Set(e, false);
+            g.sameLine(0.0f, -1.0f);
+            if (g.button("Back to the build's", Vec2{ 0.0f, 0.0f }))
+                for (const Entry& e : kEntries) RemoveValue(kListSection, e.id);
 
             bool anyExperiment = false;
             for (const Entry& e : kEntries) anyExperiment = anyExperiment || e.kind == EntryKind::experiment;
@@ -154,7 +171,7 @@ namespace CB::core::debug {
                     Row(e);
                 }
             }
-            Call(g.disabled, "%s", "Saved to debug.ini until the next update. A drawing shows at once; some logs need a restart.");
+            Call(g.disabled, "%s", "Saved to debug.ini and kept across updates, each until an update changes that entry's own default.");
         }
 
     }  // namespace
