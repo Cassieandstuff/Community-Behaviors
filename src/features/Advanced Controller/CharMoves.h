@@ -1,0 +1,50 @@
+#pragma once
+
+#include "CharGround.h"
+
+#include <hky/locomotion/Hands.h>
+#include <hky/runtime/Physics.h>
+
+#include <array>
+
+/// @file
+/// @brief The player's parkour in the game: HKY's ParkourRun, asked every step of her controller, over the built cells' holds (CharParkourCells.h)
+///        and the game's own collision. Which clip shows each move is her graph's pose search's to pick, from the events and variables told here.
+/// @note  Shaped as CharDragon.h is: the climb on a dragon (HoldClimb) and this are one system, a hold that moves and holds that don't.
+/// @note  Until the old parkour goes (old-parkour-goes.md), New says which of the two she has. NPCs still travel by the old one.
+/// @note  Where her cell isn't built yet she just walks and jumps, and the log says so.
+/// @note  Game units throughout.
+
+namespace CB::feature::controller::moves {
+
+    /// @brief The debug choice `parkour.new-moves`: her moves are these, and nothing of the old parkour is asked for her.
+    bool New();
+
+    /// @brief What the step asks of the controller.
+    enum class Does : std::uint8_t {
+        None,   ///< the usual step runs: walking, falling, the plain jump
+        Has,    ///< she moves at `velocity`: in the air to the engine, no gravity and no fall counted, and a jump waiting is dropped
+        Off,    ///< the move is over: she goes on at `velocity`, on her feet if `stands` and there is a floor, else falling from here
+    };
+
+    struct Out {
+        Does               does = Does::None;
+        hky::physics::Vec3 velocity;
+        bool               stands = false;
+    };
+
+    /// @brief One step of the player's controller, on the ground and in the air. `velocity` is hers now.
+    /// @pre   Asked before anything else reads a press of Jump: one it takes is answered with Has, one it doesn't is her plain jump.
+    Out Step(::bhkCharacterController& c, const Hull& hull, const hky::physics::Vec3& velocity, bool grounded, float dt);
+
+    /// @brief Whether she is on a move or a hold.
+    bool On();
+    /// @brief Her controller goes to something else (water, a mount, a ragdoll, a load): whatever she was doing is over. Any thread.
+    void Lose(const char* why);
+
+    /// @brief Her heading while she is on a move or a hold.
+    bool Heading(float& heading);
+    /// @brief Where her hands go, 0 the left; a weight above 0 replaces the hand's other answers. @return false with neither hand on anything
+    bool Hands(std::array<hky::locomotion::HandAnswer, 2>& out);
+
+}  // namespace CB::feature::controller::moves
