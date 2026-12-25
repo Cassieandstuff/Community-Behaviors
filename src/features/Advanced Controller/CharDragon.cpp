@@ -68,6 +68,8 @@ namespace CB::feature::controller::dragon {
         ///        range peaks near 8,700 units/s, some 430 a step at 20 fps, and her body may be a step or two behind.
         constexpr float kLost = 600.0f, kLostFlying = 2000.0f;
         constexpr double kStopEvery = 0.15;
+        /// @brief The most her velocity closes on where the climb has her, beyond the climb's own (units/s).
+        constexpr float kCorrect = 2000.0f;
         constexpr std::uint32_t kNoCharacterCollisions = 1u << 27;
 
         double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -668,6 +670,13 @@ namespace CB::feature::controller::dragon {
             return out;
         }
         Out out{ Does::Holds, Mul(Sub(o.feet, feet), 1.0f / (std::max)(dt, 1.0e-4f)) };
+        {
+            /// @note What closes on where the climb has her is at most kCorrect beyond the climb's own velocity for her: held off it (a floor
+            ///       under her, the dragon landing on her hold), she presses at that, never at the whole way over one step (the first try:
+            ///       20,000 units/s and more into the floor). Then the stuck check lets her go.
+            const hp::Vec3 extra = Sub(out.velocity, o.velocity);
+            if (const float l = Len(extra); l > kCorrect) out.velocity = Add(o.velocity, Mul(extra, kCorrect / l));
+        }
         if (put) {
             /// @note Put at once: moved where the climb has her on the game thread; till her body is there, she only goes with the hold.
             const hp::Vec3 there = o.feet;
