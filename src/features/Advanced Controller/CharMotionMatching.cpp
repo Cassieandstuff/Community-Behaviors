@@ -625,6 +625,7 @@ namespace CB::feature {
             int                live = -1, liveDone = -1;
             float              liveFor = 0.0f;
             int                pushed = -1;     ///< the foot she last stood on alone, as LastDown has it: the one that pushed her off
+            double             windupFrom    = 0.0;   ///< where in the playing clip the last switch in the air's situation entered it
             std::uint32_t      windupClipGen = 0;   ///< the jump wind-up (ch::takeoff::Generation) the playing clip was switched to for
             std::uint32_t      play = 0;            ///< Playing::play of the last pick, which shows an update later
             bool               airbornePick  = false;   ///< the pick was made with the chooser airborne, as it still is
@@ -657,6 +658,7 @@ namespace CB::feature {
             to.rate          = from.rate;
             to.rateVelocity  = from.rateVelocity;
             to.before        = from.before;
+            to.windupFrom    = from.windupFrom;
             to.windupClipGen = from.windupClipGen;
             to.airbornePick  = from.airbornePick;
             to.play          = from.play;
@@ -1905,7 +1907,7 @@ namespace CB::feature {
         if (isPlayer && !s.part) {
             const std::uint32_t gen = ch::takeoff::Generation();
             if (in[kMovementMode] != 1) s.airbornePick = false;
-            else if (step.switched) s.airbornePick = true;
+            else if (step.switched) s.airbornePick = true, s.windupFrom = step.nextTime;
             if (gen == 0) s.windupClipGen = 0;
             else if (step.switched && in[kMovementMode] == 1) s.windupClipGen = gen;
             /// @note The chooser may be airborne before the wind-up starts (a hang that is busy), its jump picked already: with nothing left to
@@ -1915,7 +1917,11 @@ namespace CB::feature {
                 s.windupClipGen = gen;
             if (gen != 0 && s.windupClipGen == gen && step.nextClip >= 0 && step.nextClip < static_cast<int>(db.clips.size())) {
                 const Clip& c = db.clips[step.nextClip];
-                if (c.takeoff < 0.0f || step.nextTime >= c.takeoff) ch::takeoff::Ready(gen);
+                if (c.takeoff < 0.0f || step.nextTime >= c.takeoff) {
+                    if (!ch::takeoff::IsReady())
+                        LOG_INFO("jump start: '{}' entered at {:.2f} s, takes off at {:.2f} s{}", c.name, s.windupFrom, c.takeoff, s.windupFrom >= c.takeoff ? ": no wind-up of its own is left" : "");
+                    ch::takeoff::Ready(gen);
+                }
                 /// @note One frame less: the clip shows this speed in the next.
                 else if (request.pushOffIn >= 0.0f) request.rate = ps::PushOffRate(c, step.nextTime, request.pushOffIn - timestep);
             }
