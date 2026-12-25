@@ -69,7 +69,7 @@ set(HKY_BUILD_TESTS ${CB_BUILD_HKY_TESTS} CACHE BOOL "Build HKY-SDK's tests" FOR
 set(HKY_BUILD_NAV ON CACHE BOOL "Build hky::nav, navmeshes over Recast & Detour" FORCE)
 FetchContent_Declare(HKY-SDK
     GIT_REPOSITORY https://github.com/Cassieandstuff/HKY-SDK.git
-    GIT_TAG        16da01e0f988b84e317b0b32579c11b14280804d)
+    GIT_TAG        07748fa18aa3198ea4da5585411e5d78557d1e7e)
 FetchContent_MakeAvailable(HKY-SDK)
 get_property(HKY_SCHEMA_DIR GLOBAL PROPERTY HKY_SCHEMA_SOURCE_DIR)
 
@@ -109,7 +109,7 @@ include(CommonLibSSE)   # add_commonlibsse_plugin() — SHARED lib + generated v
 include(FetchContent)
 FetchContent_Declare(BUILDER
     GIT_REPOSITORY https://github.com/Cassieandstuff/libs-BUILDER.git
-    GIT_TAG        5910fa7f280daf2c0f6148b7adbdc068d9b9ab89)
+    GIT_TAG        57bf55296f8b22289e12b1258669c272e204d7f3)
 FetchContent_MakeAvailable(BUILDER)
 
 # ── MASHER: the input layer (github.com/Cassieandstuff/libs-MASHER, README there) ──
@@ -118,7 +118,7 @@ FetchContent_MakeAvailable(BUILDER)
 # so it is made available after it.
 FetchContent_Declare(MASHER
     GIT_REPOSITORY https://github.com/Cassieandstuff/libs-MASHER.git
-    GIT_TAG        936c414e5c91f8010c33f3c50a186f6cf8ab4111)
+    GIT_TAG        cd9fad0fa9b5da1ffb631b48fda260e6de6958db)
 FetchContent_MakeAvailable(MASHER)
 
 # common/: what features build against — the feature SDK and the config scanner. Top-level only.
