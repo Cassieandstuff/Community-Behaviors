@@ -50,9 +50,12 @@ namespace CB::feature::controller::moves {
     bool Hands(std::array<hky::locomotion::HandAnswer, 2>& out);
 
     /// @name On a beam: a narrow top she walks on (moves' beams.md)
+    /// @note  Which beam she is on is Step's to say, once a step (ParkourRun::OnBeam); these answer from what it said last.
     /// @note  She goes on in the ground states, and these take the old rail's three places in them. Asked for the player and with New alone; off a
     ///        beam each returns false and touches nothing.
     /// @{
+    /// @brief Whether she stands on one now.
+    bool OnBeam();
     /// @brief The player's frame: the stick turned into the way along the beam it means, or pushed off its side into a turn on the spot.
     /// @pre   Not asked while an item leads her: the stick isn't hers then.
     bool BeamSteer(const RE::NiPoint3& at, bool sprint, move::State& state, move::Input& in, move::Caps& caps);
@@ -60,6 +63,7 @@ namespace CB::feature::controller::moves {
     ///        stops at its end, and (hx, hy, hz) that laid on the ground.
     bool BeamMove(const Hull& hull, const hky::locomotion::Surface& ground, float dt, bool sprint, float& vx, float& vy, float& hx, float& hy, float& hz);
     /// @brief The floor under her where the rays slipped past the beam, into `fv` as a ray's hit.
+    /// @note  Ask in the air too: on a top a few units wide the rays miss it as she comes down, from a hop or a jump, and she falls past.
     bool BeamStand(const Hull& hull, FloorVerdict& fv);
     /// @}
 

@@ -9,6 +9,7 @@
 #include "CharParkourCells.h"
 
 #include <core/debug/Settings.h>
+#include <hky/locomotion/Beam.h>
 #include <hky/locomotion/ParkourRun.h>
 #include <hky/locomotion/TraversalCheck.h>
 #include <platform/physics/GameGraph.h>
@@ -112,6 +113,9 @@ namespace CB::feature::controller::moves {
             float         shownHeading = 0.0f;
             std::array<lc::HandAnswer, 2> hands;
             std::string   lose;              ///< Lose's why, until the next step
+            std::optional<lc::Beam> beam;    ///< the one she stands on, for the player's frame and the ground step
+            float         beamSpeed = 0.0f;  ///< hers along the ground there (units/s)
+            int           beamWay   = 0;     ///< which way along it the stick meant last
         };
         State& S()
         {
@@ -273,18 +277,124 @@ namespace CB::feature::controller::moves {
             g_on.store(on);
         }
 
+        /// @brief The beam she stands on, as her last update left it, and a line in the log as she steps on or off one.
+        /// @param now that beam, or the one she is about to come down on: the floor is asked for before the update that has her on it
+        void ShowBeam(State& s, const hp::Vec3& feet, std::optional<lc::Beam> now, const char* off)
+        {
+            std::scoped_lock shown(s.shownLock);
+            if (now && !s.beam) {
+                const lc::RailSpot at = now->At(feet);
+                LOG_INFO("moves: on a {} at {}, {:.0f} wide, {:.0f} of it seen ({} to {}), {} on its left and {} on its right", now->Post() ? "post" : "beam", At(feet), at.width,
+                         lc::RailLength(now->rail), lc::Name(now->rail.from), lc::Name(now->rail.to), now->deep.left ? "a drop" : "a step", now->deep.right ? "a drop" : "a step");
+            } else if (!now && s.beam) LOG_INFO("moves: off the beam at {}: {}", At(feet), off);
+            if (!now) s.beamWay = 0;
+            s.beam = std::move(now);
+        }
+
+        std::optional<lc::Beam> BeamNow()
+        {
+            if (!New() || input::GameClock() - g_stepped.load() >= kGone) return std::nullopt;
+            State&           s = S();
+            std::scoped_lock shown(s.shownLock);
+            return s.beam;
+        }
+
         /// @brief She has no move any more. @pre The lock is held.
         void Drop(State& s, const std::string& why)
         {
             if (s.has || s.settle) LOG_INFO("moves: {} is over: {}", s.doing.empty() ? "her move" : s.doing, why);
             if (s.run) s.run->Cancel();
             s.has = false, s.settle.reset(), s.stuck = 0.0f, s.asked.clear(), s.doing.clear();
+            std::scoped_lock shown(s.shownLock);
+            s.beam.reset(), s.beamWay = 0;
         }
     }  // namespace
 
-    bool BeamSteer(const RE::NiPoint3&, bool, move::State&, move::Input&, move::Caps&) { return false; }
-    bool BeamMove(const Hull&, const lc::Surface&, float, bool, float&, float&, float&, float&, float&) { return false; }
-    bool BeamStand(const Hull&, FloorVerdict&) { return false; }
+    bool OnBeam() { return BeamNow().has_value(); }
+
+    bool BeamSteer(const RE::NiPoint3& at, bool, move::State& state, move::Input& in, move::Caps& caps)
+    {
+        const auto beam = BeamNow();
+        if (!beam) return false;
+        const hp::Vec3 feet{ at.x, at.y, at.z };
+        State&         s = S();
+        lc::BeamWish   wish;
+        {
+            std::scoped_lock shown(s.shownLock);
+            wish      = lc::SteerBeam(*beam, feet, in.haveStick && !in.turnInPlace, std::atan2(in.stickX, in.stickY), s.beamSpeed, s.beamWay);
+            s.beamWay = wish.way;
+        }
+        /// @note What the model still has across a thin one would only pull at her: along it alone.
+        if (beam->Thin(feet)) {
+            const lc::RailSpot on = beam->At(feet);
+            const float        v  = beam->Post() ? 0.0f : state.vx * on.dirX + state.vy * on.dirY;
+            state.vx = on.dirX * v, state.vy = on.dirY * v;
+        }
+        if (wish.kind == lc::BeamWish::Kind::None || wish.kind == lc::BeamWish::Kind::Free) return true;
+        /// @note The beam turns the stick, not she: none of what reads how the stick itself moves applies.
+        in.carve = false, in.stickRate = 0.0f, in.snap = false;
+        if (wish.kind == lc::BeamWish::Kind::Turn) {
+            in.turnInPlace = true;
+            return true;
+        }
+        in.stickX = std::sin(wish.heading), in.stickY = std::cos(wish.heading);
+        caps.forward = (std::min)(caps.forward, wish.most);
+        return true;
+    }
+
+    bool BeamMove(const Hull& hull, const lc::Surface& ground, float dt, bool, float& vx, float& vy, float& hx, float& hy, float& hz)
+    {
+        const auto beam = BeamNow();
+        if (!beam || !hull.valid || !(dt > 0.0f)) return false;
+        const hp::Vec3 feet{ hull.cx * k, hull.cy * k, hull.feetZ * k };
+        float          x = vx * k, y = vy * k;
+        if (!lc::MoveOnBeam(*beam, feet, dt, x, y)) return false;
+        if (!beam->Thin(feet)) {
+            vx = x / k, vy = y / k;
+            lc::LayAlong(ground, vx, vy, hx, hy, hz);
+            return true;
+        }
+        /// @note What brings her back to its middle moves her, but is no speed of hers: kept, it would carry her over to the other side.
+        const lc::RailSpot on    = beam->At(feet);
+        const float        speed = (x * on.dirX + y * on.dirY) / k;
+        vx = on.dirX * speed, vy = on.dirY * speed;
+        float gx = 0.0f, gy = 0.0f;
+        lc::LayAlong(ground, vx, vy, gx, gy, hz);
+        const float level = std::hypot(vx, vy), flat = level > 1.0e-4f ? std::hypot(gx, gy) / level : 1.0f;
+        hx = x / k + (flat - 1.0f) * vx, hy = y / k + (flat - 1.0f) * vy;
+        return true;
+    }
+
+    bool BeamStand(const Hull& hull, FloorVerdict& fv)
+    {
+        const auto beam = BeamNow();
+        if (!beam || !Queries(hull)) return false;
+        /// @brief How far over and under the beam's top a foot is set down, and how far beside it she may be (units).
+        constexpr float    kHeight = 24.0f, kBeside = 8.0f;
+        const hp::Vec3     feet{ hull.cx * k, hull.cy * k, hull.feetZ * k };
+        const lc::RailSpot on = beam->At(feet);
+        if (std::hypot(on.at.x - feet.x, on.at.y - feet.y) > 0.5f * on.width + kBeside || std::fabs(on.at.z - feet.z) > kHeight) return false;
+        float                              top = on.at.z;
+        const platform::physics::GameWorld world(hull.world, kMovesTag);
+        const platform::physics::LiveShape foot(hull.collidable, platform::physics::FootShape());
+        if (foot.Shape()) {
+            /// @note A foot, not a ray: it spans what the rays fell through. And what the cell was built from may be gone by now.
+            std::vector<hp::Hit> hits;
+            hp::QueryFilter      f = SceneryFilter(*hull.collidable);
+            f.rejectLeaving        = true;
+            hp::Transform from;
+            from.position = { on.at.x, on.at.y, on.at.z + kHeight };
+            world.CastShape(hp::ShapeRef(hp::ShapeRef{}, &foot), from, { on.at.x, on.at.y, on.at.z - kHeight }, f, hits);
+            if (hits.empty()) return false;
+            top = on.at.z + kHeight * (1.0f - 2.0f * hits.front().fraction);
+        }
+        fv.ground  = controller::Ground::Grounded;
+        fv.support = 1.0f;
+        fv.groundNx = fv.groundNy = 0.0f, fv.groundNz = 1.0f;
+        fv.supportHits = fv.walkableHits = 1;
+        fv.hits[0]     = FloorHit{ true, true, (top - feet.z) / k, 0.0f, 0.0f, 1.0f, 0, nullptr };
+        return true;
+    }
 
     void TellGraph(RE::Actor& to, const lc::SeqOut& words, bool leapt)
     {
@@ -436,7 +546,20 @@ namespace CB::feature::controller::moves {
         const lc::ParkourRunOut o     = s.run->Update(ask);
         const double            took  = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
         const lc::ParkourStage  stage = s.run->Stage();
-        s.hull                        = {};
+        /// @brief She comes down on it: her fall takes her to its top by the next step, or her move has set her on it.
+        std::optional<lc::Beam> beam = s.run->OnBeam();
+        if (o.freed && s.run->Step().arrival == lc::StepHold::Beam) beam = s.run->BeamAt(o.feet);
+        else if (!beam && !o.has && !grounded && velocity.z <= 0.0f) {
+            constexpr float kSoon = 4.0f;
+            beam = s.run->BeamAt(feet);
+            if (beam && (!beam->Thin(feet) || feet.z - beam->At(feet).at.z > kSoon - 2.0f * velocity.z * dt)) beam.reset();
+        }
+        s.hull = {};
+        ShowBeam(s, feet, std::move(beam), o.has ? "she goes on by a move" : !grounded ? "in the air" : ask.careful ? "careful" : "it is over, or down a low side");
+        {
+            std::scoped_lock shown(s.shownLock);
+            s.beamSpeed = std::hypot(velocity.x, velocity.y);
+        }
         /// @note Once a second at most, the worst of them: told each time, the log itself costs.
         if (took > kSlow) ++s.slow, s.slowest = (std::max)(s.slowest, took);
         if (s.slow > 0 && s.clock - s.slowAt >= 1.0) {
@@ -454,7 +577,7 @@ namespace CB::feature::controller::moves {
             const auto&              look = s.run->Ranking();
             const auto               it   = std::ranges::find(look.ranked, s.run->On(), &lc::ParkourChoice::id);
             s.doing = std::format("{} {}", lc::Name(step.kind), s.run->On() < 0 ? std::string("over or onto what is ahead") : std::format("to hold {}", s.run->On()));
-            LOG_INFO("moves: {} from {} at {}{}, to {}, rise {:.0f}, {:.2f} s{}{}", s.doing, lc::Name(was), At(feet), jump ? " by Jump" : "", At(step.target), step.rise, step.seconds,
+            LOG_INFO("moves: {} from {} at {}{}, to {}, rise {:.0f}, {:.2f} s{}{}", s.doing, lc::Name(was), At(feet), o.hopped ? " by herself, the stick held at the gap" : jump ? " by Jump" : "", At(step.target), step.rise, step.seconds,
                      it != look.ranked.end() ? std::format(" ({}, cost {:.2f}, {} in reach)", lc::Name(it->hop.kind), it->cost, look.ranked.size()) : std::string(),
                      s.run->On() < 0 && s.front ? std::format("; ahead {:.0f} high, {:.0f} deep", s.front->obstacleHeight, s.front->obstacleDepth) : std::string());
             if (step.arrival == lc::StepHold::Hang) motion::FreeHands(player, step.seconds);
