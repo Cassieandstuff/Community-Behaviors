@@ -12,6 +12,7 @@
 #include <platform/thread/Thread.h>
 
 #include <array>
+#include <cmath>
 #include <optional>
 #include <string>
 #include <vector>
@@ -41,6 +42,11 @@ namespace CB::feature::sequencer {
         constexpr std::string_view kCategory  = "door";
         constexpr std::string_view kDoorRole  = "door";
         constexpr std::string_view kActorRole = "actor";
+        /// @brief How far out from the face the opener stands, in units, while its clip has no `actor` mark track of its own:
+        ///        the stand-in (Sequencer.hky, made from vanilla's mt_activatedoor) has none, so the door's mark carries the
+        ///        reach to the handle.
+        /// @warning Set it to 0 once the door clip carries its own mark, or the opener stands twice as far out.
+        constexpr float kStandInReach = 40.0f;
         /// @brief The listener field the grip's place goes in; CB keeps its variable current while the panel turns.
         constexpr std::string_view kHandleField = "handle";
 
@@ -86,8 +92,12 @@ namespace CB::feature::sequencer {
             }
             const RE::NiPoint3 o    = opener.GetPosition();
             const std::size_t  face = loc::FaceOf(grips, { o.x, o.y, o.z });
-            const auto         mark = loc::GripMark(grips[face], { 0.0f, 0.0f, 1.0f });
+            auto               mark = loc::GripMark(grips[face], { 0.0f, 0.0f, 1.0f });
             if (!mark) return std::nullopt;
+            if (const float flat = std::hypot(grips[face].out[0], grips[face].out[1]); flat > 1e-4f) {
+                mark->t[0] += grips[face].out[0] / flat * kStandInReach;
+                mark->t[1] += grips[face].out[1] / flat * kStandInReach;
+            }
             const auto& at = grips[face].at;
             return DoorMark{ *mark,
                              { { "side", static_cast<std::int32_t>(face) }, { std::string(kHandleField), std::array<float, 4>{ at[0], at[1], at[2], 0.0f } } },
