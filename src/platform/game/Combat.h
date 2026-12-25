@@ -24,6 +24,13 @@ namespace CB::platform::game {
     ///       staggerMagnitude / staggerDirection and fires the Stagger action. `aggressor` may be null.
     void Actor_Stagger(RE::Actor* actor, float magnitude, RE::Actor* aggressor);
 
+    /// @brief Hands `attacker`'s weapon hit to `target`, whoever picked it: on-hit spells, HitData, skill experience, the impact, block, stagger
+    ///        and damage. The clip's HitFrame ends here after the game's own pick.
+    /// @param arrow the projectile, null for a melee hit
+    /// @note  Reads the attacker's process for its attack data and weapon; does nothing to a ghost, or for an attacker with no process.
+    /// @pre   The main thread, as the game's own call (a HitFrame on a job thread is queued to it).
+    void Actor_DeliverWeaponHit(RE::Actor* attacker, RE::Actor* target, void* arrow, bool leftHand);
+
     /// @brief The weapon/arrow hit delivery's Actor::IsGhost(target) CALL: true returns before anything is built, so
     ///        the hit passes through (no HitData, impact, stagger, on-hit spell, block XP or damage).
     /// @note The redirect MaxsuIFrame uses; Actor::IsGhost itself serves the engine elsewhere and stays untouched.
