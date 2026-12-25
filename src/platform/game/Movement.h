@@ -93,6 +93,19 @@ namespace CB::platform::game {
     /// @warning Vanilla's never returns for a NaN: it adds full turns while the angle is "below 0".
     float HeadingOfDirection(const float* direction);
 
+    /// @brief What an NPC's planner has come to for this frame, before the mover smooths it: `frame` is the part read here.
+    /// @note  It holds the circles (moving, 0x1c each) and boxes (0xa8 each) in the way at +0x00 and +0x20 (1.6.1170).
+    struct MovementPlan {
+        std::byte     obstacles[0x40];
+        MovementFrame frame;   ///< angles[2] is the heading in the world to go, speed how fast
+    };
+    static_assert(offsetof(MovementPlan, frame) == 0x40);
+    /// @brief The planner's last word: whether what it means to do runs into anyone within about a second, and if so another
+    ///        way: 45 or 90 degrees to either side of `asked`, then slower, else speed 0 (it waits).
+    /// @param asked the way its path goes: angles[3], then the speed
+    /// @note  Where the way is free `plan` is left as it was. Runs inside MovementControllerNPC_ComputeFrameMovement.
+    void MovementPlanner_StepRound(void* planner, MovementPlan* plan, const float* asked);
+
     /// @brief What the AI asks SelectIdle for. Game units, seconds, radians.
     /// @note Filled at 0x141219750 (a path's start), 0x141218820 and 0x1411b3cb0 (its end), 1.6.1170.
     struct SelectIdleRequest {
