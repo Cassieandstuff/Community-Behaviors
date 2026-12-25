@@ -28,6 +28,10 @@ namespace CB::feature::prompt {
         constexpr std::array kTimes{ 4.0f, 2.5f, 1.5f };
         /// @brief Game seconds between climbing on and the first prompt, and between a result and the next.
         constexpr double kRest = 2.0;
+        /// @brief Off the dragon this long before she counts as off it, in game seconds and frames: the climb shows her on it by real
+        ///        time, so after a pause it says no for a frame or two.
+        constexpr double        kOffAfter  = 0.25;
+        constexpr std::uint64_t kOffFrames = 5;
 
         /// @return the dragon she is on, empty off one
         RE::ActorHandle Dragon()
@@ -45,12 +49,23 @@ namespace CB::feature::prompt {
         void Poll()
         {
             static RE::ActorHandle dragon;
-            static double          next  = 0.0;
+            static double          next  = 0.0, seen = 0.0;
+            static std::uint64_t   seenFrame = 0;
             static std::size_t     round = 0;
             if (!core::debug::On("tools.prompt")) return;
 
-            const double          now = input::GameClock();
-            const RE::ActorHandle on  = Dragon();
+            /// @note Nothing is asked in a pause, and nothing lapses in one: the prompt stands still until the game goes on.
+            auto* ui = RE::UI::GetSingleton();
+            if (ui && ui->GameIsPaused()) return;
+
+            const double    now = input::GameClock();
+            RE::ActorHandle on  = Dragon();
+            if (on) {
+                seen      = now;
+                seenFrame = input::GameFrame();
+            } else if (now - seen < kOffAfter || input::GameFrame() - seenFrame < kOffFrames) {
+                on = dragon;
+            }
             if (on != dragon) {
                 dragon = on;
                 next   = now + kRest;
@@ -60,8 +75,8 @@ namespace CB::feature::prompt {
 
             const float seconds = kTimes[round % kTimes.size()];
             const State state   = Ask(kWho, { .action = "Shout", .on = dragon, .bone = "NPC Head", .seconds = seconds });
-            if (state != State::Pressed && state != State::Missed) return;
-            LOG_INFO("prompt tool: {} ({} s)", state == State::Pressed ? "pressed" : "missed", seconds);
+            if (state == State::None || state == State::Waiting) return;
+            LOG_INFO("prompt tool: {} ({} s)", state == State::Pressed ? "pressed" : state == State::Missed ? "missed" : "the dragon is gone", seconds);
             End(kWho);
             next = now + kRest;
             ++round;

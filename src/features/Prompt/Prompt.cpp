@@ -30,6 +30,8 @@ namespace CB::feature::prompt {
         constexpr double        kLapse       = 0.25;
         constexpr std::uint64_t kLapseFrames = 3;
         constexpr float         kLeastTime   = 0.1f;
+        /// @brief How long after its end a prompt's picture still follows its bone: longer than any ending of CB.Prompt's.
+        constexpr double kFollow = 1.5;
         /// @brief Prompts added without one ever attaching before the swf counts as broken (logged once, pictures off).
         constexpr int kAttachTries = 8;
 
@@ -96,7 +98,7 @@ namespace CB::feature::prompt {
             PadButton{ Orbis::kPS3_Back, "view", "" },
         };
 
-        enum class Phase : std::uint8_t { Waiting, Pressed, Missed, Gone };
+        enum class Phase : std::uint8_t { Waiting, Pressed, Missed, Lost, Gone };
 
         /// @brief One prompt, from its first Ask until its picture has faded. What changes after that Ask is read and written under
         ///        Shared::lock; `keys` only by the main thread.
@@ -116,6 +118,10 @@ namespace CB::feature::prompt {
             bool                    hasKey = false, hasPad = false;
             bool                    onPad  = false;  ///< the glyph shown
             bool                    drawn  = false;  ///< its widget was added
+            bool                    armed  = false;  ///< a press counts: the button was taken in an earlier frame (main thread)
+
+            bool         placed = false;   ///< `at` is the bone's place
+            RE::NiPoint3 at;
         };
 
         struct Shared {
@@ -141,6 +147,7 @@ namespace CB::feature::prompt {
             std::uint64_t            pressAt  = 0;
             std::vector<std::pair<masher::TakeoverId, input::Key>> taken;
             std::shared_ptr<Live>    takenFor;               ///< the prompt they were taken for
+            std::vector<std::shared_ptr<Live>> shown;        ///< the prompts whose bone is followed: the current one and those fading
         };
         Main& M()
         {
@@ -170,7 +177,8 @@ namespace CB::feature::prompt {
                 Phase        phase;
                 double       since = 0.0, left = 0.0;
                 Glyph        glyph;
-                bool         onPad = false;
+                bool         onPad = false, placed = false;
+                RE::NiPoint3 at;
                 {
                     std::scoped_lock guard(Sh().lock);
                     phase = _live->phase;
@@ -178,13 +186,15 @@ namespace CB::feature::prompt {
                     left  = 1.0 - since / _live->seconds;
                     onPad = _live->onPad;
                     glyph = onPad ? _live->padGlyph : _live->keyGlyph;
+                    placed = _live->placed;
+                    at     = _live->at;
                 }
                 if (const Sent want = onPad ? Sent::Pad : Sent::Key; _sent != want) {
                     const RE::GFxValue args[2] = { RE::GFxValue(glyph.shape.c_str()), RE::GFxValue(glyph.label.c_str()) };
                     _object.Invoke("setButton", nullptr, args, 2);
                     _sent = want;
                 }
-                Place();
+                Place(placed ? &at : nullptr);
                 if (phase == Phase::Waiting) {
                     const RE::GFxValue args[2] = { RE::GFxValue(left), RE::GFxValue(since) };
                     _object.Invoke("showLeft", nullptr, args, 2);
@@ -203,25 +213,23 @@ namespace CB::feature::prompt {
         private:
             enum class Sent : std::uint8_t { Nothing, Key, Pad };
 
-            /// @note The bone is looked up each frame and never held: its last reference must not drop on TrueHUD's side.
-            void Place()
+            /// @param at the bone's place in the world, null without one
+            /// @note  This may run off the main thread, so no actor or 3D is touched here: Follow reads the bone.
+            void Place(const RE::NiPoint3* at)
             {
                 const RE::GRectF rect   = _view->GetVisibleFrameRect();
                 const float      width  = rect.right - rect.left, height = rect.bottom - rect.top;
                 float            x = kSpotX * width, y = kSpotY * height, size = kSize;
 
-                const RE::NiPointer<RE::Actor> actor  = _live->on.get();
-                RE::NiAVObject* const          root   = actor ? actor->Get3D() : nullptr;
-                RE::NiAVObject* const          bone   = root ? root->GetObjectByName(_live->bone) : nullptr;
-                RE::NiCamera* const            camera = RE::Main::WorldRootCamera();
-                if (bone && camera) {
+                RE::NiCamera* const camera = RE::Main::WorldRootCamera();
+                if (at && camera) {
                     float sx = 0.0f, sy = 0.0f, sz = 0.0f;
                     /// @note It gives the camera port's 0-1, y up; Flash's y runs down.
-                    if (camera->WorldPtToScreenPt3(bone->world.translate, sx, sy, sz, 1.0e-5f) && sz > 0.0f) {
+                    if (camera->WorldPtToScreenPt3(*at, sx, sy, sz, 1.0e-5f) && sz > 0.0f) {
                         const float edge = kEdge * height;
                         x                = std::clamp(sx * width, edge, width - edge);
                         y                = std::clamp((1.0f - sy) * height, edge, height - edge);
-                        const float away = camera->world.translate.GetDistance(bone->world.translate);
+                        const float away = camera->world.translate.GetDistance(*at);
                         size             = std::clamp(kSize * kFullAt / (std::max)(away, 1.0f), kFarSize, kSize);
                     }
                 }
@@ -233,7 +241,7 @@ namespace CB::feature::prompt {
                 _object.Invoke("place", nullptr, args, 3);
             }
 
-            const std::shared_ptr<Live> _live;   ///< `on` and `bone` never change after Ask: read without the lock
+            const std::shared_ptr<Live> _live;
             Sent                        _sent    = Sent::Nothing;
             bool                        _retired = false;
         };
@@ -242,6 +250,22 @@ namespace CB::feature::prompt {
         {
             p.phase   = phase;
             p.endedAt = now;
+        }
+
+        /// @brief Reads `p`'s bone for its widget. A bone or an actor no longer there leaves the last place it had.
+        /// @return false when the actor it is on is gone: dead, unloaded, or without 3D
+        /// @pre    Main thread, under Shared::lock.
+        bool Follow(Live& p)
+        {
+            if (!p.on) return true;
+            const RE::NiPointer<RE::Actor>      actor = p.on.get();
+            const RE::NiPointer<RE::NiAVObject> root{ actor ? actor->Get3D() : nullptr };
+            if (!root) return false;
+            if (const auto* bone = root->GetObjectByName(p.bone)) {
+                p.at     = bone->world.translate;
+                p.placed = true;
+            }
+            return !actor->IsDead();
         }
 
         /// @brief Which device she used last, for the button shown. Before any use, the one the game itself reads.
@@ -340,7 +364,15 @@ namespace CB::feature::prompt {
                 Shared&          s = Sh();
                 std::scoped_lock guard(s.lock);
                 p = s.current;
+                std::erase_if(m.shown, [now](const auto& l) { return l->phase != Phase::Waiting && now - l->endedAt > kFollow; });
+                for (const auto& l : m.shown)
+                    if (l != p) Follow(*l);
                 if (p) {
+                    if (!std::ranges::contains(m.shown, p)) m.shown.push_back(p);
+                    if (const bool there = Follow(*p); !there && p->phase == Phase::Waiting) {
+                        Finish(*p, Phase::Lost, now);
+                        LOG_INFO("prompt: the one '{}' was on for {} is gone (dead or unloaded)", p->action, p->who);
+                    }
                     if (now - p->askedAt > kLapse && input::GameFrame() - p->askedFrame > kLapseFrames) {
                         if (p->phase == Phase::Waiting) {
                             Finish(*p, Phase::Gone, now);
@@ -353,7 +385,7 @@ namespace CB::feature::prompt {
                         p->onPad = p->hasPad && (m.pad || !p->hasKey);
                         const double left = p->seconds - (now - p->startedAt);
                         /// @note The press first: one in the frame the time runs out in was in time.
-                        if (masher::GameplayOwnsInput() && std::ranges::any_of(p->keys, [](input::Key k) { return input::Pressed(k); })) {
+                        if (p->armed && masher::GameplayOwnsInput() && std::ranges::any_of(p->keys, [](input::Key k) { return input::Pressed(k); })) {
                             Finish(*p, Phase::Pressed, now);
                             LOG_INFO("prompt: '{}' pressed for {}, {:.2f} s left of {:.2f}", p->action, p->who, (std::max)(left, 0.0), p->seconds);
                         } else if (left <= 0.0) {
@@ -371,6 +403,8 @@ namespace CB::feature::prompt {
                 for (const input::Key& k : p->keys)
                     if (const masher::TakeoverId id = masher::TakeOver(k, 0.0f)) m.taken.emplace_back(id, k);
             }
+            /// @note Set last: a press in the frame the prompt began went to the game, so it's no answer.
+            if (waiting) p->armed = !p->takesPress || m.takenFor == p;
             if (p) Draw(m, p);
         }
 
@@ -408,6 +442,7 @@ namespace CB::feature::prompt {
         switch (p.phase) {
         case Phase::Pressed: return State::Pressed;
         case Phase::Missed:  return State::Missed;
+        case Phase::Lost:    return State::Lost;
         default:             return State::Waiting;
         }
     }

@@ -20,20 +20,23 @@ namespace CB::feature::prompt {
         Waiting,
         Pressed,   ///< in time
         Missed,
+        Lost,      ///< the actor it was on died, unloaded or lost its 3D while it waited: neither pressed nor missed
     };
 
     struct Request {
         std::string_view action;            ///< the control as the game names it ("Shout"): its button is read from the player's controls
-        RE::ActorHandle  on;
-        std::string_view bone;              ///< of `on`'s 3D, exact case. A bone it hasn't: the button sits low in the screen's middle
+        RE::ActorHandle  on;                ///< an empty handle: on nobody, low in the screen's middle, and never Lost
+        std::string_view bone;              ///< of `on`'s 3D, exact case. A bone it hasn't: low in the screen's middle too
         float            seconds = 0.0f;    ///< game seconds to press it in
-        bool             takesPress = true; ///< the game isn't handed that button while the prompt waits (it would shout as well)
+        /// @brief The game isn't handed that button while the prompt waits (it would shout as well).
+        /// @note  A press counts only from the frame after it was taken, so none does both.
+        bool takesPress = true;
     };
 
     /// @brief `who` asks for a prompt, every frame for as long as it wants it. The first call starts the time; the rest say how it stands.
     ///        No longer asked for, it goes away by itself, with no result.
     /// @param who names the asker, by content
-    /// @note  Once Pressed or Missed it answers the same until End, or until `who` stops asking: then the next Ask starts anew.
+    /// @note  Once Pressed, Missed or Lost it answers the same until End, or until `who` stops asking: then the next Ask starts anew.
     /// @note  What the first call asked for stays; later requests aren't read. One prompt at a time. Any thread.
     State Ask(const char* who, const Request& request);
 
