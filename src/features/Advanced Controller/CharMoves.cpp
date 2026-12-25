@@ -2,6 +2,8 @@
 
 #include "CharMoves.h"
 
+#include "CharCareful.h"
+
 #include "CharGraph.h"
 #include "CharMotionMatching.h"
 #include "CharParkourCells.h"
@@ -100,6 +102,9 @@ namespace CB::feature::controller::moves {
             double        askedAt = 0.0;
             std::uint32_t wasPlay = 0;
             std::string   wasClip;
+
+            int           slow = 0;          ///< looks over kSlow since the last line about them ...
+            double        slowest = 0.0, slowAt = 0.0;
 
             std::string   doing;             ///< the move under way, for its end's line
 
@@ -398,12 +403,12 @@ namespace CB::feature::controller::moves {
         s.cells.Update(s.has ? s.want : feet, s.run->On());
         if (const bool built = s.cells.Here(feet); built != s.built) {
             s.built = built;
-            LOG_INFO("moves: the cell at {} is {}", At(feet), built ? "built: she can go to its holds" : "not built (indoors none is): no holds, only over or onto what stands ahead");
+            LOG_INFO("moves: the cell at {} is {}", At(feet), built ? "built: she can go to its holds" : "not built yet: no holds, only over or onto what stands ahead");
         }
 
         lc::ParkourRunAsk ask;
         ask.now = s.clock, ask.dt = dt, ask.feet = feet, ask.velocity = velocity, ask.grounded = grounded;
-        ask.heading = player->GetAngleZ(), ask.jump = jump, ask.letGo = letGo;
+        ask.heading = player->GetAngleZ(), ask.jump = jump, ask.letGo = letGo, ask.careful = careful::Held();
         if (float x = 0.0f, y = 0.0f; rail::StickAxes(x, y)) {
             const float l = (std::max)(std::hypot(x, y), 1.0f);
             ask.stick     = { x / l, y / l, 0.0f };
@@ -421,7 +426,14 @@ namespace CB::feature::controller::moves {
         const double            took  = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
         const lc::ParkourStage  stage = s.run->Stage();
         s.hull                        = {};
-        if (took > kSlow) LOG_INFO("moves: a look took {:.1f} ms ({} holds near, {} rays)", took, s.run->Nodes().size(), s.rays);
+        /// @note Once a second at most, the worst of them: told each time, the log itself costs.
+        if (took > kSlow) ++s.slow, s.slowest = (std::max)(s.slowest, took);
+        if (s.slow > 0 && s.clock - s.slowAt >= 1.0) {
+            LOG_INFO("moves: {} slow look(s), the longest {:.1f} ms (now {} holds near, {} rays)", s.slow, s.slowest, s.run->Nodes().size(), s.rays);
+            s.slow = 0, s.slowest = 0.0, s.slowAt = s.clock;
+        }
+        if (const int none = s.run->NoWay(); none > 0 && (jump || was == lc::ParkourStage::Free))
+            LOG_INFO("moves: {} at {}: {} left out, her body has no way there{}", jump ? "Jump" : "in the air", At(feet), none, s.run->Stage() == was ? "" : "; the next best is free");
         if (s.spent) LOG_INFO("moves: more than {} rays in one look: the rest went by the cells alone", kRays);
 
         Answered(s, ask.plays, s.run->tunables.step.takes);

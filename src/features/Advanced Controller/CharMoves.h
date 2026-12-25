@@ -12,7 +12,7 @@
 ///        and the game's own collision. Which clip shows each move is her graph's pose search's to pick, from the events and variables told here.
 /// @note  Shaped as CharDragon.h is: the climb on a dragon (HoldClimb) and this are one system, a hold that moves and holds that don't.
 /// @note  Until the old parkour goes (old-parkour-goes.md), New says which of the two she has. NPCs still travel by the old one.
-/// @note  Where her cell isn't built there are no holds, only what stands ahead to go over or onto, and the log says so. No interior is built.
+/// @note  Where her cell isn't built there are no holds, only what stands ahead to go over or onto, and the log says so.
 /// @note  Game units throughout.
 
 namespace CB::feature::controller::moves {
