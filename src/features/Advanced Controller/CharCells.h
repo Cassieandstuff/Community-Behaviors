@@ -29,8 +29,11 @@ namespace CB::feature::controller::cells {
     bool Ready(RE::FormID cell);
     /// @brief The same for the attached cell holding `point` (game units).
     bool ReadyAt(const hky::physics::Vec3& point);
-    /// @brief The cell's published build; null when not ready.
+    /// @brief The cell's published build; null when not ready. Any thread: a pointer copied under a lock held for nothing else.
     std::shared_ptr<const hky::locomotion::NavCellBuild> Built(RE::FormID cell);
+    /// @brief Lets go of a build on CharCells' pool, so the last reference is never dropped (the whole place graph freed) on the caller's
+    ///        thread: the physics step's.
+    void Release(std::shared_ptr<const hky::locomotion::NavCellBuild> build);
     /// @brief The published builds whose cell, grown by `radius`, holds `at` (game units), the one `at` is in first; an interior: just it.
     ///        Any thread: a lookup under CharCells' lock, never a wait for a build.
     std::vector<std::shared_ptr<const hky::locomotion::NavCellBuild>> BuiltNear(const hky::physics::Vec3& at, float radius);

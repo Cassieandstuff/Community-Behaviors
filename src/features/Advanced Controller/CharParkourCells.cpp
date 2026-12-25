@@ -34,7 +34,15 @@ namespace CB::feature::controller::cells {
         int                           here = -1, held = -1;
         /// @brief The next slot a new build takes: round the ring, so an id let go is not soon another build's.
         int                           next = 0;
-        std::vector<lc::ParkourNode>  found;   ///< reused
+        std::vector<lc::ParkourNode>  found, old;   ///< reused
+
+        void Drop(int s)
+        {
+            Slot& slot = slots[static_cast<std::size_t>(s)];
+            slot.nodes.reset();
+            Release(std::move(slot.build));
+            slot = {};
+        }
 
         static int SlotOf(int id) { return id < 0 ? -1 : (id >> kSlotBits) < kSlots ? id >> kSlotBits : -1; }
 
@@ -66,7 +74,14 @@ namespace CB::feature::controller::cells {
         auto             b    = cell ? Built(cell) : nullptr;
         m->here               = b && b->place && b->chain ? m->Take(cell, std::move(b), m->held) : -1;
         for (int s = 0; s < kSlots; ++s)
-            if (s != m->here && s != m->held) m->slots[static_cast<std::size_t>(s)] = {};
+            if (s != m->here && s != m->held && m->slots[static_cast<std::size_t>(s)].build) m->Drop(s);
+    }
+
+    void ParkourCells::Clear()
+    {
+        for (int s = 0; s < kSlots; ++s)
+            if (m->slots[static_cast<std::size_t>(s)].build) m->Drop(s);
+        m->here = m->held = -1;
     }
 
     lc::ParkourWorld ParkourCells::World()
@@ -74,18 +89,40 @@ namespace CB::feature::controller::cells {
         lc::ParkourWorld w;
         w.nodes = [this](const ph::Vec3& at, int on, std::vector<lc::ParkourNode>& out) {
             out.clear();
-            const int onSlot = Impl::SlotOf(on);
-            const int asked[2] = { m->here, m->held != m->here ? m->held : -1 };
-            for (const int s : asked) {
-                if (s < 0) continue;
-                Impl::Slot& slot = m->slots[static_cast<std::size_t>(s)];
-                if (!slot.nodes) continue;
-                slot.nodes->Near(at, onSlot == s ? on & kLocal : -1, m->found);
-                for (lc::ParkourNode n : m->found) {
-                    n.id = (s << kSlotBits) | n.id;
-                    out.push_back(n);
-                }
+            const int  onSlot = Impl::SlotOf(on);
+            const auto take   = [&](int s, const std::vector<lc::ParkourNode>& from, int keep) {
+                for (lc::ParkourNode n : from)
+                    if (keep < -1 || n.joined || n.id == keep) n.id = (s << kSlotBits) | n.id, out.push_back(n);
+            };
+            const int here = m->here >= 0 && m->slots[static_cast<std::size_t>(m->here)].nodes ? m->here : -1;
+            const int held = m->held >= 0 && m->held != here && m->slots[static_cast<std::size_t>(m->held)].nodes ? m->held : -1;
+            if (held < 0) {
+                if (here < 0) return;
+                m->slots[static_cast<std::size_t>(here)].nodes->Near(at, onSlot == here ? on & kLocal : -1, m->found);
+                return take(here, m->found, -2);
             }
+            /// @note She is on a build older than her cell's now (built again under her, or she came from the next cell): the new build's
+            ///       stop at her hold's place takes its part, and the old build is left out; with none there, only the old stops along her
+            ///       line are offered beside the new build's, never a stop of the old one that may have moved or gone (the review, 2026-12-25).
+            const int mine = on & kLocal;
+            m->slots[static_cast<std::size_t>(held)].nodes->Near(at, mine, m->old);
+            const auto hers = std::find_if(m->old.begin(), m->old.end(), [&](const lc::ParkourNode& n) { return n.id == mine; });
+            if (here >= 0) {
+                lc::PlaceNodes& now = *m->slots[static_cast<std::size_t>(here)].nodes;
+                now.Near(at, -1, m->found);
+                if (hers != m->old.end()) {
+                    const ph::Vec3& p    = hers->spot.at;
+                    const auto      same = std::find_if(m->found.begin(), m->found.end(), [&](const lc::ParkourNode& n) {
+                        return std::hypot(n.spot.at.x - p.x, n.spot.at.y - p.y, n.spot.at.z - p.z) < 1.0f;
+                    });
+                    if (same != m->found.end()) {
+                        now.Near(at, same->id, m->found);
+                        return take(here, m->found, -2);
+                    }
+                }
+                take(here, m->found, -2);
+            }
+            take(held, m->old, mine);
         };
         w.blocked = [this](const ph::Vec3& a, const ph::Vec3& b) {
             for (const int s : { m->here, m->held })

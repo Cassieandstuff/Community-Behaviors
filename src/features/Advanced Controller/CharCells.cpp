@@ -181,6 +181,22 @@ namespace CB::feature::controller::cells {
             return *s;
         }
 
+        /// @brief The published builds by attached cell, apart from State: its lock is held only to read or swap a pointer, never while a
+        ///        tile is built or fitted (the review, 2026-12-25: the player's physics step waited behind the hook's delivery thread, which
+        ///        holds State's lock into NavWorld's). Builds it lets go are freed on the pool, not on the reader's thread.
+        /// @invariant Taken last: nothing else is locked while it is held, so it never waits on another lock.
+        struct Shelf {
+            std::mutex                                                          lock;
+            std::unordered_map<RE::FormID, std::shared_ptr<const lc::NavCellBuild>> built;
+            std::map<lc::NavCellKey, RE::FormID>                               formOf;   ///< by attached cell's key
+            Pool*                                                               pool = nullptr;
+        };
+        Shelf& Sh()
+        {
+            static auto* s = new Shelf;
+            return *s;
+        }
+
         int ModelId(State& s, const std::string& model, const std::string& part)
         {
             const auto key = std::make_pair(model, part);
@@ -220,6 +236,10 @@ namespace CB::feature::controller::cells {
             const long        asked = text.empty() ? 2 : std::strtol(text.c_str(), nullptr, 10);
             const unsigned    n     = static_cast<unsigned>(std::clamp<long>(asked, 1, static_cast<long>(hky::exec::MaxWorkers())));
             s.pool                  = std::make_unique<Pool>(n);
+            {
+                std::lock_guard lock(Sh().lock);
+                Sh().pool = s.pool.get();
+            }
             s.tiles                 = std::make_shared<hn::NavWorld>(hn::WorldDesc{ .cellSize = 4096.0f, .firstLink = 1u << 31 });
             lc::NavCellSettings settings;
             settings.workers = static_cast<int>(n), settings.loop = &s.pool->loop;
@@ -263,6 +283,16 @@ namespace CB::feature::controller::cells {
             sources.log      = [](const std::string& line) { LOG_INFO("{}", line); };
             sources.released = [] { CB::platform::traversal::TrimModels(); };
             sources.cached   = [] { return CB::platform::traversal::ModelsKeptBytes(); };
+            sources.published = [](const lc::NavCellKey& key, const std::shared_ptr<const lc::NavCellBuild>& b) {
+                std::shared_ptr<const lc::NavCellBuild> old;
+                {
+                    Shelf&          sh = Sh();
+                    std::lock_guard lock(sh.lock);
+                    const auto      f = sh.formOf.find(key);
+                    if (f == sh.formOf.end()) return;
+                    old = std::exchange(sh.built[f->second], b);
+                }
+            };
             sources.threadStart = [] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); };
             sources.name = [](int model) {
                 std::lock_guard lock(S().lock);
@@ -289,6 +319,10 @@ namespace CB::feature::controller::cells {
                 Make(s);
                 const lc::NavCellKey key = KeyOfInfo(cell);
                 s.keyOf[cell.cell]       = key;
+                {
+                    std::lock_guard lock(Sh().lock);
+                    Sh().formOf[key] = cell.cell;
+                }
                 s.cells->Attach(key);
                 /// @note The game's own floor first, copied here (the main thread's), added on a worker: our tile joins it by seams.
                 if (!cell.interior)
@@ -317,6 +351,15 @@ namespace CB::feature::controller::cells {
                 std::lock_guard lock(s.lock);
                 const auto      it = s.keyOf.find(cell.cell);
                 if (it == s.keyOf.end() || !s.cells) return;
+                {
+                    std::shared_ptr<const lc::NavCellBuild> gone;
+                    {
+                        std::lock_guard lock(Sh().lock);
+                        Sh().formOf.erase(it->second);
+                        if (const auto b = Sh().built.find(cell.cell); b != Sh().built.end()) gone = std::move(b->second), Sh().built.erase(b);
+                    }
+                    if (gone) s.pool->Submit([gone = std::move(gone)]() mutable { gone.reset(); });
+                }
                 s.cells->Detach(it->second);
                 if (!it->second.interior) s.tiles->RemoveCell(it->second.x, it->second.y);
                 s.keyOf.erase(it);
@@ -416,10 +459,10 @@ namespace CB::feature::controller::cells {
 
     bool Ready(RE::FormID cell)
     {
-        State& s = S();
-        std::lock_guard lock(s.lock);
-        const auto      it = s.keyOf.find(cell);
-        return it != s.keyOf.end() && s.cells && s.cells->Ready(it->second);
+        Shelf&          sh = Sh();
+        std::lock_guard lock(sh.lock);
+        const auto      it = sh.built.find(cell);
+        return it != sh.built.end() && it->second;
     }
 
     bool ReadyAt(const ph::Vec3& point) { return Ready(world::CellAt(point)); }
@@ -433,29 +476,40 @@ namespace CB::feature::controller::cells {
 
     std::shared_ptr<const lc::NavCellBuild> Built(RE::FormID cell)
     {
-        State& s = S();
-        std::lock_guard lock(s.lock);
-        const auto      it = s.keyOf.find(cell);
-        return it != s.keyOf.end() && s.cells ? s.cells->Built(it->second) : nullptr;
+        Shelf&          sh = Sh();
+        std::lock_guard lock(sh.lock);
+        const auto      it = sh.built.find(cell);
+        return it != sh.built.end() ? it->second : nullptr;
+    }
+
+    void Release(std::shared_ptr<const lc::NavCellBuild> build)
+    {
+        if (!build) return;
+        Pool* pool = nullptr;
+        {
+            std::lock_guard lock(Sh().lock);
+            pool = Sh().pool;
+        }
+        if (pool) pool->Submit([build = std::move(build)]() mutable { build.reset(); });
     }
 
     std::vector<std::shared_ptr<const lc::NavCellBuild>> BuiltNear(const ph::Vec3& at, float radius)
     {
         std::vector<std::shared_ptr<const lc::NavCellBuild>> out;
         const RE::FormID                                     here = world::CellAt(at);
-        State&                                               s    = S();
-        std::lock_guard                                      lock(s.lock);
-        if (!s.cells) return out;
-        const auto mine = s.keyOf.find(here);
-        if (mine != s.keyOf.end())
-            if (auto b = s.cells->Built(mine->second)) out.push_back(std::move(b));
-        if (mine != s.keyOf.end() && mine->second.interior) return out;
+        Shelf&                                               sh   = Sh();
+        std::lock_guard                                      lock(sh.lock);
+        const auto mine = sh.built.find(here);
+        if (mine != sh.built.end() && mine->second) {
+            out.push_back(mine->second);
+            if (mine->second->key.interior) return out;
+        }
         constexpr float kCell = 4096.0f;
-        for (const auto& [cell, key] : s.keyOf) {
-            if (cell == here || key.interior || (mine != s.keyOf.end() && key.space != mine->second.space)) continue;
+        for (const auto& [key, cell] : sh.formOf) {
+            if (cell == here || key.interior || (!out.empty() && key.space != out.front()->key.space)) continue;
             const float x0 = static_cast<float>(key.x) * kCell - radius, y0 = static_cast<float>(key.y) * kCell - radius;
             if (at.x < x0 || at.y < y0 || at.x > x0 + kCell + 2.0f * radius || at.y > y0 + kCell + 2.0f * radius) continue;
-            if (auto b = s.cells->Built(key)) out.push_back(std::move(b));
+            if (const auto b = sh.built.find(cell); b != sh.built.end() && b->second) out.push_back(b->second);
         }
         return out;
     }
