@@ -5,6 +5,7 @@
     { "section": "Dodge", "key": "bAdvancedDodge", "default": "true" },
     { "section": "Shouts", "key": "bChargeJump", "default": "true" },
     { "section": "Shouts", "key": "bThuumPool", "default": "true" },
+    { "section": "Performance", "key": "iWorkers", "default": "0" },
 
     { "section": "Camera", "key": "iLockMode", "default": "1" },
     { "section": "Camera", "key": "iMaxTargetsToBlend", "default": "3" },
