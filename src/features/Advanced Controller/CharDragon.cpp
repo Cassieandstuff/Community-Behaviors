@@ -466,6 +466,11 @@ namespace CB::feature::controller::dragon {
         if (s.on || !player || !dragon || !s.holds || dragon->GetPosition().GetDistance(player->GetPosition()) > PullRange()) return false;
         ShoutCast::Get().Mark(word);
         LOG_INFO("dragon: Whirlwind Sprint's dash ({}) is the pull onto the dragon, not vanilla's", name);
+        /// @note The shout state is left only by shoutStop, which the dash clip would have sent at its end: without it her graph stays
+        ///       there, beside walking and the moves, and no climbing clip shows (moves). Sent after this send, on the game thread.
+        platform::thread::OnGameThread([] {
+            if (auto* player = RE::PlayerCharacter::GetSingleton()) platform::physics::GameGraph(player).SendEvent("shoutStop");
+        });
         return true;
     }
 
@@ -590,6 +595,7 @@ namespace CB::feature::controller::dragon {
                 else {
                     /// @note Moves' Fly: her way measured against the hold each step, the catch over its last part.
                     s.climb->tunables.catches = lc::HoldClimbTunables{}.catches;
+                    s.climb->tunables.flyLeast = s.climb->tunables.flyMost = (std::max)(r.seconds, 0.5f);   ///< exactly the word's time
                     a.order = lc::ClimbOrder::Fly, a.to = r.hold;
                     LOG_INFO("dragon: Whirlwind Sprint word {} pulls her to hold {} in {:.2f} s (cost {:.2f}), coming in along ({:.2f}, {:.2f}, {:.2f})", word + 1, r.hold,
                              r.seconds, r.cost, r.side.x, r.side.y, r.side.z);
@@ -664,7 +670,10 @@ namespace CB::feature::controller::dragon {
                 out.velocity = o.velocity;
         }
         if (!s.putting) {
-            s.stuck = Len(Sub(o.feet, feet)) > kStuckOff ? s.stuck + dt : 0.0f;
+            /// @note Flying she goes up to 4,000 units/s, and her body may follow a step or two behind: twice the play then.
+            const auto  stage = s.climb->Stage();
+            const float most  = stage == lc::ClimbStage::Flying || stage == lc::ClimbStage::Catching ? 2.0f * kStuckOff : kStuckOff;
+            s.stuck           = Len(Sub(o.feet, feet)) > most ? s.stuck + dt : 0.0f;
             if (s.stuck > kStuckFor) {
                 LOG_INFO("dragon: something holds her {:.0f} off where the climb has her (a wall, the dragon's body?); she lets go", Len(Sub(o.feet, feet)));
                 s.climb->Cancel();
