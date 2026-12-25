@@ -55,6 +55,8 @@ namespace CB::feature::controller::hang {
     Downs DownStep(const Hull& hull, bool follows);
     /// @brief How many times Jump has been pressed, every device as mapped, the air included (where the game asks for none).
     std::uint32_t JumpPresses();
+    /// @brief How many times Sneak has been pressed, as JumpPresses counts Jump.
+    std::uint32_t SneakPresses();
     /// @brief One step of hanging. `velocity` (units/s) carries her; `leap` is set with HangMove::Leap.
     hky::locomotion::HangMove Step(const Hull& hull, float dt, hky::physics::Vec3& velocity, rail::Leap& leap);
     void Leave(const char* why);

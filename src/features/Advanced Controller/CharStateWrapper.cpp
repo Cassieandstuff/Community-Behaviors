@@ -1,6 +1,7 @@
 #include "PCH.h"
 
 #include "CharCareful.h"
+#include "CharDragon.h"
 #include "CharChargeJump.h"
 #include "CharDebugHud.h"
 #include "CharFall.h"
@@ -1168,6 +1169,21 @@ namespace CB::feature {
         bool HangStep(::bhkCharacterController& c, Track& t, const ch::Hull& hull, const ch::FloorVerdict& fv, float dt)
         {
             namespace lc = hky::locomotion;
+            /// @note On a dragon (CharDragon.h): its hold carries her, in the air to the engine with no fall counted, until she is off it.
+            {
+                const ::hkVector4 v0  = c.m_outVelocity;
+                const auto        ride = ch::dragon::Step(c, hull, { v0(0) * kGameUnitsPerHavok, v0(1) * kGameUnitsPerHavok, v0(2) * kGameUnitsPerHavok },
+                                                          t.mode == Mode::Airborne && !t.hanging && !(t.leaping && t.leapHold), dt);
+                if (ride.does != ch::dragon::Does::None) {
+                    if (t.mode != Mode::Airborne) EnterAirborne(c, t, AirEntry::Launched, fv, 0.0f);
+                    t.hanging = t.leaping = t.leapHold = false;
+                    c.m_outVelocity.set(ride.velocity.x / kGameUnitsPerHavok, ride.velocity.y / kGameUnitsPerHavok, ride.velocity.z / kGameUnitsPerHavok, 0.0f);
+                    t.airTime = 0.0f, c.m_fallTime = 0.0f;
+                    RebaseFall(c, t, HeightGame(c), 0.0f, ride.does == ch::dragon::Does::Holds ? "on a dragon" : "off a dragon");
+                    if (ride.does == ch::dragon::Does::Off) t.entry = AirEntry::Launched, t.ground = {}, t.ax = t.ay = 0.0f, AirStep(c, t, dt, false);
+                    return true;
+                }
+            }
             /// @note On the way down after a jump or off a wall, a hold of ours within reach is caught (traversal-cell-build.md step 4d).
             /// @note Careful off an edge (traversal-hfw.md P1.6): down to hang from it through the graph, the step she walked off on; or, the graph
             ///       not taking it, she falls and the edge is caught below (Grab, walked off included: the careful catch of the edge she left).

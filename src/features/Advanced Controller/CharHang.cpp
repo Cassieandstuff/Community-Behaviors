@@ -806,6 +806,7 @@ namespace CB::feature::controller::hang {
     }
 
     std::uint32_t JumpPresses() { return Presses::Get().Jumps(); }
+    std::uint32_t SneakPresses() { return Presses::Get().Sneaks(); }
 
     bool Grab(const Hull& hull, const ph::Vec3& velocity, float from, float dt)
     {
