@@ -94,6 +94,11 @@ namespace CB::feature {
         constexpr float kStillSpeed = 0.1f;
         /// @brief A sweep that starts closer than this to a body ignores that body (Havok's m_startPointTolerance).
         constexpr float kSweepStartTolerance = 0.005f;
+        /// @brief How far a sample's first floor query may be off the floor it finds (Havok units, about 0.35 game units)
+        ///        and still give the verdict itself.
+        /// @note  Why: the second query, cast from the settled height, saw the same hits shifted by under this, far inside
+        ///        the foot tolerance (0.1); on level ground it was a second footprint of nine rays for nothing.
+        constexpr float kSettled = 0.005f;
         /// @brief How far a blocked sample backs off from the hit along its segment (Havok units, under 1 game unit).
         constexpr float kBlockBackoff = 0.01f;
         /// @brief Collide and slide: at most this many slides along hit surfaces per leg; a hit that leaves less than
@@ -123,16 +128,23 @@ namespace CB::feature {
         ///        the controller's casts grew with every managed NPC near the player (a session's log: about 2800 floor
         ///        rays a frame). `every` stays under motion matching's query lifetime (kQueryStale, 0.25 s), so a far
         ///        NPC's query is always fresh; the search runs every 0.1 s anyway. 0 predicts every step.
+        /// @brief An NPC farther than `flat` game units casts nothing ahead (0 = never): the path keeps the floor she stands on,
+        ///        and no wall stops it.
+        /// @note  An experiment for the cost (settings.ini [Character] fNpcPredictFlat), off by default: such an NPC's motion
+        ///        matching sees no wall coming, which nobody sees from that far.
         struct NpcRate {
             float within = 0.0f;
             float every = 0.0f;
+            float flat = 0.0f;
         };
         const NpcRate& NpcPredictRate()
         {
             static const NpcRate rate = [] {
                 NpcRate r{ (std::max)(0.0f, ch::SettingFloat("fNpcPredictNear", 1500.0f)),
-                           std::clamp(ch::SettingFloat("fNpcPredictEvery", 0.1f), 0.0f, 0.2f) };
+                           std::clamp(ch::SettingFloat("fNpcPredictEvery", 0.1f), 0.0f, 0.2f),
+                           (std::max)(0.0f, ch::SettingFloat("fNpcPredictFlat", 0.0f)) };
                 LOG_INFO("predictor: NPCs beyond {:.0f} game units of the player predict every {:.2f} s", r.within, r.every);
+                if (r.flat > 0.0f) LOG_INFO("predictor: NPCs beyond {:.0f} game units of the player cast nothing ahead", r.flat);
                 return r;
             }();
             return rate;
@@ -180,6 +192,7 @@ namespace CB::feature {
             int                                hitLayer  = -1;      ///< collision layer (-1 none or unknown)
             int                                hitSlides = 0;       ///< and how many slides along that leg came before it
             float                              jumpIn    = -1.0f;   ///< seconds to a pending jump's launch (its wind-up), -1 for none
+            bool                               rested    = false;   ///< nothing was cast ahead (Predict's `rest`)
         };
 
         /// @brief How the predicted character steers.
@@ -269,6 +282,25 @@ namespace CB::feature {
             }
             s.lastPredict = s.clock;
             return true;
+        }
+
+        /// @return whether `npc` is far enough from the player to cast nothing ahead (NpcRate::flat).
+        bool NpcFlat(const RE::Actor& npc)
+        {
+            const float flat = NpcPredictRate().flat;
+            if (flat <= 0.0f) return false;
+            const auto* player = RE::PlayerCharacter::GetSingleton();
+            return player && npc.GetPosition().GetSquaredDistance(player->GetPosition()) > flat * flat;
+        }
+
+        /// @brief Counts this thread once for every wall-clock second it predicts in (LoadCounter::PredictThreadSeconds).
+        void CountThread()
+        {
+            thread_local std::int64_t last = -1;
+            const std::int64_t        now  = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            if (now == last) return;
+            last = now;
+            ch::CountLoad(ch::LoadCounter::PredictThreadSeconds);
         }
         std::atomic<std::uint32_t> g_lines{ 0 };
 
@@ -368,6 +400,7 @@ namespace CB::feature {
                 if (!floorOf(first, dz)) return first;
             }
             z += dz;
+            if (std::fabs(dz) < kSettled) return first;
             return ch::QueryFloorAt(kFloorTag, ctrl, hull, x, y, z);
         }
 
@@ -410,12 +443,15 @@ namespace CB::feature {
         /// @param worldOut the future samples' positions in Havok world space, for the gate.
         /// @param queryTimes seconds ahead for Trajectory::query, ascending, each at most kMaxPathPoints * kPathStep; 0 = none.
         /// @param pastTimes seconds back for Trajectory::queryPast; 0 = none.
+        /// @param rest cast nothing ahead where it changes nothing worth the rays: every point keeps the floor she stands on,
+        ///        carried along its plane, and no sweep runs. Taken only from ground that holds, with no jump winding up, no
+        ///        rail and no hold (Trajectory::rested says whether it was).
         ///        A query sample's facing is its integration substep's; its position and height lie between the resolved
         ///        points on either side, by time; its ground is the later point's.
         Trajectory Predict(State& s, ::bhkCharacterController& ctrl, const ch::Hull& hull, const Vec2& tangent, const Vec2& sideAxis,
                            const ::hkVector4& velocity, const ch::GroundNote& note, const Drive& drive, std::int32_t iState,
                            const std::array<float, kQuerySamples>& queryTimes, const std::array<float, kQuerySamples>& pastTimes,
-                           std::array<Vec2, kFutureSamples>& worldOut, Path& path)
+                           std::array<Vec2, kFutureSamples>& worldOut, Path& path, bool rest)
         {
             CB_ZONE(zone, "predictor step");
             Trajectory tr;
@@ -529,6 +565,10 @@ namespace CB::feature {
             ///       so a bend is seen coming and the end is where she stops.
             hky::locomotion::Rail track;
             const bool            onRail = ch::IsPlayer(&ctrl) && ch::rail::Current(track);
+            /// @note A pogo still riding to its floor has somewhere to go, which only the rays find.
+            const bool calm = rest && !airborne && !holding && !onRail && note.jumpIn < 0.0f && prevFloor.ground == ch::Ground::Grounded &&
+                              prevFloor.support >= 1.0f && (!held || std::fabs(note.pogoDz) < kSettled);
+            tr.rested       = calm;
             Vec2  prev{};
             float prevZ = z, prevFz = 0, prevT = 0;
             bool  blocked = false;
@@ -630,7 +670,10 @@ namespace CB::feature {
                 ch::FloorVerdict floor;
                 /// @note Held at a block, a grounded sample keeps its height and floor: settling again at the same spot
                 ///       climbed the obstacle (the highest floor-like hit reaches a hull radius above the feet).
-                if (!airborne && blocked) {
+                if (calm) {
+                    floor = prevFloor;
+                    z     = prevZ + ch::SlopeRise(prevFloor, at.x - prev.x, at.y - prev.y);
+                } else if (!airborne && blocked) {
                     floor = prevFloor;
                     z     = prevZ;
                 } else if (!airborne) {
@@ -669,7 +712,7 @@ namespace CB::feature {
                 ///       projected along it and swept again (up to kMaxSlides times), and the velocities lose their part
                 ///       into it. Only a head-on hit (almost nothing left along the surface) blocks. Stopping at every hit
                 ///       drew an X at the root whenever a face already brushed the hull's side at the lifted start.
-                if (!blocked) {
+                if (!blocked && !calm) {
                     const Vec2  start     = at;
                     const float legLen    = std::sqrt((at.x - prev.x) * (at.x - prev.x) + (at.y - prev.y) * (at.y - prev.y));
                     Vec2        from      = prev, to = at;
@@ -908,6 +951,7 @@ namespace CB::feature {
                 return;
             }
             ch::CountLoad(npc ? ch::LoadCounter::PredictNpc : ch::LoadCounter::PredictPlayer);
+            CountThread();
             const ch::LoadTimer timer;
 
             ::hkVector4 v;
@@ -968,7 +1012,9 @@ namespace CB::feature {
                     pastTimes[k]  = static_cast<float>(hky::anim::features::kBack[k]);
                 }
             }
-            const Trajectory tr = Predict(s, ctrl, hull, tangent, sideAxis, v, note, drive, iState, queryTimes, pastTimes, world, path);
+            const bool       distant  = npc && NpcFlat(*actor);
+            const Trajectory tr      = Predict(s, ctrl, hull, tangent, sideAxis, v, note, drive, iState, queryTimes, pastTimes, world, path, !active || distant);
+            if (tr.rested) ch::CountLoad(active ? ch::LoadCounter::PredictFlat : ch::LoadCounter::PredictStill);
             const bool blocked  = tr.blockedAt >= 0.0f;
             /// @note The material ahead (relay IsAheadMaterial): the one most of the path's grounded points stand on, the nearer winning a
             ///       tie; none while the character neither moves nor asks to.
