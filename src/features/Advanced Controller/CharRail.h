@@ -74,6 +74,8 @@ namespace CB::feature::controller::rail {
 
     /// @brief The stick as the player holds it, before Steer.
     bool Stick(bool& pushing, float& heading);
+    /// @brief The stick as held, in the world, with its length (0 to 1): Stick's heading is only its way. @return whether she pushes it
+    bool StickAxes(float& x, float& y);
 
     /// @brief The launch numbers the query and the leaps share: the ground states set them each step.
     void SetLaunch(const hky::locomotion::LaunchTunables& t);

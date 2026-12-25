@@ -37,6 +37,7 @@ namespace CB::feature::controller::hang {
 }
 namespace CB::feature::controller::rail {
     bool Stick(bool& pushing, float& heading);
+    bool StickAxes(float& x, float& y);
 }
 /// @note Declared here as the two above (Advanced Input/Timeline.h): game seconds, which stand still while the game is paused.
 namespace CB::feature::input {
@@ -73,6 +74,10 @@ namespace CB::feature::controller::dragon {
         /// @brief How often the room under the hold she is on is looked at (step seconds); how far down her feet find ground to step off onto;
         ///        how far another hold may be to move on to when the room goes (a reach, SkinHoldTunables::reach).
         constexpr double kRoomEvery = 0.25;
+        /// @brief Below this the stick asks no move on a dragon: a centred stick's drift.
+        constexpr float  kStickDead = 0.35f;
+        /// @brief Room is looked for from this far above a hold down: a hold just under the ground's surface is under the ground, not over it.
+        constexpr float  kRoomAbove = 60.0f;
         constexpr float  kStepDown = 200.0f, kRoomReach = 130.0f;
         /// @brief Further than this off, she is let go in the same step: her step came back after a gap (a ragdoll, a load, a script moved
         ///        her) and the next velocity would be the whole way at once. Flying or catching, kLostFlying: the first word from the full
@@ -759,7 +764,9 @@ namespace CB::feature::controller::dragon {
         lc::SkinRoom RoomFor(const platform::physics::GameWorld& world, const hp::QueryFilter& scenery, bool valid)
         {
             if (!valid) return {};
-            return [&world, &scenery](const hp::Vec3& at) { return !world.CastRay(at, { at.x, at.y, at.z - kRoomUnder }, scenery).has_value(); };
+            return [&world, &scenery](const hp::Vec3& at) {
+                return !world.CastRay({ at.x, at.y, at.z + kRoomAbove }, { at.x, at.y, at.z - kRoomUnder }, scenery).has_value();
+            };
         }
 
         /// @brief Traversal's cheapest hold for Whirlwind Sprint's `word` from her hands and speed, the pose as last read. @pre The lock is held.
@@ -948,10 +955,12 @@ namespace CB::feature::controller::dragon {
         ask.room = room;
         ask.hands = Add(feet, { 0.0f, 0.0f, kHands }), ask.velocity = velocity;
         {
-            bool  pushing = false;
-            float heading = 0.0f;
-            rail::Stick(pushing, heading);
-            ask.stick = pushing ? hp::Vec3{ std::sin(heading), std::cos(heading), 0.0f } : hp::Vec3{};
+            /// @note With its length, as SkinAsk::stick has it, under a dead zone: a nearly centred or drifting stick moved her by whole
+            ///       reaches, left and right in turn, as a full push (the fourth try between the shoulders).
+            float      x = 0.0f, y = 0.0f;
+            const bool pushing = rail::StickAxes(x, y);
+            const float l      = std::hypot(x, y);
+            ask.stick          = pushing && l >= kStickDead ? hp::Vec3{ x / (std::max)(l, 1.0f), y / (std::max)(l, 1.0f), 0.0f } : hp::Vec3{};
         }
         lc::HoldClimbAsk a;
         a.now = s.clock, a.dt = dt, a.feet = feet, a.velocity = velocity;
@@ -1027,8 +1036,11 @@ namespace CB::feature::controller::dragon {
             const lc::SkinPick pick = lc::NextSkinHold(*s.holds, ask);
             if (pick.hold >= 0 && pick.hold != s.hold) {
                 a.order = lc::ClimbOrder::Go, a.to = pick.hold;
-                LOG_INFO("dragon: on from hold {} to hold {} on '{}', {:.0f} away{}", s.hold, pick.hold, s.holds->bones[s.holds->holds[pick.hold].bone],
-                         Len(Sub(pick.now.at, ask.hands)), pick.leap ? ", a leap" : "");
+                const auto from = lc::SpinePlace(*s.holds, s.pose, lc::PlaceSkinHold(s.holds->holds[s.hold], s.pose));
+                const auto to   = lc::SpinePlace(*s.holds, s.pose, lc::PlaceSkinHold(s.holds->holds[pick.hold], s.pose));
+                LOG_INFO("dragon: on from hold {} to hold {} on '{}', {:.0f} away{}; stick ({:.2f}, {:.2f}) |{:.2f}|; along {:.2f} -> {:.2f}, on the spine {} -> {}", s.hold,
+                         pick.hold, s.holds->bones[s.holds->holds[pick.hold].bone], Len(Sub(pick.now.at, ask.hands)), pick.leap ? ", a leap" : "", ask.stick.x,
+                         ask.stick.y, Len(ask.stick), from.along, to.along, from.onSpine ? "yes" : "no", to.onSpine ? "yes" : "no");
             }
         }
 

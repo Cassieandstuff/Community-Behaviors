@@ -52,6 +52,7 @@ namespace CB::feature::controller::rail {
             lc::RailSides           deep;             ///< which of its sides drop away, where she is
             int                     was   = 0;        ///< the way along it she last walked
             bool                    pushing = false;  ///< the stick as held (Steer)
+            float                   stickX = 0.0f, stickY = 0.0f;   ///< ... and its world vector, length 0 to 1 (StickAxes)
             float                   stick   = 0.0f;
             double                  outSince = -1.0;  ///< since when the stick has asked to leave it sideways, -1 = it does not
             lc::Footing             under;
@@ -591,6 +592,7 @@ namespace CB::feature::controller::rail {
         s.ring.Push(Now(), hers ? in.stickX : 0.0f, hers ? in.stickY : 0.0f);
         s.pushing = hers && !in.turnInPlace;
         if (s.pushing) s.stick = std::atan2(in.stickX, in.stickY);
+        s.stickX = s.pushing ? in.stickX : 0.0f, s.stickY = s.pushing ? in.stickY : 0.0f;
         if (!s.rail) return;
         const lc::Rail&    rail = *s.rail;
         const ph::Vec3     feet{ pos.x, pos.y, pos.z };
@@ -643,6 +645,14 @@ namespace CB::feature::controller::rail {
         std::scoped_lock lock(s.lock);
         pushing = s.pushing, heading = s.stick;
         return s.rail.has_value();
+    }
+
+    bool StickAxes(float& x, float& y)
+    {
+        State&           s = S();
+        std::scoped_lock lock(s.lock);
+        x = s.stickX, y = s.stickY;
+        return s.pushing;
     }
 
     void SetLaunch(const lc::LaunchTunables& t)
