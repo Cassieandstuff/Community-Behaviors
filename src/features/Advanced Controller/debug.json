@@ -285,24 +285,12 @@
       "look": "the CB log's 'answered' lines: a high road share with A; B takes the field"
     },
     {
-      "id": "npcs.walk-talk",
-      "group": "NPCs",
-      "kind": "experiment",
-      "default": false,
-      "owner": "nav-ai",
-      "label": "NPCs face whom they talk to while walking",
-      "help": "A managed NPC talking while it walks turns to its listener, strafing or walking backwards, while the gap and its way are ones those clips cover and it goes no faster than a walk. Off until NPC strafe and backpedal clips are in the NPC databases. Read at launch.",
-      "a": "NPCs turn to whom they talk to while walking",
-      "b": "they keep facing their way",
-      "look": "two NPCs walking side by side in conversation: whether they look at each other"
-    },
-    {
       "id": "logs.npc-talk",
       "group": "Logs",
       "kind": "log",
       "default": true,
       "label": "NPC talk",
-      "help": "Logs, when it changes, what the game says about a managed NPC's talk while it moves (the dialogue menu's speaker, the dialogue head-track target, the line's target, the voice timer) and whom that makes its listener. At most 400 lines a session. Read at launch."
+      "help": "Logs an NPC who talks in a scene while it walks: when its body turns to its listener and back, how far, and at what speed. At most 400 lines a session. Read at launch."
     }
   ]
 }
