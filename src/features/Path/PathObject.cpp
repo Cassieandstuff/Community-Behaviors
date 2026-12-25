@@ -246,6 +246,16 @@ namespace CB::feature::path {
         return true;
     }
 
+    bool Put(const ::hkbContext& context, std::string_view variable, ::hkReferencedObject* object)
+    {
+        const Slot slot = SlotOf(context, variable);
+        if (!slot.values) return false;
+        const ::hkReferencedObject* was = slot.values->m_variantVariableValues[slot.variant].val();
+        slot.values->m_variantVariableValues[slot.variant] = object;
+        Retire(was);
+        return true;
+    }
+
     const PathObject* Read(const ::hkbContext& context, std::string_view variable)
     {
         const Slot slot = SlotOf(context, variable);
@@ -399,8 +409,12 @@ namespace CB::feature::path {
             if (m_useGoal) {
                 walk::Wish wish;
                 wish.goal = { goal, m_goalFacing }, wish.longest = m_longest, wish.breaks = m_breaks;
-                if (m_offsetIn) wish.offset = m_offsetIn->Offset();
-                else wish.offset.hand = lc::OffsetHand::None;
+                if (const attach::OffsetObject* offset = attach::AsOffset(m_offsetIn)) wish.offset = offset->Offset();
+                else {
+                    wish.offset.hand = lc::OffsetHand::None;
+                    static std::atomic<bool> told{ false };
+                    if (!told.exchange(true)) LOG_WARN("path: '{}' is given no offset, so she is sent onto the goal itself", Text(m_name));
+                }
                 rt->turn = walk::Ask(actor, wish);
             } else {
                 const auto   p = bound ? bound->Path() : nullptr;

@@ -14,7 +14,12 @@ class hkbHandle;
 /// @brief CBOffset, CB's own Havok object for how a body stands for a place, and CBAttachModifier, which pins a body to one and gives its offset
 ///        to a CBPathModifier. Layouts are schema/arrays/CBOffset.yaml's and schema/modifiers/CBAttachModifier.yaml's: the platform registers
 ///        both classes from those descriptors (platform/classes) and checks the sizes agree.
-/// @note  The classes load and do nothing yet.
+/// @note  It gives its offset from its first update on, whatever is bound: CB writes the object into the variable itself, since its class
+///        registration states no output role.
+/// @note  Pinned to `target`, a place that stands still, she is held as CBPathModifier's `walk` left her: no stick, turned to it (path::walk::Pin),
+///        and her hand makes up the last few units, so blendIn has nothing to close. `handle` and `path` are loaded and not read yet: a place that
+///        moves (hky::locomotion::AttachPin).
+/// @note  Hers only: anyone else's attachment is lost at once.
 
 namespace CB::feature::path {
     class PathObject;
@@ -37,6 +42,9 @@ namespace CB::feature::attach {
         hky::locomotion::Offset Offset() const;
     };
     HKY_LAYOUT_CHECK(OffsetObject, hky::layout::CBOffset);
+
+    /// @brief `object` when it is a CBOffset, else null: a member is only as good as Havok's copy of the variable it is bound to.
+    const OffsetObject* AsOffset(const ::hkReferencedObject* object);
 
     class AttachModifier : public ::hkbModifier {
     public:
@@ -61,6 +69,7 @@ namespace CB::feature::attach {
         ~AttachModifier() override;
         const ::hkClass* getClassType() const override;
         void             activate(const ::hkbContext& context) override;
+        void             handleEvent(const ::hkbContext& context, const ::hkbEvent e) override;
         void             update(const ::hkbContext& context, ::hkReal timestep) override;
         void             deactivate(const ::hkbContext& context) override;
         ::hkbNode*       cloneNode(::hkbBehaviorGraph& rootBehavior) const override;
