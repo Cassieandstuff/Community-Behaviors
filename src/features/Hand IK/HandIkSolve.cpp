@@ -10,6 +10,7 @@
 #include <platform/hooks/Override.h>
 #include <platform/ik/Fabrik.h>
 #include <platform/ik/Math.h>
+#include <platform/anim/FloatSlots.h>
 
 #include <Common/Base/hkBase.h>
 #include <Animation/Animation/Rig/hkaSkeleton.h>
@@ -178,9 +179,28 @@ namespace CB::feature::handik {
             pose.SetModelRotation(sibling, ik::Normalized(to * ik::Conjugate(from) * pose.Rotation(sibling)));
         }
 
-        /// @brief Reaches one arm's wrist `fraction` of the way to `targetWS`.
+        /// @brief A clip's float track (0 to 1) that lets the player's arm go straight on purpose (a dead hang): the least bend times one less it.
+        const platform::anim::FloatSlotId kStraightSlot = platform::anim::AskFloatSlot("HandIkStraight");
+
+        /// @brief `goal` brought within the reach an arm of `upper` and `fore` has with its elbow bent `least` from straight, from `shoulder`:
+        ///        past kSoftShare of the arm short of that, the reach eases in (1 - e^-x), so the bend comes in gradually and never snaps.
+        ik::Vec3 SoftReach(ik::Vec3 shoulder, ik::Vec3 goal, float upper, float fore, float least)
+        {
+            constexpr float kSoftShare = 0.06f;
+            if (least <= 0.0f || upper <= 0.0f || fore <= 0.0f) return goal;
+            const float most  = std::sqrt(upper * upper + fore * fore + 2.0f * upper * fore * std::cos(least));
+            const float soft  = kSoftShare * (upper + fore);
+            const float start = most - soft;
+            const ik::Vec3 way = goal - shoulder;
+            const float    d   = ik::Length(way);
+            if (d <= start || d < 1.0e-4f) return goal;
+            const float to = start + soft * (1.0f - std::exp(-(d - start) / soft));
+            return shoulder + way * (to / d);
+        }
+
+        /// @brief Reaches one arm's wrist `fraction` of the way to `targetWS`, its elbow keeping at least `least` of bend (SoftReach).
         /// @return False when the data's bones are not a chain this pose holds.
-        bool SolveArm(Pose& pose, const ::hkbHandIkDriverInfo::Hand& arm, const ::hkQsTransform& wfm, ik::Vec3 targetWS, float fraction)
+        bool SolveArm(Pose& pose, const ::hkbHandIkDriverInfo::Hand& arm, const ::hkQsTransform& wfm, ik::Vec3 targetWS, float fraction, float least)
         {
             const ::hkInt16 s = arm.m_shoulderIndex, e = arm.m_elbowIndex, w = arm.m_wristIndex;
             if (!pose.Valid(s) || !pose.Valid(e) || !pose.Valid(w)) return false;
@@ -190,9 +210,10 @@ namespace CB::feature::handik {
             const ik::Vec3 targetMS  = ik::Rotate(ik::Conjugate(wr), targetWS - V(wfm.m_translation));
             const ik::Quat wristRot  = pose.Rotation(w);
             const ik::Vec3 handPoint = pose.Position(w) + ik::Rotate(wristRot, V(arm.m_handOffsetLS) * pose.Scale());
-            const ik::Vec3 goal      = pose.Position(w) + (targetMS - handPoint) * fraction;
-
             const std::array<ik::Vec3, 3> joints{ pose.Position(s), pose.Position(e), pose.Position(w) };
+            const ik::Vec3 goal = SoftReach(joints[0], pose.Position(w) + (targetMS - handPoint) * fraction, ik::Length(joints[1] - joints[0]),
+                                            ik::Length(joints[2] - joints[1]), least);
+
             ik::Chain                     chain = ik::MakeChain(joints);
             const ik::Vec3                axis  = ik::Normalized(ik::Rotate(pose.Rotation(e), V(arm.m_elbowAxisLS)));
             if (!chain.hinges.empty() && ik::Dot(axis, axis) > 0.25f) {
@@ -268,12 +289,15 @@ namespace CB::feature::handik {
             LogOnce(info, *skeleton);
 
             Pose pose(*skeleton, output, wfm.m_scale.getQuad().m128_f32[0]);
+            float least = Arms().leastBend;
+            if (const RE::Actor* actor = platform::game::ActorOf(character); actor && actor->IsPlayerRef())
+                if (const auto straight = platform::anim::PlayerFloat(kStraightSlot)) least *= 1.0f - std::clamp(*straight, 0.0f, 1.0f);
             for (int i = 0; i < kMaxHands && i < info->m_hands.getSize(); ++i) {
                 const HandState& h = entry.hands[i];
                 if (h.on <= 0.0f) continue;
                 const float fraction = hky::locomotion::ApplyBlendCurve(
                     static_cast<hky::locomotion::BlendCurve>(static_cast<::hkbBlendCurveUtils::BlendCurve>(info->m_fadeInOutCurve)), h.on);
-                SolveArm(pose, info->m_hands[i], wfm, h.request.targetWS, fraction);
+                SolveArm(pose, info->m_hands[i], wfm, h.request.targetWS, fraction, least);
             }
         }
 
