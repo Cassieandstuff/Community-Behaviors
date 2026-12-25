@@ -439,6 +439,27 @@ namespace CB::feature::controller::cells {
         return it != s.keyOf.end() && s.cells ? s.cells->Built(it->second) : nullptr;
     }
 
+    std::vector<std::shared_ptr<const lc::NavCellBuild>> BuiltNear(const ph::Vec3& at, float radius)
+    {
+        std::vector<std::shared_ptr<const lc::NavCellBuild>> out;
+        const RE::FormID                                     here = world::CellAt(at);
+        State&                                               s    = S();
+        std::lock_guard                                      lock(s.lock);
+        if (!s.cells) return out;
+        const auto mine = s.keyOf.find(here);
+        if (mine != s.keyOf.end())
+            if (auto b = s.cells->Built(mine->second)) out.push_back(std::move(b));
+        if (mine != s.keyOf.end() && mine->second.interior) return out;
+        constexpr float kCell = 4096.0f;
+        for (const auto& [cell, key] : s.keyOf) {
+            if (cell == here || key.interior || (mine != s.keyOf.end() && key.space != mine->second.space)) continue;
+            const float x0 = static_cast<float>(key.x) * kCell - radius, y0 = static_cast<float>(key.y) * kCell - radius;
+            if (at.x < x0 || at.y < y0 || at.x > x0 + kCell + 2.0f * radius || at.y > y0 + kCell + 2.0f * radius) continue;
+            if (auto b = s.cells->Built(key)) out.push_back(std::move(b));
+        }
+        return out;
+    }
+
     std::shared_ptr<const hn::NavWorld> Tiles()
     {
         State& s = S();
