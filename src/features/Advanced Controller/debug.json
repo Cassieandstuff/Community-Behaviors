@@ -299,6 +299,14 @@
       "default": true,
       "label": "NPCs round people",
       "help": "Logs when the game has an NPC step round someone in its way, to which side, and when it waits for them instead. At most 400 lines a session. Read at launch."
+    },
+    {
+      "id": "logs.npc-asks",
+      "group": "Logs",
+      "kind": "log",
+      "default": true,
+      "label": "NPC asks",
+      "help": "Logs what an NPC's combat AI asks its body for (attacks, power attacks, blocks) and whether its graph took it. At most 400 lines a session. Read at launch."
     }
   ]
 }
