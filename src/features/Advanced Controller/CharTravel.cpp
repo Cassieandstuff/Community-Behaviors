@@ -218,21 +218,45 @@ namespace CB::feature::controller::travel {
             return r;
         }
 
-        /// @brief A way over our own tiles, as parts; none when they have no tile, no way all the way, or a link that cannot be made into parts.
-        std::optional<lc::PathParts> OurWay(const std::shared_ptr<const hky::nav::NavWorld>& own, const lc::WayAsk& ask)
+        /// @brief A way over our own tiles: its parts, and whether it goes all the way or to the level below the spot.
+        struct OurFound {
+            lc::PathParts parts;
+            bool          all = true;
+        };
+
+        /// @brief A way over our own tiles, as parts; none when they have no tile, no way all the way or to the level below, or a link that
+        ///        cannot be made into parts.
+        /// @note  The level below (D1c, a chase): where no way lands on the spot (she hangs on a wall, stands on what our tiles don't hold),
+        ///        the way goes to our floor under it, up to 400 down, when that brings them at least 64 nearer. There they wait, as near as
+        ///        our tiles get, and ask again as she moves.
+        std::optional<OurFound> OurWay(const std::shared_ptr<const hky::nav::NavWorld>& own, const lc::WayAsk& ask)
         {
             if (!own || !ask.spot) return std::nullopt;
-            const hky::nav::PathResult path = own->FindPath(ask.feet, *ask.spot);
-            if (!path.complete || path.corners.size() < 2) return std::nullopt;
             /// @note Complete is to the polygon the spot was put on, which may be a floor under it (a roof's foot): a way counts only as far
             ///       as it ends where a landing would.
             constexpr float kAcross = 64.0f, kUpDown = 48.0f;
-            if (Level(path.corners.back(), *ask.spot) > kAcross || std::fabs(path.corners.back().z - ask.spot->z) > kUpDown) return std::nullopt;
-            lc::PathParts parts = lc::PartsOfPath(path, ask.rules, ask.run, cells::StopsOf);
-            if (!parts.whole || parts.parts.empty()) return std::nullopt;
-            /// @note Along a narrow top (a beam, a railing) she is carried on its line, not left to the engine's follower (the user's, 2026-12-21).
-            parts.parts = lc::BeamsOf(std::move(parts.parts), cells::Fields());
-            return parts;
+            const auto lands = [&](const hky::nav::PathResult& path, const ph::Vec3& at) {
+                return path.complete && path.corners.size() >= 2 && Level(path.corners.back(), at) <= kAcross && std::fabs(path.corners.back().z - at.z) <= kUpDown;
+            };
+            const auto partsOf = [&](const hky::nav::PathResult& path) -> std::optional<lc::PathParts> {
+                lc::PathParts parts = lc::PartsOfPath(path, ask.rules, ask.run, cells::StopsOf);
+                if (!parts.whole || parts.parts.empty()) return std::nullopt;
+                /// @note Along a narrow top (a beam, a railing) she is carried on its line, not left to the engine's follower (the user's, 2026-12-21).
+                parts.parts = lc::BeamsOf(std::move(parts.parts), cells::Fields());
+                return parts;
+            };
+            const ph::Vec3& spot = *ask.spot;
+            if (const hky::nav::PathResult path = own->FindPath(ask.feet, spot); lands(path, spot))
+                if (auto parts = partsOf(path)) return OurFound{ std::move(*parts), true };
+            constexpr float kDown = 400.0f, kAround = 96.0f, kNearer = 64.0f;
+            const auto      below = own->Nearest({ spot.x, spot.y, spot.z - 150.0f }, { kAround, kAround, 250.0f });
+            if (!below || below->z > spot.z + kUpDown || below->z < spot.z - kDown) return std::nullopt;
+            const hky::nav::PathResult path = own->FindPath(ask.feet, *below);
+            if (!lands(path, *below)) return std::nullopt;
+            const auto off = [&](const ph::Vec3& p) { return std::hypot(p.x - spot.x, p.y - spot.y, p.z - spot.z); };
+            if (off(ask.feet) - off(path.corners.back()) < kNearer) return std::nullopt;
+            if (auto parts = partsOf(path)) return OurFound{ std::move(*parts), false };
+            return std::nullopt;
         }
 
         /// @note One worker, under the game's own threads: a way takes milliseconds, and everyone waits their turn.
@@ -248,15 +272,15 @@ namespace CB::feature::controller::travel {
             const auto own = cells::RouteWorld(ask.feet, *ask.spot);
             if (auto ours = OurWay(own, ask)) {
                 Found out;
-                out.who = who, out.goal = *ask.spot, out.all = true, out.answered = true, out.hanging = ask.hanging, out.why = why;
+                out.who = who, out.goal = *ask.spot, out.all = ours->all, out.answered = true, out.hanging = ask.hanging, out.why = why;
                 float length = 0.0f;
-                for (const lc::TravelPart& p : ours->parts) {
+                for (const lc::TravelPart& p : ours->parts.parts) {
                     for (std::size_t i = 1; i < p.line.size(); ++i) length += std::hypot(p.line[i].x - p.line[i - 1].x, p.line[i].y - p.line[i - 1].y);
                     const char* name = p.kind == lc::TravelPart::Kind::Walk ? "walk" : p.kind == lc::TravelPart::Kind::Leap ? (p.hangs ? "leap to hang" : "leap") : p.kind == lc::TravelPart::Kind::Climb ? "climb" : "drop";
                     out.words += std::format("{}{}", out.words.empty() ? "ours: " : ", ", name);
                 }
-                out.seconds = length / ask.walk + static_cast<float>(ours->leaps + ours->climbs + ours->drops);
-                out.parts   = std::move(ours->parts);
+                out.seconds = length / ask.walk + static_cast<float>(ours->parts.leaps + ours->parts.climbs + ours->parts.drops);
+                out.parts   = std::move(ours->parts.parts);
                 out.ms      = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - from).count();
                 SetThreadPriority(self, was);
                 return out;
@@ -326,7 +350,7 @@ namespace CB::feature::controller::travel {
                 } else if (begins) begin();
                 if (to->none < 2 && LogBudget())
                     LOG_INFO("travel: {} ({:.0f} off) {} in {:.1f} ms{}", to->name, Level(to->feet, f.goal),
-                             f.words.empty() ? (f.answered ? "finds no way on our tiles" : "is off our tiles") : "has a way", f.ms,
+                             f.words.empty() ? (f.answered ? "finds no way on our tiles" : "is off our tiles") : f.all ? "has a way" : "goes to the level below, as near as our tiles get", f.ms,
                              f.words.empty() ? std::string() : std::format(", {:.0f} s: {}", f.seconds, f.words));
                 return;
             }
