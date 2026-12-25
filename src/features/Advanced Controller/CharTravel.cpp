@@ -104,6 +104,8 @@ namespace CB::feature::controller::travel {
             /// @brief A way of its own (Seek) with the new moves: the link its walk goes to, made on the parkour run once it is there.
             std::optional<hky::nav::Link> nextLink;
             std::atomic<float> lean{ 0.0f };      ///< Lean's last answer, for when the lock is busy
+            /// @brief Links begun on the new moves, counted: a way asked before the last began is not handed to it (the review).
+            std::uint32_t links = 0;
             bool         linkLost = false;        ///< ... and it came off the leg: the step failed
             std::uint32_t linkId = 0;
             ph::Vec3     linkEnd;                 ///< ... where it ends: landing elsewhere is a failed step
@@ -203,6 +205,7 @@ namespace CB::feature::controller::travel {
             bool                        answered = false;   ///< our tiles held both ends: no parts is no way there, not unknown
             Why                         why = Why::On;
             std::optional<hky::nav::Link> link;   ///< with the new moves: where its walk ends, the link to make on the parkour run
+            std::uint32_t                 links = 0;   ///< the traveller's Traveller::links as it asked
             float                       ms = 0.0f, seconds = 0.0f;
             std::string                 words;
         };
@@ -293,7 +296,7 @@ namespace CB::feature::controller::travel {
 
         /// @note One worker, under the game's own threads: a way takes milliseconds, and everyone waits their turn.
         /// @note Our tiles only (D1c): where they have no way, none is found, and its AI goes on with the game's own pathing.
-        Found Seek(RE::FormID who, lc::WayAsk ask, std::vector<ph::Vec3> taken, std::vector<lc::BusyPlace> busy, std::vector<ph::Vec3> stuck, Why why)
+        Found Seek(RE::FormID who, lc::WayAsk ask, std::vector<ph::Vec3> taken, std::vector<lc::BusyPlace> busy, std::vector<ph::Vec3> stuck, Why why, std::uint32_t links)
         {
             const HANDLE self = GetCurrentThread();
             const int    was  = GetThreadPriority(self);
@@ -304,7 +307,7 @@ namespace CB::feature::controller::travel {
             const auto own = cells::RouteWorld(ask.feet, *ask.spot);
             if (auto ours = OurWay(who, own, ask)) {
                 Found out;
-                out.who = who, out.goal = *ask.spot, out.all = ours->all, out.answered = true, out.hanging = ask.hanging, out.why = why, out.link = ours->link;
+                out.who = who, out.goal = *ask.spot, out.all = ours->all, out.answered = true, out.hanging = ask.hanging, out.why = why, out.link = ours->link, out.links = links;
                 float length = 0.0f;
                 for (const lc::TravelPart& p : ours->parts.parts) {
                     for (std::size_t i = 1; i < p.line.size(); ++i) length += std::hypot(p.line[i].x - p.line[i - 1].x, p.line[i].y - p.line[i - 1].y);
@@ -319,7 +322,7 @@ namespace CB::feature::controller::travel {
                 return out;
             }
             Found out;
-            out.who = who, out.goal = *ask.spot, out.answered = own != nullptr, out.hanging = ask.hanging, out.why = why;
+            out.who = who, out.goal = *ask.spot, out.answered = own != nullptr, out.hanging = ask.hanging, out.why = why, out.links = links;
             out.ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - from).count();
             SetThreadPriority(self, was);
             return out;
@@ -350,6 +353,8 @@ namespace CB::feature::controller::travel {
                 std::unique_lock<std::mutex> held;
                 if (to != &t) held = std::unique_lock(to->lock);
                 to->asked = false;
+                /// @note Asked before a link's new moves began, or while they go on: not theirs any more (the review).
+                if (to->newMoves || f.links != to->links) return;
                 /// @note Not in the middle of a leap: what they are on then has its own end. And only from how they were when it was asked.
                 const bool idle   = !to->way.Going() || to->way.Waiting() || to->way.Parts()[to->way.At()].kind == lc::TravelPart::Kind::Walk;
                 const bool begins = idle && to->way.Airborne() == f.hanging;
@@ -405,7 +410,7 @@ namespace CB::feature::controller::travel {
             std::vector<ph::Vec3> stuck;
             for (const auto& [at, until] : t.stuck) stuck.push_back(at);
             t.asked = true;
-            d.job   = std::async(std::launch::async, Seek, who, std::move(ask), std::move(taken), std::move(busy), std::move(stuck), why);
+            d.job   = std::async(std::launch::async, Seek, who, std::move(ask), std::move(taken), std::move(busy), std::move(stuck), why, t.links);
         }
 
         bool Stepped(lc::TravelPart::Kind k) { return k != lc::TravelPart::Kind::Walk && k != lc::TravelPart::Kind::Beam; }
@@ -764,6 +769,7 @@ namespace CB::feature::controller::travel {
                 hky::nav::Link       link;
                 link.kind = leg->kind, link.id = leg->id, link.from = leg->from, link.to = leg->to, link.source = leg->source;
                 if (npcmoves::On() && npcmoves::Begin(npc, link)) {
+                    ++t.links;
                     t.newMoves = true, t.goal = leg->to, t.foundAt = now, t.there = false, t.perch.reset(), t.step = {}, t.step.heading = npc.GetAngleZ();
                     t.seen = now;
                     out    = { t.step.heading, 0.0f, t.step.heading };
@@ -792,7 +798,7 @@ namespace CB::feature::controller::travel {
             t.nextLink.reset();
             constexpr float kReach = 64.0f, kUp = 96.0f;
             if (std::hypot(link.from.x - p.x, link.from.y - p.y) < kReach && std::fabs(link.from.z - p.z) < kUp && npcmoves::Begin(npc, link)) {
-                t.onLink = true, t.linkLost = false, t.linkId = link.id, t.linkEnd = link.to, t.steps = t.stepsDone = 0, t.newMoves = true;
+                t.onLink = true, t.linkLost = false, t.linkId = link.id, t.linkEnd = link.to, t.steps = t.stepsDone = 0, t.newMoves = true, ++t.links;
                 t.feet = { p.x, p.y, p.z }, t.goal = link.to, t.foundAt = now, t.there = false, t.perch.reset(), t.step = {}, t.step.heading = npc.GetAngleZ();
             }
         }

@@ -45,6 +45,8 @@ namespace CB::feature::controller::npcmoves {
         constexpr double kClosing = 1.6;
         /// @brief Feet this far from the last step's were put there (a load, a teleport): the run is told `placed`.
         constexpr float kJumped = 300.0f;
+        /// @brief Seconds after its last move with nothing under it (water, physics stopped): the link is given up.
+        constexpr double kNoFloor = 3.0;
 
         struct Run {
             std::mutex                     lock;
@@ -57,6 +59,7 @@ namespace CB::feature::controller::npcmoves {
             bool                           closing = false;   ///< done or given up: stepped only to tell its graph, till closeUntil
             double                         closeUntil = 0.0;
             std::optional<ph::Vec3>        lastFeet;
+            double                         unheldSince = -1.0;   ///< after the last move: since when nothing is under it
             std::string                    name, clip;    ///< the clip that last answered, for the log
         };
         struct Table {
@@ -204,7 +207,14 @@ namespace CB::feature::controller::npcmoves {
         /// @note A let-go (a drop) sets `took` and `freed` at once, the body still in the air: the link is made only once it stands again,
         ///       so the landing is judged where it lands (the review).
         if (r->next >= r->spots.size() && r->run->Stage() == lc::ParkourStage::Free) {
-            if (!grounded) return m.does = Motion::Do::Own, m.velocity = o.freed ? o.velocity : velocity, m.air = true, m;
+            if (!grounded) {
+                if (r->unheldSince < 0.0) r->unheldSince = r->clock;
+                if (r->clock - r->unheldSince > kNoFloor) {
+                    LOG_INFO("travel: {} found nothing to stand on after the link's moves, at {}", r->name, At(feet));
+                    return close(Motion::Do::Failed);
+                }
+                return m.does = Motion::Do::Own, m.velocity = o.freed ? o.velocity : velocity, m.air = true, m;
+            }
             LOG_INFO("travel: {} made the link's {} move(s), at {}", r->name, r->spots.size(), At(feet));
             m.velocity = velocity;
             return close(Motion::Do::Done);
