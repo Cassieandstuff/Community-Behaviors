@@ -319,7 +319,8 @@ namespace CB::feature::doors {
             }
             if (const RE::NiPointer<RE::Actor> opener = door.scene->opener.get(); opener && door.scene->grip < door.mesh->grips.size()) {
                 const auto& at = door.mesh->grips[door.scene->grip].at;
-                opener->SetGraphVariableNiPoint3(door.scene->handleVariable, door.panel->world * RE::NiPoint3(at[0], at[1], at[2]));
+                RE::NiPoint3 handle = door.panel->world * RE::NiPoint3(at[0], at[1], at[2]);   ///< the setter takes a non-const reference
+                opener->SetGraphVariableNiPoint3(door.scene->handleVariable, handle);
             }
             if (!clock->released || door.scene->finishing) return;
             const auto grip = AnnotationAt(*clock, kDoorGrip, 0.0f);
