@@ -190,6 +190,9 @@ namespace CB::feature::controller::cells {
             std::unordered_map<RE::FormID, std::shared_ptr<const lc::NavCellBuild>> built;
             std::map<lc::NavCellKey, RE::FormID>                               formOf;   ///< by attached cell's key
             Pool*                                                               pool = nullptr;
+            /// @brief Made once in Make and never changed: read here so a traveller's step never takes State's lock for them.
+            std::shared_ptr<hn::NavWorld>                                       tiles;
+            lc::NavCells*                                                       cells = nullptr;
         };
         Shelf& Sh()
         {
@@ -301,6 +304,10 @@ namespace CB::feature::controller::cells {
                 return part.empty() ? m : m + " (" + part + ")";
             };
             s.cells = std::make_unique<lc::NavCells>(settings, std::move(sources), s.tiles);
+            {
+                std::lock_guard lock(Sh().lock);
+                Sh().tiles = s.tiles, Sh().cells = s.cells.get();
+            }
             CB::platform::traversal::OnSourcesChanged(&SourcesChanged);
             LOG_INFO("nav cells: on, {} worker(s) at below normal ([Performance] iNavWorkers {}, iMaxThreads {}), the {} cells nearest her kept ([Performance] iNavCells; 0 every one)",
                      n, asked, hky::exec::MaxWorkers(), settings.most);
@@ -470,9 +477,12 @@ namespace CB::feature::controller::cells {
 
     std::vector<lc::LinkStop> StopsOf(const hn::Link& link)
     {
-        State&          s = S();
-        std::lock_guard lock(s.lock);
-        return s.cells ? s.cells->StopsOf(link) : std::vector<lc::LinkStop>{};
+        lc::NavCells* cells = nullptr;
+        {
+            std::lock_guard lock(Sh().lock);
+            cells = Sh().cells;
+        }
+        return cells ? cells->StopsOf(link) : std::vector<lc::LinkStop>{};
     }
 
     std::shared_ptr<const lc::NavCellBuild> Built(RE::FormID cell)
@@ -517,9 +527,8 @@ namespace CB::feature::controller::cells {
 
     std::shared_ptr<const hn::NavWorld> Tiles()
     {
-        State& s = S();
-        std::lock_guard lock(s.lock);
-        return s.tiles;
+        std::lock_guard lock(Sh().lock);
+        return Sh().tiles;
     }
 
     std::shared_ptr<const hn::NavWorld> RouteWorld(const ph::Vec3& from, const ph::Vec3& to, std::shared_ptr<const hn::NavWorld> old)
