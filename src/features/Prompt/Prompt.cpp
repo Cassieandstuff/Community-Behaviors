@@ -30,6 +30,7 @@ namespace CB::feature::prompt {
         constexpr double        kLapse       = 0.25;
         constexpr std::uint64_t kLapseFrames = 3;
         constexpr float         kLeastTime   = 0.1f;
+        constexpr int           kUpPolls     = 2;   ///< GiveBack's
         /// @brief How long after its end a prompt's picture still follows its bone: longer than any ending of CB.Prompt's.
         constexpr double kFollow = 1.5;
         /// @brief Prompts added without one ever attaching before the swf counts as broken (logged once, pictures off).
@@ -136,6 +137,13 @@ namespace CB::feature::prompt {
 
         std::atomic<bool> g_attached{ false };   ///< a widget reached Initialize: the symbol exists
 
+        /// @brief A button taken from the game.
+        struct Taken {
+            masher::TakeoverId id = 0;
+            input::Key         key;
+            int                up = 0;   ///< polls in a row it was up, once the prompt no longer waits
+        };
+
         /// @brief Everything here is the main thread's.
         struct Main {
             TRUEHUD_API::IVTrueHUD1* api      = nullptr;
@@ -145,7 +153,7 @@ namespace CB::feature::prompt {
             bool                     pad      = false;   ///< the last device used is the gamepad
             bool                     padKnown = false;
             std::uint64_t            pressAt  = 0;
-            std::vector<std::pair<masher::TakeoverId, input::Key>> taken;
+            std::vector<Taken>       taken;
             std::shared_ptr<Live>    takenFor;               ///< the prompt they were taken for
             std::vector<std::shared_ptr<Live>> shown;        ///< the prompts whose bone is followed: the current one and those fading
         };
@@ -323,11 +331,13 @@ namespace CB::feature::prompt {
         }
 
         /// @brief Hands the taken buttons back to the game once they are up: a release without its press would reach it otherwise.
+        /// @note Up twice in a row: the game's event queue is short, and a held button missing from one dispatch reads as up for it.
         void GiveBack(Main& m)
         {
-            std::erase_if(m.taken, [](const auto& t) {
-                if (input::IsDown(t.second)) return false;
-                masher::Release(t.first);
+            for (Taken& t : m.taken) t.up = input::IsDown(t.key) ? 0 : t.up + 1;
+            std::erase_if(m.taken, [](const Taken& t) {
+                if (t.up < kUpPolls) return false;
+                masher::Release(t.id);
                 return true;
             });
         }
@@ -401,7 +411,7 @@ namespace CB::feature::prompt {
                 m.takenFor = p;
                 /// @note Held for 0 s counts as held: no press of it is replayed to the game as a tap.
                 for (const input::Key& k : p->keys)
-                    if (const masher::TakeoverId id = masher::TakeOver(k, 0.0f)) m.taken.emplace_back(id, k);
+                    if (const masher::TakeoverId id = masher::TakeOver(k, 0.0f)) m.taken.push_back({ id, k });
             }
             /// @note Set last: a press in the frame the prompt began went to the game, so it's no answer.
             if (waiting) p->armed = !p->takesPress || m.takenFor == p;
