@@ -888,6 +888,16 @@ LoadOrderPlan BuildLoadOrderPlan(const std::string& profileOrInstance, const Log
     }
     if (log && !plan.compat.empty())
         log("  plan: " + std::to_string(plan.compat.size()) + " mod(s) ship a DLL CB does not coexist with.");
+    /// @note A banned mod (it changes what graphs are made of while the game runs) makes the game stand CB down, so a
+    ///       conversion for that mod list would never be served: refuse it here, where its author sees it first.
+    for (const auto& c : plan.compat)
+        if (c.finding.entry->severity == CB::config::compat::Severity::Banned) {
+            plan.error = "'" + c.modName + "' ships " + std::string(c.finding.entry->name) + " (" + std::string(c.finding.dlls.front()) +
+                         "), which Community Behaviors does not run beside: " + std::string(c.finding.entry->instead) +
+                         " Disable it in MO2 and convert again.";
+            if (log) log("  plan: " + plan.error);
+            return plan;
+        }
 
     plan.ok = true;
     return plan;

@@ -1,6 +1,7 @@
 #include "PCH.h"
 
 #include "CharRail.h"
+#include "CharStick.h"
 #include "CharCareful.h"
 #include "CharHang.h"
 #include "CharIntent.h"
@@ -13,6 +14,7 @@
 #include <hky/locomotion/Confirm.h>
 #include <hky/locomotion/Intent.h>
 #include <hky/locomotion/LinkWalk.h>
+#include <hky/locomotion/Path.h>
 
 #include <platform/physics/GameWorld.h>
 
@@ -582,7 +584,7 @@ namespace CB::feature::controller::rail {
         return true;
     }
 
-    void Steer(const RE::NiPoint3& pos, bool sprint, move::State& state, move::Input& in, move::Caps& caps)
+    void Steer(const RE::NiPoint3& pos, bool sprint, move::State& state, move::Input& in, move::Caps& caps, [[maybe_unused]] float deflection)
     {
         State&           s = S();
         std::scoped_lock lock(s.lock);
@@ -644,6 +646,9 @@ namespace CB::feature::controller::rail {
         pushing = s.pushing, heading = s.stick;
         return s.rail.has_value();
     }
+
+    /// @note The stick lives in CharStick now, outside the old parkour: this forwards to it until the deletion, then goes.
+    bool StickAxes(float& x, float& y) { return stick::Axes(x, y); }
 
     void SetLaunch(const lc::LaunchTunables& t)
     {

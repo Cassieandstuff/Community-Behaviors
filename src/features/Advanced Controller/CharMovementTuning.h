@@ -8,6 +8,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <vector>
 #include <string_view>
 
 /// @file
@@ -50,6 +51,13 @@ namespace CB::feature::controller::tuning {
         return r;
     }
 
+    /// @brief One row of a CBMotionModifier's grip table: a material or group, named as a rule file's group members are, and its
+    ///        friction (the grip law's).
+    struct GripRow {
+        std::string material;   ///< byte-exact
+        float       grip = 0.0f;
+    };
+
     /// @brief What a CBMotionModifier publishes for one character each update.
     struct Published {
         hky::locomotion::Profile        profile = hky::locomotion::kPlayer;
@@ -58,6 +66,10 @@ namespace CB::feature::controller::tuning {
         hky::locomotion::IntentRules    intent = GameStickIntent();
         /// @brief The modifier's rule rows as a rule file's document (CharMoveRules merges it after the files); null = none.
         std::shared_ptr<const std::string> rules;
+        /// @brief The node's grip table, on top of the grip law's defaults (hky::locomotion::DefaultGrips); null = none.
+        /// @note  Carried only: the ground step reads it from the grip law's step on (grip-law.md G3).
+        std::shared_ptr<const std::vector<GripRow>> grips;
+        float brace = 0.0f;   ///< 0-1: how well her standing feet hold (the grip law's); the higher of this and a rule's `brace`
     };
 
     /// @brief Record `actor`'s modifier output (CBMotionModifier::update).

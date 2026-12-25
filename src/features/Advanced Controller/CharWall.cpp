@@ -8,6 +8,7 @@
 
 #include <platform/physics/GameWorld.h>
 
+#include <hky/locomotion/Path.h>
 #include <hky/locomotion/Places.h>
 #include <hky/locomotion/Rail.h>
 

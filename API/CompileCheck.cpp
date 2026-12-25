@@ -87,7 +87,7 @@ namespace {
         // cb::anim — decode / compile / export
         cb::anim::Def def; (void)def;
         cb::anim::AnimTrackDef track; track.translation.push_back(cb::anim::Vec3Keyframe{}); track.rotation.push_back(cb::anim::QuatKeyframe{});
-        cb::anim::AnimFloatTrackDef ftrack; ftrack.keyframes.push_back(cb::anim::FloatKeyframe{});
+        cb::anim::AnimCurveDef ftrack; ftrack.keys.push_back(cb::anim::AnimCurveKey{});
         cb::anim::AnimAnnotationTrackDef atrack; atrack.annotations.push_back(cb::anim::AnimAnnotation{});
         cb::anim::AnimCompressionParams cparams; (void)cparams;
         cb::anim::Def loaded = cb::anim::YamlLoader::LoadFromString("", "<check>"); (void)loaded;

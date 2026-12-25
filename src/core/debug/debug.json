@@ -3,6 +3,8 @@
     { "id": "text.locomotion", "group": "Text", "kind": "text", "default": false,
       "label": "locomotion", "help": "Whether CB's graph is served (the watermark), and the player's SpeedSampled, Speed, Direction and TurnDelta." },
     { "id": "logs.runtime-trace", "group": "Logs", "kind": "log", "default": false,
-      "label": "graph variable trace", "help": "Log the player's watched graph variables every frame (the probes' watch list)." }
+      "label": "graph variable trace", "help": "Log the player's watched graph variables every frame (the probes' watch list)." },
+    { "id": "logs.frame-order", "group": "Logs", "kind": "log", "default": false,
+      "label": "frame order", "help": "For 20 s from the player's first frame: the order of each step of the player's and five other actors' frame (deciding the move, the body's floor check and integrate, the graph's update, generate and finished pose), the threads they run on, whether two of one actor's steps overlap, and whether an attack's event reaches CB's pose search nodes inside the send. Then one summary in the plugin's log, and it records nothing more. Changes nothing. Read at launch." }
   ]
 }

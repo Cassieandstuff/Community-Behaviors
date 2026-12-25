@@ -14,7 +14,6 @@
 #include <platform/profile/Hitch.h>
 #include <hky/locomotion/DeadBlend.h>
 #include <hky/locomotion/TrunkInertia.h>
-#include <core/debug/Settings.h>
 #include <platform/classes/ClassRegistry.h>
 #include <platform/game/Character.h>
 #include <platform/profile/Profile.h>
@@ -33,6 +32,7 @@
 #include <Behavior/Behavior/Generator/Clip/hkbClipGenerator.h>
 #include <Behavior/Behavior/Generator/hkbGeneratorOutput.h>
 #include <Behavior/Behavior/Generator/hkbGeneratorOutputUtils.h>
+#include <Behavior/Behavior/Utils/hkbBlendCurveUtils.h>
 #include <Behavior/Behavior/Utils/hkbBoneIndexArray.h>
 #include <Animation/Animation/Playback/Control/Default/hkaDefaultAnimationControl.h>
 
@@ -47,12 +47,10 @@
 #include <limits>
 #include <mutex>
 #include <new>
-#include <numbers>
 #include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 /// @file
@@ -70,39 +68,26 @@ namespace CB::feature::controller::motion {
         /// @brief Game units/s upward past which an airborne switch blends as a jump's (GASP: 100 cm/s).
         constexpr float kJumpRise = 70.0f;
 
-        /// @brief The blend's tuning from `node`'s blendDecay (bound to MM_BlendDecay), clamped to [0.01, 1] seconds. Each
-        ///        switch's blend time is the matcher's (BlendNext, SituationBlendTime).
-        loco::DeadBlendTuning TuningOf(const PoseSearchGenerator& node)
-        {
-            loco::DeadBlendTuning t;
-            t.decay = std::isfinite(node.m_blendDecay) ? std::clamp(node.m_blendDecay, 0.01f, 1.0f) : 0.1f;
-            return t;
-        }
-
         inline std::atomic<float> g_blendRemaining{ 0.0f };
 
-        constexpr int kMaxSlotLogs = 64;   ///< "who runs the node" lines per session
-
-        /// @brief The guards' one-shot logs (a broken pose would otherwise log every frame).
-        inline std::atomic<bool> g_inputLogged{ false }, g_outputLogged{ false };
+        inline std::atomic<bool> g_inputLogged{ false };   ///< a broken pose would otherwise log every frame
 
     }  // namespace detail
 
     using namespace detail;
-    using loco::DeadBlend;
 
-    /// @brief The dead blend's state per clone (one character's node), never in the node: while the node owned it, random actors
+    /// @brief The crossfade's state per clone (one character's node), never in the node: while the node owned it, random actors
     ///        vanished (suspected cause, not proven).
     struct BlendSlot {
-        DeadBlend                             blend;
-        std::vector<loco::Bone>               pose;   ///< the output pose, copied out of and back into Havok's
-        /// @brief The crossfade (bMMCrossfade): the output fades from `from` (a child still generating, live) or from
-        ///        `frozen` (the pose shown when it began: a same-clip jump, or no live child) over `time` seconds.
+        /// @brief The output fades over `time` seconds from the child `from`, which plays on meanwhile, or from `frozen`, the pose
+        ///        shown when it began: where the child stays and only its time moves, where a fade was still running (what it showed
+        ///        is no single child's), and where `from` has no pose to give.
         struct Fade {
             int                     from = -1;
             float                   t = 0.0f, time = 0.0f;   ///< time <= 0: no fade
             std::vector<loco::Bone> frozen;
         }                                     fade;
+        int                                   leaving = -1;   ///< the child getChildren last reported second: activeChildrenOutput[1]
         std::vector<loco::Bone>               shown;   ///< the last output pose (a frozen fade's source)
         /// @brief The crossfade's heavy part: her body's place and her chest, which take `trunkTime` (BlendNext) where the rest takes `blendTime`.
         loco::TrunkInertia                    trunk;
@@ -117,31 +102,19 @@ namespace CB::feature::controller::motion {
         /// @brief The latest switch's blend time (BlendNext), which the next switch the output shows blends over; < 0 = none
         ///        yet, the ground's.
         float                                 blendTime = -1.0f;
-        const void*                           profileSkeleton = nullptr;   ///< the skeleton blend.timeScale was resolved on
-        bool                                  activated = false;   ///< the node (re)activated: its last outputs are not the pose shown since
         std::chrono::steady_clock::time_point used{};
-        /// @brief The player's arm bones as the last traced output had them, live (the child's) and shown (blended), for
-        ///        Tracy's frame-to-frame rotation plots; written only while the profiler runs.
-        struct ArmWatch {
-            const void* skeleton = nullptr;   ///< the skeleton `bone` was resolved on
-            int         bone[2]  = { -1, -1 };
-            loco::Quat  live[2]{}, shown[2]{};
-            bool        have = false;
-        }                                     arm;
     };
     struct BlendTable {
         std::mutex                                     lock;
         std::unordered_map<const void*, BlendSlot>     slots;
         std::uint32_t                                  calls = 0;
-        std::unordered_set<const void*>                seen;   ///< every character that ever had a slot (the log's)
-        int                                            seenLogs = 0;
     };
     BlendTable& Blends()
     {
         static BlendTable t;
         return t;
     }
-    /// @brief The animations a clone holds loaded for its children while only the playing child is active.
+    /// @brief The animations a clone holds loaded for its children, of which only the playing one, and the one it fades from, are active.
     /// @note  Each index carries one reference in the character's binder (IAnimationClipLoader::loadAnimation, as
     ///        BSOffsetAnimationGenerator takes it): a switch's newly activated clip then finds its animation bound and
     ///        plays at once, where an unpinned one streams in (an A-pose until it lands).
@@ -166,8 +139,19 @@ namespace CB::feature::controller::motion {
     using Clock                       = std::chrono::steady_clock;
     /// @brief Seconds unused before a slot is dropped (its node gone); a node that comes back starts over through activate.
     constexpr double        kDropAfter  = 300.0;
-    constexpr std::uint32_t kPruneEvery = 600;    ///< blends between prunes
+    constexpr std::uint32_t kPruneEvery = 600;    ///< lookups between prunes
 
+    /// @brief `node`'s slot, made when it has none; the slots of nodes long gone are dropped on the way.
+    /// @pre `table.lock` held.
+    BlendSlot& SlotOf(BlendTable& table, const void* node)
+    {
+        const auto now  = Clock::now();
+        BlendSlot& slot = table.slots[node];
+        slot.used       = now;
+        if (++table.calls % kPruneEvery == 0)
+            std::erase_if(table.slots, [&](const auto& kv) { return std::chrono::duration<double>(now - kv.second.used).count() > kDropAfter; });
+        return slot;
+    }
 
     namespace {
 
@@ -294,8 +278,8 @@ namespace CB::feature::controller::motion {
 
     namespace {
 
-        /// @brief Every node's activations, deactivations and reactivation resets, for Tracy's counters.
-        std::atomic<std::uint64_t> g_activates{ 0 }, g_deactivates{ 0 }, g_blendResets{ 0 };
+        /// @brief Every node's activations and deactivations, for Tracy's counters.
+        std::atomic<std::uint64_t> g_activates{ 0 }, g_deactivates{ 0 };
 
         const char* Whose(const ::hkbContext& context)
         {
@@ -306,142 +290,6 @@ namespace CB::feature::controller::motion {
         const char* NameOf(const ::hkbNode& node) { return node.m_name.cString() ? node.m_name.cString() : ""; }
 
         double Seconds() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
-
-        /// @brief The arm bones traced, by their exact names in the skeleton.
-        constexpr const char* kArmBones[2] = { "NPC R UpperArm [RUar]", "NPC R Forearm [RLar]" };
-        /// @note Tracy keys a plot by its name's address: one literal per plot.
-        constexpr const char* kArmLiveDot[2]   = { "MM RUpperArm live dot", "MM RForearm live dot" };
-        constexpr const char* kArmLiveDeg[2]   = { "MM RUpperArm live deg", "MM RForearm live deg" };
-        constexpr const char* kArmShownDot[2]  = { "MM RUpperArm shown dot", "MM RForearm shown dot" };
-        constexpr const char* kArmShownDeg[2]  = { "MM RUpperArm shown deg", "MM RForearm shown deg" };
-
-        /// @return the 4D dot of `a` and `b`, normalized; negative = the other hemisphere (q vs -q)
-        float QuatDot(const loco::Quat& a, const loco::Quat& b)
-        {
-            const float n = std::sqrt((a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w) * (b.x * b.x + b.y * b.y + b.z * b.z + b.w * b.w));
-            return n > 0.0f ? (a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w) / n : 0.0f;
-        }
-
-        /// @return the rotation between two unit quaternions of dot `dot`, in degrees, whichever hemisphere each is on
-        float QuatDegrees(float dot) { return 2.0f * std::acos((std::min)(1.0f, std::fabs(dot))) * (180.0f / std::numbers::pi_v<float>); }
-
-        /// @brief Finds the arm bones in `context`'s animation skeleton when it is not the one last resolved.
-        void ResolveArm(BlendSlot::ArmWatch& arm, const ::hkbContext& context, int bones)
-        {
-            const ::hkbCharacterSetup* setup    = context.m_character ? context.m_character->m_setup.val() : nullptr;
-            const ::hkaSkeleton*       skeleton = setup ? setup->m_animationSkeleton.val() : nullptr;
-            if (skeleton == arm.skeleton) return;
-            arm          = {};
-            arm.skeleton = skeleton;
-            if (!skeleton) return;
-            for (int b = 0; b < skeleton->m_bones.getSize(); ++b)
-                if (const char* name = skeleton->m_bones[b].m_name.cString())
-                    for (int k = 0; k < 2; ++k)
-                        if (std::strcmp(name, kArmBones[k]) == 0) arm.bone[k] = b;
-            CB_MESSAGE("MM arm watch: '{}' bone {}, '{}' bone {} (skeleton {} bones, pose {})", kArmBones[0], arm.bone[0], kArmBones[1],
-                       arm.bone[1], skeleton->m_bones.getSize(), bones);
-        }
-
-        /// @brief The blend's per-bone time shares for `context`'s animation skeleton, when it is not the one last resolved:
-        ///        the bones `node`'s feature channels are bound to (their character properties, as this character states
-        ///        them) and every bone up their parent chains in loco::kChainShare of the time, the root bone at once, the
-        ///        rest in all of it (loco::FeatureChains, loco::ChainShares).
-        /// @note  Without a description (no template) it falls back to GASP Mover's FastFeet_InstantRoot.
-        void ResolveProfile(BlendSlot& slot, const ::hkbContext& context, const PoseSearchGenerator& node)
-        {
-            const ::hkbCharacterSetup* setup    = context.m_character ? context.m_character->m_setup.val() : nullptr;
-            const ::hkaSkeleton*       skeleton = setup ? setup->m_animationSkeleton.val() : nullptr;
-            if (skeleton == slot.profileSkeleton) return;
-            slot.profileSkeleton     = skeleton;
-            std::vector<float>& scale = slot.blend.timeScale;
-            scale.clear();
-            if (!skeleton) return;
-            if (const std::optional<NodeDescription> desc = node.Describe(context); desc && !desc->rig.bones.empty()) {
-                std::vector<std::string> names;
-                std::vector<int>         parents;
-                for (const auto& b : desc->rig.bones) names.push_back(b.name), parents.push_back(b.parent);
-                const std::vector<loco::BlendChain> chains = loco::FeatureChains(desc->spec);
-                scale = loco::ChainShares(names, parents, chains, desc->spec.rootBone);
-                static std::atomic<int> logs{ 0 };
-                if (logs.fetch_add(1, std::memory_order_relaxed) < kMaxSlotLogs) {
-                    std::string fast;
-                    for (std::size_t b = 0; b < names.size() && b < scale.size(); ++b)
-                        if (scale[b] < 1.0f) fast += std::format("{}'{}' {:.1f}", fast.empty() ? "" : ", ", names[b], scale[b]);
-                    LOG_INFO("motion matching: blend chains for hkbCharacter {} ({} bones): {}", static_cast<const void*>(context.m_character),
-                             names.size(), fast);
-                }
-                return;
-            }
-            const loco::BlendProfile& profile = loco::FastFeetInstantRoot();
-            scale.reserve(static_cast<std::size_t>(skeleton->m_bones.getSize()));
-            for (int b = 0; b < skeleton->m_bones.getSize(); ++b) {
-                const char* name = skeleton->m_bones[b].m_name.cString();
-                scale.push_back(loco::BoneTimeScale(profile, name ? name : ""));
-            }
-        }
-
-        /// @brief Plots each arm bone's rotation against the last traced output's, live (the child's) and shown (blended).
-        void PlotArm(BlendSlot::ArmWatch& arm, const loco::Quat (&live)[2], const loco::Bone* shown, int bones)
-        {
-            for (int k = 0; k < 2; ++k) {
-                const int i = arm.bone[k];
-                if (i < 0 || i >= bones) continue;
-                if (arm.have) {
-                    const float liveDot  = QuatDot(arm.live[k], live[k]);
-                    const float shownDot = QuatDot(arm.shown[k], shown[i].q);
-                    CB_PLOT(kArmLiveDot[k], liveDot);
-                    CB_PLOT(kArmLiveDeg[k], QuatDegrees(liveDot));
-                    CB_PLOT(kArmShownDot[k], shownDot);
-                    CB_PLOT(kArmShownDeg[k], QuatDegrees(shownDot));
-                }
-                arm.live[k]  = live[k];
-                arm.shown[k] = shown[i].q;
-            }
-            arm.have = true;
-        }
-
-        /// @return settings.ini [Character] bPoseSearchKeepChildrenActive (default true): every child stays active.
-        /// @note  Skyrim's graph ignores a child's m_skipGenerate except to zero its timestep (FUN_140ab6ad0): every
-        ///        active child is still updated, synced and generated each frame, so all of them cost a full sample.
-        bool KeepAllChildren()
-        {
-            static const bool keep = [] {
-                const std::string v    = core::debug::Value("Character", "bPoseSearchKeepChildrenActive");
-                const bool        keep = !(v == "false" || v == "0");
-                LOG_INFO("pose search: {} ([Character] bPoseSearchKeepChildrenActive)", keep ? "every child stays active" : "only the playing child is active");
-                return keep;
-            }();
-            return keep;
-        }
-
-        /// @return settings.ini [Character] bMMCrossfade (default true): a switch crossfades the outgoing child's live pose
-        ///         into the new one with Havok's blender math (SmoothBlend, CrossfadeBone). False = the dead blend.
-        /// @note  For debugging: arm flashes and pops were suspected of the dead blend; the crossfade is the stock reference.
-        bool Crossfade()
-        {
-            static const bool on = [] {
-                const std::string v  = core::debug::Value("Character", "bMMCrossfade");
-                const bool        on = !(v == "false" || v == "0");
-                LOG_INFO("pose search: switches {} ([Character] bMMCrossfade)", on ? "crossfade (Havok's blend)" : "dead blend");
-                return on;
-            }();
-            return on;
-        }
-
-        /// @return settings.ini [Character] bPoseSearchPinAnimations (default true): with only the playing child active,
-        ///         the node holds every child's animation loaded itself. False = the stock selector's streaming, for A/B.
-        bool PinAnimations()
-        {
-            static const bool pin = [] {
-                const std::string v   = core::debug::Value("Character", "bPoseSearchPinAnimations");
-                const bool        pin = !(v == "false" || v == "0");
-                if (!KeepAllChildren())
-                    LOG_INFO("pose search: {} ([Character] bPoseSearchPinAnimations)",
-                             pin ? "the node keeps its children's animations loaded" : "a switch streams its clip's animation in");
-                return pin;
-            }();
-            return pin;
-        }
 
         /// @brief Calls `fn` with every clip generator at or under `node`: as authored, or those playing in the character's clones (`active`).
         /// @note  A child of the search is mostly a clip itself; a live one holds its own somewhere below.
@@ -492,7 +340,6 @@ namespace CB::feature::controller::motion {
         /// @brief Pins every child's animation for `node`'s character (activate).
         void Pin(const ::hkbContext& context, const PoseSearchGenerator& node)
         {
-            if (KeepAllChildren() || !PinAnimations()) return;
             PinSlot slot;
             int     skipped = 0;
             std::vector<::hkbClipGenerator*> clips;
@@ -575,13 +422,15 @@ namespace CB::feature::controller::motion {
     {
         CB_HITCH("PoseSearchGenerator::activate");
         CB_ZONE(zone, "MM activate");
-        int lastShown = -1;
+        /// @note A node that (re)activates starts over: the graph showed another generator meanwhile, and a fade from this node's
+        ///       last pose (however recent) snaps back to it. No clock decides it, since a pause or a menu stops the graph too.
         {
             BlendTable&      table = Blends();
             std::scoped_lock lock(table.lock);
             if (const auto it = table.slots.find(this); it != table.slots.end()) {
-                it->second.activated = true;
-                lastShown            = it->second.blend.child;
+                it->second.fade    = BlendSlot::Fade{};
+                it->second.leaving = -1;
+                it->second.trunk.Forget();
             }
         }
         const std::uint64_t activation = g_activates.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -600,8 +449,8 @@ namespace CB::feature::controller::motion {
         }
         if (const int next = RunMatcher(context, *this, 0.0f, true); next >= 0 && next < m_children.getSize()) m_currentIndex = next;
         Pin(context, *this);
-        CB_MESSAGE("MM activate '{}' node {} ({}) - {} children, selected {} -> child {} (matcher at dt 0), last output child {}, #{} at {:.3f} s",
-                   NameOf(*this), static_cast<const void*>(this), Whose(context), m_children.getSize(), selected, m_currentIndex, lastShown,
+        CB_MESSAGE("MM activate '{}' node {} ({}) - {} children, selected {} -> child {} (matcher at dt 0), #{} at {:.3f} s",
+                   NameOf(*this), static_cast<const void*>(this), Whose(context), m_children.getSize(), selected, m_currentIndex,
                    activation, Seconds());
     }
 
@@ -626,9 +475,8 @@ namespace CB::feature::controller::motion {
             BlendTable& table = Blends();
             std::scoped_lock lock(table.lock);
             if (const auto it = table.slots.find(this); it != table.slots.end()) {
-                it->second.blend.dt = timestep;
-                it->second.trunkDt  = timestep;
-                /// @note A live fade ends: the child faded from goes back to frozen (getChildren).
+                it->second.trunkDt = timestep;
+                /// @note The fade ends: the child faded from is let go (getChildren).
                 if (BlendSlot::Fade& f = it->second.fade; f.time > 0.0f && (f.t += timestep) >= f.time) {
                     refreshChildren = f.from >= 0;
                     f               = BlendSlot::Fade{};
@@ -640,16 +488,16 @@ namespace CB::feature::controller::motion {
         const int previous = m_currentIndex;
         if (const int next = RunMatcher(context, *this, timestep, false); next >= 0 && next < m_children.getSize()) m_currentIndex = next;
         const bool switched = previous != m_currentIndex && m_children[previous].m_generator != m_children[m_currentIndex].m_generator;
-        /// @note The crossfade starts as the matcher switches: the child it leaves keeps generating, live, until the fade
-        ///       ends (getChildren reports it playing), and the output blends it into the new one (crossFade).
-        if (Crossfade() && previous != m_currentIndex) {
+        /// @note The crossfade starts as the matcher switches: the child it leaves plays on until the fade ends (getChildren
+        ///       reports it), and the output blends it into the new one (crossFade).
+        if (previous != m_currentIndex) {
             BlendTable&      table = Blends();
             std::scoped_lock lock(table.lock);
-            BlendSlot&       slot = table.slots[this];
+            BlendSlot&       slot = SlotOf(table, this);
             BlendSlot::Fade  f;
-            f.time = slot.blendTime >= 0.0f ? slot.blendTime : SituationBlendTime(*this, false, false, 0.0f);
-            if (switched && KeepAllChildren()) f.from = previous;
-            else f.frozen = slot.shown;
+            f.time   = slot.blendTime >= 0.0f ? slot.blendTime : SituationBlendTime(*this, false, false, 0.0f);
+            f.frozen = slot.shown;
+            if (switched && slot.fade.time <= 0.0f) f.from = previous;
             slot.fade = f.time > 0.0f ? std::move(f) : BlendSlot::Fade{};
             slot.trunk.Begin(slot.trunkTime);
         }
@@ -882,7 +730,7 @@ namespace CB::feature::controller::motion {
             loco::SpecChannel        out;
             if (channel) {
                 out.name  = name(channel->m_name);
-                out.kind  = static_cast<loco::ChannelKind>(std::clamp<int>(channel->m_kind, 0, static_cast<int>(loco::ChannelKind::Contact)));
+                out.kind  = static_cast<loco::ChannelKind>(std::clamp<int>(channel->m_kind, 0, static_cast<int>(loco::ChannelKind::Event)));
                 out.axis  = channel->m_axis;
                 out.carry = std::isfinite(channel->m_carry) ? channel->m_carry : 0.0f;
                 out.curve = name(channel->m_curve);
@@ -897,6 +745,7 @@ namespace CB::feature::controller::motion {
                     else if (path == "source") desc.binds.sources.push_back({ c, variable });
                     else if (path == "query" && out.kind == loco::ChannelKind::Contact) desc.binds.contacts.push_back({ c, variable });
                     else if (path == "query" && out.kind == loco::ChannelKind::Curve) desc.binds.curves.push_back({ c, variable });
+                    else if (path == "query" && out.kind == loco::ChannelKind::Event) desc.binds.events.push_back({ c, variable });
                 });
             }
             spec.channels.push_back(std::move(out));
@@ -959,12 +808,11 @@ namespace CB::feature::controller::motion {
     }
 
     /// @note A clip requests its animation on activate and releases it on deactivate, so the stock selector's one active
-    ///       child made every switch stream a file in (the A-pose until it landed). Two answers:
-    ///       - every child active (bPoseSearchKeepChildrenActive): a switch activates nothing. The playing child is reported
-    ///         first, so it is activeChildrenOutput[0]; the rest ignore events, and their m_skipGenerate only freezes their
-    ///         clock: Skyrim's graph still updates and generates them, a full sample each per frame.
-    ///       - only the playing child active, the node holding every child's animation loaded (Pin): a switch activates a
-    ///         clip whose animation is already bound.
+    ///       child made every switch stream a file in (the A-pose until it landed). Here too only the playing child is active, and
+    ///       through a crossfade the one it leaves, but the node holds every child's animation loaded (Pin): a switch activates a
+    ///       clip whose animation is already bound.
+    /// @warning Every child active would need no pins, but Skyrim's graph ignores a child's m_skipGenerate except to zero its timestep
+    ///          (FUN_140ab6ad0): each of the hundreds would cost a full sample every frame.
     void PoseSearchGenerator::getChildren(GetChildrenFlags flags, ChildrenInfo& childrenInfo)
     {
         const int n = m_children.getSize();
@@ -976,41 +824,33 @@ namespace CB::feature::controller::motion {
         }
         /// @note Bethesda's active-clip walkers (ActiveNodeVisitor_Walk: the root-motion sampler and the prospective-event
         ///       one) ask with FLAG_ACTIVE_ONLY | FLAG_GENERATORS_ONLY and visit every child returned at the parent's full
-        ///       weight; the sampler then averages the clips' animation-data motion by weight. Reporting the warm children
-        ///       there cut a dodge's travel to an eighth (2026-12-07). Havok's own active-node pass asks with
-        ///       FLAG_ACTIVE_ONLY alone, so the warm children stay active.
-        const bool walker = (flags & FLAG_GENERATORS_ONLY) != 0;
-        if (!KeepAllChildren() || walker) {
-            childrenInfo.m_childInfos.setSize(1);
-            ChildInfo& ci     = childrenInfo.m_childInfos[0];
-            ci.m_node         = m_children[m_currentIndex >= 0 && m_currentIndex < n ? m_currentIndex : 0].m_generator;
-            ci.m_ignoreEvents = false;
+        ///       weight; the sampler then averages the clips' animation-data motion by weight. A child reported beside the playing
+        ///       one there cut a dodge's travel to an eighth (2026-12-07). Havok's own active-node pass asks with FLAG_ACTIVE_ONLY
+        ///       alone.
+        const bool walker  = (flags & FLAG_GENERATORS_ONLY) != 0;
+        const int  playing = m_currentIndex >= 0 && m_currentIndex < n ? m_currentIndex : 0;
+        int        leaving = -1;
+        if (!walker) {
+            BlendTable&      table = Blends();
+            std::scoped_lock lock(table.lock);
+            if (const auto it = table.slots.find(this); it != table.slots.end()) {
+                const BlendSlot::Fade& f = it->second.fade;
+                if (f.time > 0.0f && f.from >= 0 && f.from < n && f.from != playing) leaving = f.from;
+                it->second.leaving = leaving;
+            }
+        }
+        childrenInfo.m_childInfos.setSize(leaving >= 0 ? 2 : 1);
+        childrenInfo.m_anyIgnoreEvents = leaving >= 0;
+        const auto put = [&](int at, int child) {
+            ChildInfo& ci     = childrenInfo.m_childInfos[at];
+            ci.m_node         = m_children[child].m_generator;
+            ci.m_ignoreEvents = child != playing;
             ci.m_reactivate   = false;
             ci.m_isActive     = false;
             ci.m_skipGenerate = false;
-            return;
-        }
-        childrenInfo.m_anyIgnoreEvents = true;
-        childrenInfo.m_anySkipGenerate = true;
-        int fadeFrom = -1;
-        if (Crossfade()) {
-            BlendTable&      table = Blends();
-            std::scoped_lock lock(table.lock);
-            if (const auto it = table.slots.find(this); it != table.slots.end() && it->second.fade.time > 0.0f) fadeFrom = it->second.fade.from;
-        }
-        int        slot = 0;
-        const auto put  = [&](int i, bool playing) {
-            ChildInfo& ci     = childrenInfo.m_childInfos[slot++];
-            ci.m_node         = m_children[i].m_generator;
-            ci.m_ignoreEvents = !playing;
-            ci.m_reactivate   = false;
-            ci.m_isActive     = false;
-            /// @note The child a crossfade leaves keeps its clock (its events stay ignored).
-            ci.m_skipGenerate = !playing && i != fadeFrom;
         };
-        put(m_currentIndex, true);
-        for (int i = 0; i < n; i++)
-            if (i != m_currentIndex) put(i, false);
+        put(0, playing);
+        if (leaving >= 0) put(1, leaving);
     }
 
     bool PoseSearchGenerator::isValid(::hkStringPtr& errorString) const
@@ -1038,19 +878,47 @@ namespace CB::feature::controller::motion {
         return new PoseSearchGenerator(*this);
     }
 
+    /// @brief She stands in her skeleton's own pose and goes nowhere. After hkbReferencePoseGenerator::generate.
+    static void ShowReferencePose(const ::hkbContext& context, ::hkbGeneratorOutput& output)
+    {
+        using Out = ::hkbGeneratorOutput;
+        const ::hkbCharacterSetup* setup    = context.m_character ? context.m_character->m_setup.val() : nullptr;
+        const ::hkaSkeleton*       skeleton = setup ? setup->m_animationSkeleton.val() : nullptr;
+        if (skeleton && output.isValid(Out::TRACK_POSE)) {
+            Out::TrackHeader& header = output.getTrackHeader(Out::TRACK_POSE);
+            if (const int bones = header.m_numData; bones > 0 && bones <= skeleton->m_referencePose.getSize()) {
+                ::hkQsTransform* pose = output.accessPoseLocal();
+                std::memcpy(pose, skeleton->m_referencePose.begin(), bones * sizeof(::hkQsTransform));
+                std::memset(pose + bones, 0xff, (bones + 32) / 32 * sizeof(::hkUint32));   ///< the partitions sampled, a bit each and one more: all
+                header.m_onFraction = 1.0f;
+            }
+        }
+        if (context.m_character && context.m_character->m_worldFromModel) {
+            output.accessWorldFromModel()                              = *context.m_character->m_worldFromModel;
+            output.getTrackHeader(Out::TRACK_WORLD_FROM_MODEL).m_onFraction = 1.0f;
+        }
+        if (output.isValid(Out::TRACK_EXTRACTED_MOTION)) {
+            static_cast<::hkQsTransform*>(output.getTrackData(Out::TRACK_EXTRACTED_MOTION))->setIdentity();
+            output.getTrackHeader(Out::TRACK_EXTRACTED_MOTION).m_onFraction = 1.0f;
+        }
+    }
+
     void PoseSearchGenerator::generate(const ::hkbContext& context, const ::hkbGeneratorOutput** activeChildrenOutput,
                                        ::hkbGeneratorOutput& output, ::hkReal timeOffset)
     {
         CB_HITCH("PoseSearchGenerator::generate");
         CB_ZONE(zone, "MM generate");
+        /// @note A node without clips has no child whose output it could show: activeChildrenOutput holds nothing.
+        if (m_children.isEmpty()) {
+            ShowReferencePose(context, output);
+            return;
+        }
         if (&output != activeChildrenOutput[0]) ::hkbGeneratorOutputUtils::copyGeneratorOutput(*activeChildrenOutput[0], output);
-        if (Crossfade()) crossFade(context, activeChildrenOutput, output);
-        else deadBlend(context, output);
+        crossFade(context, activeChildrenOutput, output);
     }
 
-    /// @note The crossfade on the playing child's pose: from the child the matcher left (generating live, at the position
-    ///       getChildren reported it) or from the pose last shown (frozen), by Havok's smooth curve over the switch's
-    ///       blend time. Only the pose blends; the other tracks are the playing child's.
+    /// @note Havok's own crossfade, as hkbBlendingTransitionEffect runs it: the whole output of the child the matcher left, blended into the
+    ///       playing child's by Havok's smooth curve over the switch's blend time. From a pose last shown (Fade::frozen) only the pose blends.
     void PoseSearchGenerator::crossFade(const ::hkbContext& context, const ::hkbGeneratorOutput** activeChildrenOutput,
                                         ::hkbGeneratorOutput& output)
     {
@@ -1062,9 +930,7 @@ namespace CB::feature::controller::motion {
         constexpr int           kPlain = Out::TRACK_FLAG_ADDITIVE_POSE | Out::TRACK_FLAG_PALETTE | Out::TRACK_FLAG_SPARSE;
         BlendTable&             table  = Blends();
         std::scoped_lock        lock(table.lock);
-        BlendSlot&              slot   = table.slots[this];
-        slot.used                      = Clock::now();
-        if (std::exchange(slot.activated, false)) slot.fade = BlendSlot::Fade{}, slot.trunk.Forget();
+        BlendSlot&              slot   = SlotOf(table, this);
         /// @note The playing clip's animation is not bound yet (the loader writes 0xC into its m_userData once it is): it
         ///       generates the reference pose, an A-pose for a frame or two. The pose last shown is held instead, into a
         ///       plain pose track with room for it.
@@ -1072,11 +938,14 @@ namespace CB::feature::controller::motion {
         /// @warning m_children holds the templates; the loader writes the character's clone. Reading the template saw
         ///          "unbound" on every frame and froze the player in the first pose (2026-12-10). getNodeClone hands the
         ///          template back when it has no clone: a template is never read as unbound.
-        const ::hkbGenerator* playing = m_currentIndex >= 0 && m_currentIndex < m_children.getSize() ? m_children[m_currentIndex].m_generator : nullptr;
-        bool unbound = false;
-        if (playing && context.m_character && context.m_character->m_behaviorGraph)
-            EachClip(context, const_cast<::hkbGenerator*>(playing), true,
-                     [&](const ::hkbClipGenerator* clip) { unbound |= clip->m_cloneState != ::hkbNode::CLONE_STATE_TEMPLATE && clip->m_userData != 0xc; });
+        const auto Unbound = [&](int child) {
+            bool unbound = false;
+            if (child >= 0 && child < m_children.getSize() && m_children[child].m_generator && context.m_character && context.m_character->m_behaviorGraph)
+                EachClip(context, m_children[child].m_generator, true,
+                         [&](const ::hkbClipGenerator* clip) { unbound |= clip->m_cloneState != ::hkbNode::CLONE_STATE_TEMPLATE && clip->m_userData != 0xc; });
+            return unbound;
+        };
+        const bool unbound = Unbound(m_currentIndex);
         if (!(header.m_flags & kPlain) && (unbound || bones <= 0 || header.m_onFraction <= 0.0f) && !slot.shown.empty() &&
             header.m_capacity >= static_cast<int>(slot.shown.size())) {
             Out::TrackHeader& h = output.getTrackHeader(Out::TRACK_POSE);
@@ -1095,31 +964,57 @@ namespace CB::feature::controller::motion {
             return;
         }
         auto* const out = reinterpret_cast<loco::Bone*>(output.accessPoseLocal());
+        /// @note The clip's pose is not ours to fix, but a broken one must not be blamed on the blend. Every output is checked and
+        ///       counted on the load report (the last one named there); the log line is once.
+        for (int i = 0; i < bones; i++) {
+            const loco::Bone& in = out[i];
+            if (loco::FiniteBone(in)) continue;
+            CountLoad(LoadCounter::PoseNonFinite);
+            const ::hkbGenerator* child = m_currentIndex >= 0 && m_currentIndex < m_children.getSize() ? m_children[m_currentIndex].m_generator : nullptr;
+            const char*           name  = child && child->m_name.cString() ? child->m_name.cString() : "?";
+            NotePoseNonFinite(std::format("node '{}' child {} '{}' bone {} of {} t ({}, {}, {}) ({})", NameOf(*this), m_currentIndex, name, i,
+                                          bones, in.t[0], in.t[1], in.t[2], Whose(context)));
+            if (!g_inputLogged.exchange(true))
+                LOG_WARN("motion matching: input pose non-finite (not the blend's) - bone {} of {}, child {} '{}': t ({}, {}, {}) q ({}, {}, {}, {})",
+                         i, bones, m_currentIndex, name, in.t[0], in.t[1], in.t[2], in.q.x, in.q.y, in.q.z, in.q.w);
+            break;
+        }
         /// @note A same-clip jump (the matcher moved the playing clip's time) fades from the pose shown before it.
         if (std::exchange(slot.jumpNow, std::exchange(slot.jumpPending, false)) && slot.shown.size() == static_cast<std::size_t>(bones)) {
             BlendSlot::Fade f;
             f.time   = slot.blendTime >= 0.0f ? slot.blendTime : SituationBlendTime(*this, false, false, 0.0f);
             f.frozen = slot.shown;
-            if (f.time > 0.0f) slot.fade = std::move(f);
+            if (f.time > 0.0f) {
+                if (slot.fade.from >= 0) context.m_character->m_behaviorGraph->m_updateActiveNodes = true;
+                slot.fade = std::move(f);
+            }
             slot.trunk.Begin(slot.trunkTime);
         }
         slot.live.assign(out, out + bones);
         if (BlendSlot::Fade& f = slot.fade; f.time > 0.0f) {
-            const loco::Bone* from = nullptr;
-            const int         n    = m_children.getSize();
-            if (f.from >= 0 && f.from < n && f.from != m_currentIndex && KeepAllChildren()) {
-                const int pos = f.from < m_currentIndex ? f.from + 1 : f.from;
-                /// @note Read-only: Havok's output has no const pose accessor.
-                if (auto* o = const_cast<Out*>(activeChildrenOutput[pos]); o && o->isValid(Out::TRACK_POSE)) {
-                    const Out::TrackHeader& h = o->getTrackHeader(Out::TRACK_POSE);
-                    if (h.m_numData == bones && !(h.m_flags & kPlain)) from = reinterpret_cast<const loco::Bone*>(o->accessPoseLocal());
+            const float w = ::hkbBlendCurveUtils::applyBlendCurve(::hkbBlendCurveUtils::BLEND_CURVE_SMOOTH, f.t / f.time);
+            /// @note Read-only: Havok's output has no const accessors.
+            Out* const from = f.from >= 0 && slot.leaving == f.from && &output != activeChildrenOutput[0] ? const_cast<Out*>(activeChildrenOutput[1]) : nullptr;
+            const auto Poses = [&](Out* o) {
+                if (!o || !o->isTrackOn(Out::TRACK_POSE)) return false;
+                const Out::TrackHeader& h = o->getTrackHeader(Out::TRACK_POSE);
+                if (h.m_numData != bones || (h.m_flags & kPlain)) return false;
+                const auto* pose = reinterpret_cast<const loco::Bone*>(o->accessPoseLocal());
+                return std::all_of(pose, pose + bones, [](const loco::Bone& b) { return loco::FiniteBone(b); });
+            };
+            if (Poses(from) && !Unbound(f.from)) {
+                auto* const to = const_cast<Out*>(activeChildrenOutput[0]);
+                ::hkbGeneratorOutputUtils::blendGeneratorOutputs(*from, *to, w, output);
+                /// @note Where she stands and how far she is moved are the playing child's alone. Havok's blend turns the motion track on whether or
+                ///       not a child filled it, and a clip told to ignore its motion leaves it off.
+                for (const int track : { Out::TRACK_WORLD_FROM_MODEL, Out::TRACK_EXTRACTED_MOTION }) {
+                    if (!output.isValid(track) || !to->isValid(track)) continue;
+                    std::memcpy(output.getTrackData(track), to->getTrackData(track), sizeof(::hkQsTransform));
+                    output.getTrackHeader(track).m_onFraction = to->getTrackHeader(track).m_onFraction;
                 }
-            }
-            if (!from && f.frozen.size() == static_cast<std::size_t>(bones)) from = f.frozen.data();
-            if (from) {
-                const float w = loco::SmoothBlend(f.t / f.time);
+            } else if (f.frozen.size() == static_cast<std::size_t>(bones)) {
                 for (int i = 0; i < bones; i++)
-                    if (loco::FiniteBone(from[i]) && loco::FiniteBone(out[i])) out[i] = loco::CrossfadeBone(from[i], out[i], w);
+                    if (loco::FiniteBone(f.frozen[i]) && loco::FiniteBone(out[i])) out[i] = loco::CrossfadeBone(f.frozen[i], out[i], w);
             }
             if (IsPlayerCharacter(context.m_character).value_or(false)) g_blendRemaining.store((std::max)(0.0f, f.time - f.t), std::memory_order_relaxed);
         }
@@ -1137,103 +1032,6 @@ namespace CB::feature::controller::motion {
         }
         slot.trunk.Step(slot.live, std::span<loco::Bone>(out, static_cast<std::size_t>(bones)), slot.trunkDt);
         slot.shown.assign(out, out + bones);
-    }
-
-    /// @note The engine's dead blend (locomotion/DeadBlend.h) on the playing child's pose, per character: a switch of
-    ///       child coasts the pose then shown into the new child's. The pose is copied out of the output and back
-    ///       (Bone mirrors hkQsTransform) so the engine stays Havok-free.
-    void PoseSearchGenerator::deadBlend(const ::hkbContext& context, ::hkbGeneratorOutput& output)
-    {
-        CB_ZONE(zone, "MM dead blend");
-        using Out = ::hkbGeneratorOutput;
-        if (!output.isValid(Out::TRACK_POSE)) return;
-        const Out::TrackHeader& header = output.getTrackHeader(Out::TRACK_POSE);
-        const int               bones  = header.m_numData;
-        constexpr int           kPlain = Out::TRACK_FLAG_ADDITIVE_POSE | Out::TRACK_FLAG_PALETTE | Out::TRACK_FLAG_SPARSE;
-        BlendTable&             table  = Blends();
-        std::scoped_lock        lock(table.lock);
-        const auto              now    = Clock::now();
-        const auto [found, created]    = table.slots.try_emplace(this);
-        BlendSlot&              slot   = found->second;
-        /// @note Who runs the node: the player, and NPCs under npc_controller; without that flag an NPC here means the
-        ///       add-on's switch fired for it.
-        if (created && table.seen.insert(context.m_character).second && table.seenLogs++ < kMaxSlotLogs) {
-            const auto        player = IsPlayerCharacter(context.m_character);
-            const char* const whose  = !player ? "not yet known (the skeleton watch has not run)" : *player ? "the player's" : "NOT the player's";
-            LOG_INFO("motion matching: dead blend slot for hkbCharacter {} - {}", static_cast<const void*>(context.m_character), whose);
-            CB_MESSAGE("MM blend slot for hkbCharacter {} - {}", static_cast<const void*>(context.m_character), whose);
-        }
-        /// @note A node that (re)activated since its last output starts over: the graph showed another generator meanwhile,
-        ///       and a blend from this node's last pose (however recent) snaps back to it. No clock decides it, since a
-        ///       pause or a menu stops the graph too.
-        if (std::exchange(slot.activated, false)) {
-            if (platform::profile::On()) {
-                CB_PLOT("MM blend resets", g_blendResets.fetch_add(1, std::memory_order_relaxed) + 1);
-                CB_MESSAGE("MM blend reset (reactivated) - index {}, last output child {}, {:.3f} s of blend dropped ({})", m_currentIndex,
-                           slot.blend.child, slot.blend.Remaining(TuningOf(*this)), Whose(context));
-            }
-            slot.blend.Reset(0, m_currentIndex);
-        }
-        slot.used = now;
-        if (++table.calls % kPruneEvery == 0)
-            std::erase_if(table.slots, [&](const auto& kv) { return std::chrono::duration<double>(now - kv.second.used).count() > kDropAfter; });
-        DeadBlend& b = slot.blend;
-        if ((header.m_flags & kPlain) || bones <= 0) {
-            b.Reset(0, m_currentIndex);
-            return;
-        }
-        ResolveProfile(slot, context, *this);
-        ::hkQsTransform*       out  = output.accessPoseLocal();
-        std::vector<loco::Bone>& pose = slot.pose;
-        pose.resize(static_cast<std::size_t>(bones));
-        std::memcpy(pose.data(), out, sizeof(loco::Bone) * static_cast<std::size_t>(bones));
-        const bool player      = IsPlayerCharacter(context.m_character).value_or(false);
-        const bool tracePlayer = player && platform::profile::On();
-        loco::Quat armLive[2]{};
-        if (tracePlayer) {
-            ResolveArm(slot.arm, context, bones);
-            for (int k = 0; k < 2; ++k)
-                if (const int i = slot.arm.bone[k]; i >= 0 && i < bones) armLive[k] = pose[static_cast<std::size_t>(i)].q;
-        }
-        /// @note The input guard: the live child's pose is not ours to fix, but a broken one must not be blamed on the blend.
-        ///       Every output is checked and counted on the load report (the last one named there); the log line is once.
-        for (int i = 0; i < bones; i++) {
-            const loco::Bone& in = pose[i];
-            if (loco::FiniteBone(in)) continue;
-            CountLoad(LoadCounter::PoseNonFinite);
-            const ::hkbGenerator* child = m_currentIndex >= 0 && m_currentIndex < m_children.getSize() ? m_children[m_currentIndex].m_generator : nullptr;
-            const char*           name  = child && child->m_name.cString() ? child->m_name.cString() : "?";
-            NotePoseNonFinite(std::format("node '{}' child {} '{}' bone {} of {} t ({}, {}, {}) ({})", NameOf(*this), m_currentIndex, name, i,
-                                          bones, in.t[0], in.t[1], in.t[2], Whose(context)));
-            if (!g_inputLogged.exchange(true))
-                LOG_WARN("motion matching: input pose non-finite (not the blend's) - bone {} of {}, child {} '{}': t ({}, {}, {}) q ({}, {}, {}, {})",
-                         i, bones, m_currentIndex, name, in.t[0], in.t[1], in.t[2], in.q.x, in.q.y, in.q.z, in.q.w);
-            CB_MESSAGE("MM input pose non-finite - bone {}, child {}", i, m_currentIndex);
-            break;
-        }
-        loco::DeadBlendTuning s = TuningOf(*this);
-        s.blendTime             = slot.blendTime >= 0.0f ? slot.blendTime : SituationBlendTime(*this, false, false, 0.0f);
-        loco::BlendFault      fault;
-        const bool jumped = std::exchange(slot.jumpNow, std::exchange(slot.jumpPending, false));
-        if (!b.Step(pose.data(), bones, m_currentIndex, jumped, s, &fault)) return;
-        if (fault.bone >= 0 && !g_outputLogged.exchange(true)) {
-            const loco::Bone& live = fault.blended;
-            const loco::Bone& in   = fault.live;
-            LOG_WARN("motion matching: blended bone {} of {} broken (child {}, {:.3f} s into a {:.2f} s blend, {:.0f} from live) "
-                     "- t ({}, {}, {}) q ({}, {}, {}, {}); live t ({}, {}, {}); fell back to live",
-                     fault.bone, bones, m_currentIndex, b.t, s.blendTime, fault.offset, live.t[0], live.t[1], live.t[2], live.q.x, live.q.y,
-                     live.q.z, live.q.w, in.t[0], in.t[1], in.t[2]);
-            CB_MESSAGE("MM blended bone {} broken (child {}, {:.3f} s in) - fell back to live", fault.bone, m_currentIndex, b.t);
-        }
-        std::memcpy(out, pose.data(), sizeof(loco::Bone) * static_cast<std::size_t>(bones));
-        /// @note For the player's HUD and Describe: an NPC's blend isn't the one they show.
-        if (player) g_blendRemaining.store(b.Remaining(s), std::memory_order_relaxed);
-        CB_PLOT("MM blend left", b.Remaining(s));
-        if (tracePlayer) {
-            CB_PLOT("MM player blend left", b.Remaining(s));
-            CB_PLOT("MM player blends", b.Blends());
-            PlotArm(slot.arm, armLive, pose.data(), bones);
-        }
     }
 
     float BlendRemaining()

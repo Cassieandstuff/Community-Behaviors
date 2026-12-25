@@ -3,9 +3,11 @@
 #include "CharTalk.h"
 
 #include <core/debug/Settings.h>
+#include <hky/locomotion/Footing.h>
 #include <hky/locomotion/TalkFacing.h>
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <mutex>
 #include <unordered_map>
@@ -16,132 +18,120 @@ namespace CB::feature::controller::talk {
 
         namespace loco = hky::locomotion;
 
-        /// @brief What the game says about `npc`'s talk this frame.
-        /// @note  Read from fields whose meaning while one walks is unproven (nav-ai N2a): the log is how it is learnt.
-        struct Signals {
-            bool       menu      = false;   ///< the dialogue menu is open and its speaker is this NPC
-            bool       lastSpoke = false;   ///< the menu's last speaker: "used if the menu closed but the NPC is still talking"
-            bool       toPC      = false;   ///< HighProcessData::talkingToPC
-            RE::FormID headTrack = 0;       ///< the dialogue head-track target, when it is tracked
-            RE::FormID item      = 0;       ///< Actor::dialogueItemTarget
-            float      voice     = 0.0f;    ///< Actor::voiceTimer
-
-            /// @note `item` alone is not talk: the game keeps the last line's target long after its voice ends (seen in game,
-            ///       2026-12-21), so it counts only while voiced, which `voice` already covers.
-            bool Any() const { return menu || lastSpoke || toPC || headTrack || voice > 0.0f; }
-            bool operator==(const Signals& o) const
-            {
-                return menu == o.menu && lastSpoke == o.lastSpoke && toPC == o.toPC && headTrack == o.headTrack && item == o.item &&
-                       (voice > 0.0f) == (o.voice > 0.0f);
-            }
-        };
+        /// @brief Seconds after its last word a talker stays turned: the pauses between a scene's lines are up to 2 s (its timers).
+        constexpr double kPause = 3.0;
+        /// @brief Seconds without a frame after which a talker's turn starts afresh: it stood, or the engine had it.
+        constexpr double kStale = 0.5;
+        /// @brief Seconds between the log's lines on one turned talker, and the most lines one game session logs.
+        constexpr double kLogEvery = 1.0;
+        constexpr int    kMaxLogs  = 400;
 
         struct Talker {
-            Signals         seen;
-            RE::FormID      listener = 0;
             loco::TalkFacing facing;
+            double           spoke  = -1.0e9;   ///< when a line of its was last voiced
+            double           at     = -1.0e9;   ///< its last frame here
+            double           logged = -1.0e9;
+            loco::TalkMode   mode   = loco::TalkMode::Way;
         };
         /// @note Each NPC's frame runs on one movement job at a time: the lock guards the table, not the entries (map nodes are
-        ///       stable). Pruned when an NPC has nothing to say, so it holds only those talking.
+        ///       stable). An entry goes once its NPC has nobody to look at and faces its way.
         struct TalkerTable {
             std::mutex                             lock;
             std::unordered_map<RE::FormID, Talker> byActor;
+
+            Talker* Find(RE::FormID id)
+            {
+                std::scoped_lock guard(lock);
+                const auto       it = byActor.find(id);
+                return it == byActor.end() ? nullptr : &it->second;
+            }
+            Talker& Of(RE::FormID id)
+            {
+                std::scoped_lock guard(lock);
+                return byActor[id];
+            }
+            void Drop(RE::FormID id)
+            {
+                std::scoped_lock guard(lock);
+                byActor.erase(id);
+            }
         };
         TalkerTable      g_talkers;
         std::atomic<int> g_logs{ 0 };
-        /// @brief The most change lines one game session logs.
-        constexpr int kMaxLogs = 400;
-        /// @brief The references the signals name, held for this frame.
-        struct Named {
-            RE::NiPointer<RE::TESObjectREFR> headTrack, item;
-        };
 
-        RE::FormID IdOf(const RE::NiPointer<RE::TESObjectREFR>& ref) { return ref ? ref->GetFormID() : 0; }
+        double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
-        Signals Read(RE::Actor& npc, Named& named)
+        /// @brief Whom a running scene has `npc` look at; null outside one, or while the scene names nobody.
+        /// @note  Actors only: a script may have a talker look at a mountain, and that is for the head alone.
+        RE::NiPointer<RE::TESObjectREFR> SceneListenerOf(RE::Actor& npc)
         {
-            Signals s;
-            if (auto* topics = RE::MenuTopicManager::GetSingleton()) {
-                /// @note TESObjectREFR's handle, not Actor's ActorHandle: the menu keeps ObjectRefHandles.
-                const RE::ObjectRefHandle self = static_cast<RE::TESObjectREFR&>(npc).GetHandle();
-                s.menu      = topics->menuOpen && topics->speaker == self;
-                s.lastSpoke = topics->lastSpeaker == self;
-            }
-            const auto& data = npc.GetActorRuntimeData();
-            named.item       = data.dialogueItemTarget.get();
-            s.item           = IdOf(named.item);
-            s.voice          = data.voiceTimer;
-            if (const auto* high = data.currentProcess ? data.currentProcess->high : nullptr) {
-                constexpr auto kDialogue = RE::HighProcessData::HEAD_TRACK_TYPES::kDialogue;
-                s.toPC                   = high->talkingToPC;
-                if (high->headTracked[kDialogue]) {
-                    named.headTrack = high->headTrackTarget[kDialogue].get();
-                    s.headTrack     = IdOf(named.headTrack);
-                }
-            }
-            return s;
+            const auto* process = npc.GetActorRuntimeData().currentProcess;
+            const auto* high    = process ? process->high : nullptr;
+            constexpr auto kScript = RE::HighProcessData::HEAD_TRACK_TYPES::kScript;
+            if (!high || !high->headTracked[kScript]) return nullptr;
+            const RE::BGSScene* const scene = npc.GetCurrentScene();
+            if (!scene || !scene->isPlaying) return nullptr;
+            RE::NiPointer<RE::TESObjectREFR> target = high->headTrackTarget[kScript].get();
+            if (!target || target.get() == &npc || !target->Is(RE::FormType::ActorCharacter)) return nullptr;
+            return target;
         }
 
-        /// @brief Whom the signals name as the listener, and which said so; null for none.
-        /// @note  The head-track target first: it is the engine's own choice of whom a speaker looks at. The player when the
-        ///        dialogue is with her. The dialogue item's target only while a line is being voiced, and the menu's last
-        ///        speaker too: both may outlast the talk.
-        RE::TESObjectREFR* ListenerOf(const Signals& s, const Named& named, const RE::Actor& self, const char*& why)
+        const char* NameOf(loco::TalkMode m)
         {
-            if (named.headTrack && named.headTrack.get() != &self) return why = "head track", named.headTrack.get();
-            if (s.menu || s.toPC || (s.lastSpoke && s.voice > 0.0f)) return why = "the player's dialogue", RE::PlayerCharacter::GetSingleton();
-            if (named.item && named.item.get() != &self && s.voice > 0.0f) return why = "the line's target", named.item.get();
-            return why = "none", nullptr;
+            constexpr const char* kNames[] = { "facing its way", "turned to its listener", "turning back", "standing" };
+            return kNames[static_cast<int>(m) & 3];
         }
 
     }  // namespace
 
-    std::optional<float> Facing(RE::Actor& npc, float vx, float vy, float dt)
+    std::optional<Turn> Turning(RE::Actor& npc, float heading, float vx, float vy, float dt)
     {
-        static const bool walkTalk = core::debug::On("npcs.walk-talk");
-        static const bool logs     = core::debug::On("logs.npc-talk");
-        if (!walkTalk && !logs) return std::nullopt;
+        const RE::FormID                       self     = npc.GetFormID();
+        const RE::NiPointer<RE::TESObjectREFR> listener = SceneListenerOf(npc);
+        Talker*                                talker   = listener ? &g_talkers.Of(self) : g_talkers.Find(self);
+        if (!talker) return std::nullopt;
 
-        const RE::FormID self    = npc.GetFormID();
-        Named            named;
-        const Signals    signals = Read(npc, named);
-        Talker*          talker  = nullptr;
-        {
-            std::scoped_lock guard(g_talkers.lock);
-            if (!signals.Any()) {
-                if (const auto it = g_talkers.byActor.find(self); it != g_talkers.byActor.end()) {
-                    if (logs && g_logs.fetch_add(1, std::memory_order_relaxed) < kMaxLogs)
-                        LOG_INFO("talk: {} ({:08X}) stopped talking, moving {:.0f}", npc.GetName(), self, std::hypot(vx, vy));
-                    g_talkers.byActor.erase(it);
-                }
-                return std::nullopt;
-            }
-            talker = &g_talkers.byActor[self];
-        }
+        const double now = Now();
+        if (now - talker->at > kStale) talker->facing.Reset();
+        talker->at        = now;
+        const float voice = npc.GetActorRuntimeData().voiceTimer;
+        if (voice > 0.0f) talker->spoke = now;
 
-        const char*              why      = "";
-        RE::TESObjectREFR* const ref      = ListenerOf(signals, named, npc, why);
-        const RE::FormID         listener = ref ? ref->GetFormID() : 0;
-        if (listener != talker->listener) talker->facing.Reset();
-        if (logs && !(signals == talker->seen) && g_logs.fetch_add(1, std::memory_order_relaxed) < kMaxLogs) {
-            LOG_INFO("talk: {} ({:08X}) moving {:.0f}: menu {}, last speaker {}, to the player {}, head track {:08X}, line's target {:08X}, "
-                     "voice {:.2f}; listener {:08X} by {}",
-                     npc.GetName(), self, std::hypot(vx, vy), signals.menu, signals.lastSpoke, signals.toPC, signals.headTrack, signals.item,
-                     signals.voice, listener, why);
-        }
-        talker->seen     = signals;
-        talker->listener = listener;
-        if (!walkTalk || !ref) return std::nullopt;
-
-        RE::NiPoint3 lv;
-        ref->GetLinearVelocity(lv);
-        const RE::NiPoint3 at = npc.GetPosition(), there = ref->GetPosition();
-
+        const RE::NiPoint3    at = npc.GetPosition();
         loco::TalkFacingInput in;
         in.x = at.x, in.y = at.y, in.vx = vx, in.vy = vy;
-        in.listenerX = there.x, in.listenerY = there.y, in.listenerVx = lv.x, in.listenerVy = lv.y;
+        in.heading = heading;
+        if (listener && now - talker->spoke < kPause) {
+            RE::NiPoint3 lv;
+            listener->GetLinearVelocity(lv);
+            const RE::NiPoint3 there = listener->GetPosition();
+            in.haveListener          = true;
+            in.listenerX = there.x, in.listenerY = there.y, in.listenerVx = lv.x, in.listenerVy = lv.y;
+        }
         const loco::TalkFacingResult r = talker->facing.Step(in, dt);
-        return r.facing;
+
+        /// @note The speed is logged beside the turn: whether the engine's path follower slows an NPC turned off its path shows here.
+        static const bool logs = core::debug::On("logs.npc-talk");
+        if (logs && (r.mode != talker->mode || (r.facing && now - talker->logged > kLogEvery)) &&
+            g_logs.fetch_add(1, std::memory_order_relaxed) < kMaxLogs) {
+            constexpr float kDegrees = 57.29578f;
+            LOG_INFO("talk: {} ({:08X}) {}: listener {:08X} at {:.0f} off its way, body {:.0f} off it, speed {:.0f}, voice {:.1f}", npc.GetName(), self,
+                     NameOf(r.mode), listener ? listener->GetFormID() : 0, r.gap * kDegrees,
+                     loco::HeadingDelta(heading, std::atan2(vx, vy)) * kDegrees, std::hypot(vx, vy), voice);
+            talker->logged = now;
+        }
+        talker->mode = r.mode;
+        if (!r.facing) {
+            if (!listener) g_talkers.Drop(self);
+            return std::nullopt;
+        }
+        return Turn{ *r.facing, r.goal };
+    }
+
+    std::optional<float> Facing(RE::Actor& npc, float vx, float vy, float dt)
+    {
+        const std::optional<Turn> turn = Turning(npc, npc.GetHeading(false), vx, vy, dt);
+        return turn ? std::optional<float>(turn->facing) : std::nullopt;
     }
 
 }  // namespace CB::feature::controller::talk

@@ -13,7 +13,8 @@ namespace CB::core::debug {
 ///        - settings.ini, written by the build and replaced by every deploy (cmake/DebugList.cmake). Read only.
 ///        - player.ini, the player's own keys (kPlayerKeys) while they differ from their default. A deploy never touches
 ///          it. The first launch without it fills it from the installed settings.ini.
-///        - debug.ini, every other choice made in game (the debug page), kept until a deploy changes settings.ini.
+///        - debug.ini, every other choice made in game (the debug page). A deploy never touches it; a choice is dropped at the
+///          launch after its own default changed, so a round can still ship an experiment on (Choice.h).
 ///        A player key reads player.ini, then the build's settings.ini; any other key reads debug.ini, then settings.ini.
 /// @note  The files are parsed once per process, on first use; markers are re-checked on every call.
 
@@ -28,6 +29,9 @@ namespace CB::core::debug {
     /// @note  Cheap enough to ask before any work: an entry that's off costs one lookup.
     bool On(std::string_view id);
 
+    /// @brief What the debug list entry `id` is without a choice of the user's: what this build ships.
+    bool BuildOn(std::string_view id);
+
     /// @brief Makes the flag or debug list entry `id` read as off from now on, whatever settings.ini or its marker file says.
     /// @param reason what forced it (a mod found by the compatibility registry); shown by ForcedOffReason.
     /// @pre   Called before the first FlagOn(id): callers cache, so a flag already read keeps its value.
@@ -38,17 +42,21 @@ namespace CB::core::debug {
     std::string ForcedOffReason(std::string_view id);
 
     /// @brief `[section] key` (a non-flag value) from the file it belongs to, or `def` when none holds it.
+    /// @note  `def` is also what an update is noticed by: a value SetValue kept over another default is dropped here (logged).
     std::string Value(std::string_view section, std::string_view key, std::string_view def = {});
 
-    /// @brief Logs what settings said before the log opened (player.ini started, debug.ini dropped, an unknown flag):
+    /// @brief Logs what settings said before the log opened (player.ini started, a choice kept or dropped, an unknown flag):
     ///        call once, right after the log opens.
     void LogPending();
 
-    /// @brief Saves `[section] key`: a player key to player.ini (removed there when `value` is its default), anything else
-    ///        to debug.ini. settings.ini is never written.
+    /// @brief Saves `[section] key`: a player key to player.ini, anything else to debug.ini; either is removed there when
+    ///        `value` is its default. settings.ini is never written.
+    /// @param def the code's default, for a tuned value that no list knows (a slider): the same text its reader gives Value().
+    ///        Without it such a value is kept until it's removed.
+    /// @note  Writes the file: a slider saves when it's let go, not on every step.
     /// @note A flag already read keeps its value until the next launch: FlagOn callers cache.
     /// @return false when the file could not be written (logged).
-    bool SetValue(std::string_view section, std::string_view key, std::string_view value);
+    bool SetValue(std::string_view section, std::string_view key, std::string_view value, std::string_view def = {});
 
     /// @brief Removes `[section] key` from player.ini or debug.ini; true when nothing is left to remove.
     bool RemoveValue(std::string_view section, std::string_view key);

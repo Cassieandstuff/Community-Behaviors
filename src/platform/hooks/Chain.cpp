@@ -4,6 +4,7 @@
 
 #include <MinHook.h>
 
+#include <cstring>
 #include <format>
 
 namespace CB::platform::hooks {
@@ -30,8 +31,13 @@ namespace CB::platform::hooks {
                 why = std::format("0x{:X} holds 0x{:02X}, not a CALL", at, op);
                 return false;
             }
-            *original = reinterpret_cast<void*>(SKSE::GetTrampoline().write_call<5>(at, detour));
-            return *original != nullptr;
+            /// @note Read from the instruction, not taken from write_call, which returns it only once the call is patched:
+            ///       a thread that gets there in between would find no original to run.
+            std::int32_t rel = 0;
+            std::memcpy(&rel, reinterpret_cast<const void*>(at + 1), sizeof rel);
+            *original = reinterpret_cast<void*>(at + 5 + static_cast<std::intptr_t>(rel));
+            SKSE::GetTrampoline().write_call<5>(at, detour);
+            return true;
         }
 
     }  // namespace detail

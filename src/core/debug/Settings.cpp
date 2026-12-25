@@ -2,15 +2,14 @@
 
 #include "core/debug/Settings.h"
 
+#include "core/debug/Choice.h"
 #include "core/debug/DebugFlags.h"
 
 #include "SimpleIni.h"
 
 #include <algorithm>
 #include <atomic>
-#include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -40,13 +39,12 @@ namespace CB::core::debug {
         /// @brief The three files, layered (Lookup):
         ///        - settings.ini: the build's, replaced by every deploy. Read only.
         ///        - player.ini: the player's keys (kPlayerKeys) that differ from their default. Never touched by a deploy.
-        ///        - debug.ini: this session's other choices (the debug page), kept across launches until settings.ini
-        ///          changes: it carries the hash of the settings.ini it was written over, so a new deploy drops it.
+        ///        - debug.ini: every other choice made in game (the debug page). Each is kept across deploys until its own
+        ///          default changes (Choice.h, ReviewChoices).
         struct State {
             std::mutex  lock;   ///< every read and write: the config page writes while frame threads read
             Store       settings, player, debug;
             bool        settingsByBuild = false;   ///< settings.ini is the generated one, not a hand-kept file
-            std::string stamp;                     ///< settings.ini's hash, which debug.ini must carry
         };
 
         std::string ReadAll(const char* path)
@@ -55,37 +53,7 @@ namespace CB::core::debug {
             return in ? std::string(std::istreambuf_iterator<char>(in), {}) : std::string();
         }
 
-        std::string Hash(const std::string& bytes)
-        {
-            std::uint64_t h = 1469598103934665603ull;
-            for (const unsigned char c : bytes) h = (h ^ c) * 1099511628211ull;
-            return std::format("{:016x}", h);
-        }
-
-        std::string Trim(std::string_view v)
-        {
-            const auto b = v.find_first_not_of(" \t");
-            if (b == std::string_view::npos) return {};
-            return std::string(v.substr(b, v.find_last_not_of(" \t") - b + 1));
-        }
-
-        /// @brief Whether two ini values mean the same: booleans by name, numbers by value (0x0 == 0, 0.500 == 0.5).
-        bool Same(std::string_view a, std::string_view b)
-        {
-            const std::string x = Trim(a), y = Trim(b);
-            if (x == y) return true;
-            const auto boolOf = [](const std::string& s) -> std::optional<bool> {
-                if (_stricmp(s.c_str(), "true") == 0) return true;
-                if (_stricmp(s.c_str(), "false") == 0) return false;
-                return std::nullopt;
-            };
-            if (const auto bx = boolOf(x), by = boolOf(y); bx && by) return *bx == *by;
-            char*        ex = nullptr;
-            char*        ey = nullptr;
-            const double nx = std::strtod(x.c_str(), &ex), ny = std::strtod(y.c_str(), &ey);
-            if (x.empty() || y.empty() || *ex || *ey) return false;
-            return std::abs(nx - ny) <= 1e-6 * (std::max)({ 1.0, std::abs(nx), std::abs(ny) });
-        }
+        using choice::Same;
 
         const PlayerKey* PlayerKeyOf(std::string_view section, std::string_view key)
         {
@@ -96,6 +64,41 @@ namespace CB::core::debug {
         const char* Get(const Store& s, std::string_view section, std::string_view key)
         {
             return s.loaded ? s.ini.GetValue(std::string(section).c_str(), std::string(key).c_str(), nullptr) : nullptr;
+        }
+
+        std::optional<std::string> Held(const Store& s, std::string_view section, std::string_view key)
+        {
+            const char* v = Get(s, section, key);
+            return v ? std::optional<std::string>(v) : std::nullopt;
+        }
+
+        /// @brief A flag's default for this build.
+        bool DefaultOf(const Flag& f)
+        {
+#ifdef NDEBUG
+            return f.defOn;
+#else
+            return f.defOnDebug;
+#endif
+        }
+
+        /// @brief What a key outside player.ini reads with no choice made: what settings.ini ships, else the list's default.
+        ///        Nullopt for a key neither knows (only the code that reads it has its default).
+        std::optional<std::string> DefaultOf(const State& s, std::string_view section, std::string_view key)
+        {
+            if (auto shipped = Held(s.settings, section, key)) return shipped;
+            if (section == kListSection)
+                if (const auto it = std::ranges::find(kEntries, key, &Entry::id); it != kEntries.end()) return it->defOn ? "true" : "false";
+            for (const Flag& f : kFlags)
+                if (f.kind == FlagKind::IniBool && f.section == section && f.key == key) return DefaultOf(f) ? "true" : "false";
+            return std::nullopt;
+        }
+
+        /// @brief Takes a choice and its record out of debug.ini. @return whether there was one.
+        bool DropChoice(State& s, const std::string& section, const std::string& key)
+        {
+            s.debug.ini.Delete(choice::kOverSection, choice::OverKey(section, key).c_str(), true);
+            return s.debug.ini.Delete(section.c_str(), key.c_str(), true);
         }
 
         /// @brief Lines said before the log opens, kept for LogPending.
@@ -157,6 +160,46 @@ namespace CB::core::debug {
                 Say(false, std::format("Community Behaviors: player.ini started from settings.ini with {} value(s) that differ from the defaults.", copied));
         }
 
+        /// @brief At launch: drops each choice whose own default has changed since it was made, keeps every other, and says both.
+        /// @note  A choice without a record (a debug.ini from before [Set Over]) is kept where it differs from today's default.
+        void ReviewChoices(State& s)
+        {
+            bool        changed = s.debug.ini.Delete("Round", nullptr);
+            std::string kept;
+            CSimpleIniA::TNamesDepend sections;
+            s.debug.ini.GetAllSections(sections);
+            std::vector<std::pair<std::string, std::string>> all;
+            for (const auto& sec : sections) {
+                if (choice::Same(sec.pItem, choice::kOverSection)) continue;
+                CSimpleIniA::TNamesDepend keys;
+                s.debug.ini.GetAllKeys(sec.pItem, keys);
+                keys.sort(CSimpleIniA::Entry::LoadOrder());
+                for (const auto& k : keys) all.emplace_back(sec.pItem, k.pItem);
+            }
+            for (const auto& [section, key] : all) {
+                const std::string value = Held(s.debug, section, key).value_or("");
+                const auto        over  = Held(s.debug, choice::kOverSection, choice::OverKey(section, key));
+                const auto        now   = DefaultOf(s, section, key);
+                if (!choice::Stands(over, now)) {
+                    Say(false, std::format("Community Behaviors: your choice [{}] {} = {} is dropped: this update changed its default from {} to {}.",
+                                           section, key, value, *over, *now));
+                    changed = DropChoice(s, section, key) || changed;
+                    continue;
+                }
+                if (now && Same(value, *now)) {
+                    changed = DropChoice(s, section, key) || changed;
+                    continue;
+                }
+                if (!over) {
+                    s.debug.ini.SetValue(choice::kOverSection, choice::OverKey(section, key).c_str(), now.value_or("").c_str());
+                    changed = true;
+                }
+                kept += std::format("{}[{}] {} = {}{}", kept.empty() ? "" : ", ", section, key, value, now ? std::format(" (the build's: {})", *now) : "");
+            }
+            if (!kept.empty()) Say(false, "Community Behaviors: kept from debug.ini, over the build's settings: " + kept + ".");
+            if (changed) Save(s.debug, kDebugPath);
+        }
+
         State& Loaded()
         {
             static State* const s = [] {
@@ -164,7 +207,6 @@ namespace CB::core::debug {
                 const std::string bytes = ReadAll(kIniPath);
                 st->settings.loaded     = !bytes.empty() && st->settings.ini.LoadData(bytes.data(), bytes.size()) >= 0;
                 st->settingsByBuild     = bytes.substr(0, 200).find(kBuildMark) != std::string::npos;
-                st->stamp               = Hash(bytes);
 
                 std::error_code ec;
                 if (std::filesystem::exists(kPlayerPath, ec)) st->player.loaded = st->player.ini.LoadFile(kPlayerPath) >= 0;
@@ -172,13 +214,7 @@ namespace CB::core::debug {
 
                 if (std::filesystem::exists(kDebugPath, ec)) {
                     st->debug.loaded = st->debug.ini.LoadFile(kDebugPath) >= 0;
-                    const char* over = Get(st->debug, "Round", "sSettings");
-                    if (!over || st->stamp != over) {
-                        Say(false, "Community Behaviors: debug.ini was written over another settings.ini - its choices are dropped.");
-                        st->debug.ini.Reset();
-                        st->debug.loaded = false;
-                        std::filesystem::remove(kDebugPath, ec);
-                    }
+                    ReviewChoices(*st);
                 }
                 return st;
             }();
@@ -218,7 +254,7 @@ namespace CB::core::debug {
 
         std::optional<bool> BoolOf(const std::string& v)
         {
-            const std::string t = Trim(v);
+            const std::string t = choice::Trimmed(v);
             if (_stricmp(t.c_str(), "true") == 0 || t == "1") return true;
             if (_stricmp(t.c_str(), "false") == 0 || t == "0") return false;
             return std::nullopt;
@@ -238,15 +274,19 @@ namespace CB::core::debug {
             std::error_code ec;
             return std::filesystem::exists(std::filesystem::path("Data/community_behaviors") / it->key, ec);
         }
-#ifdef NDEBUG
-        const bool def = it->defOn;
-#else
-        const bool def = it->defOnDebug;
-#endif
-        State&           s = Loaded();
+        const bool       def = DefaultOf(*it);
+        State&           s   = Loaded();
         std::scoped_lock guard(s.lock);
         const auto       v = Lookup(s, it->section, it->key);
         return v ? BoolOf(*v).value_or(def) : def;
+    }
+
+    bool BuildOn(std::string_view id)
+    {
+        State&           s = Loaded();
+        std::scoped_lock guard(s.lock);
+        const auto       v = DefaultOf(s, kListSection, id);
+        return v && BoolOf(*v).value_or(false);
     }
 
     bool On(std::string_view id)
@@ -285,6 +325,17 @@ namespace CB::core::debug {
     {
         State&           s = Loaded();
         std::scoped_lock guard(s.lock);
+        /// @note A tuned value's default is known only here, from the code that reads it: ReviewChoices could not judge it.
+        if (!def.empty() && !PlayerKeyOf(section, key) && Get(s.debug, section, key) && !DefaultOf(s, section, key)) {
+            const std::string sec(section), k(key);
+            const auto        over = Held(s.debug, choice::kOverSection, choice::OverKey(section, key));
+            if (over && !over->empty() && !Same(*over, def)) {
+                Say(false, std::format("Community Behaviors: your value [{}] {} = {} is dropped: this update changed its default from {} to {}.", sec,
+                                       k, *Held(s.debug, section, key), *over, def));
+                DropChoice(s, sec, k);
+                Save(s.debug, kDebugPath);
+            }
+        }
         return Lookup(s, section, key).value_or(std::string(def));
     }
 
@@ -299,7 +350,7 @@ namespace CB::core::debug {
         p.lines.clear();
     }
 
-    bool SetValue(std::string_view section, std::string_view key, std::string_view value)
+    bool SetValue(std::string_view section, std::string_view key, std::string_view value, std::string_view def)
     {
         State&            s = Loaded();
         std::scoped_lock  guard(s.lock);
@@ -312,8 +363,15 @@ namespace CB::core::debug {
             else s.player.ini.SetValue(sec.c_str(), k.c_str(), v.c_str());
             ok = Save(s.player, kPlayerPath);
         } else {
-            s.debug.ini.SetValue("Round", "sSettings", s.stamp.c_str());
-            s.debug.ini.SetValue(sec.c_str(), k.c_str(), v.c_str());
+            /// @note Back at its default a choice is gone, so an update's new default reaches it.
+            auto now = DefaultOf(s, section, key);
+            if (!now && !def.empty()) now = std::string(def);
+            if (now && Same(v, *now)) {
+                if (!DropChoice(s, sec, k)) return true;
+            } else {
+                s.debug.ini.SetValue(sec.c_str(), k.c_str(), v.c_str());
+                s.debug.ini.SetValue(choice::kOverSection, choice::OverKey(section, key).c_str(), now.value_or("").c_str());
+            }
             ok = Save(s.debug, kDebugPath);
         }
         g_generation.fetch_add(1, std::memory_order_relaxed);
@@ -327,7 +385,8 @@ namespace CB::core::debug {
         const std::string sec(section), k(key);
         Store&            store = PlayerKeyOf(section, key) ? s.player : s.debug;
         const char*       path  = &store == &s.player ? kPlayerPath : kDebugPath;
-        if (!store.loaded || !store.ini.Delete(sec.c_str(), k.c_str(), true)) return true;
+        if (!store.loaded) return true;
+        if (&store == &s.debug ? !DropChoice(s, sec, k) : !store.ini.Delete(sec.c_str(), k.c_str(), true)) return true;
         g_generation.fetch_add(1, std::memory_order_relaxed);
         return Save(store, path);
     }

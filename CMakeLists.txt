@@ -69,7 +69,7 @@ set(HKY_BUILD_TESTS ${CB_BUILD_HKY_TESTS} CACHE BOOL "Build HKY-SDK's tests" FOR
 set(HKY_BUILD_NAV ON CACHE BOOL "Build hky::nav, navmeshes over Recast & Detour" FORCE)
 FetchContent_Declare(HKY-SDK
     GIT_REPOSITORY https://github.com/Cassieandstuff/HKY-SDK.git
-    GIT_TAG        16da01e0f988b84e317b0b32579c11b14280804d)
+    GIT_TAG        07748fa18aa3198ea4da5585411e5d78557d1e7e)
 FetchContent_MakeAvailable(HKY-SDK)
 get_property(HKY_SCHEMA_DIR GLOBAL PROPERTY HKY_SCHEMA_SOURCE_DIR)
 
@@ -109,7 +109,7 @@ include(CommonLibSSE)   # add_commonlibsse_plugin() — SHARED lib + generated v
 include(FetchContent)
 FetchContent_Declare(BUILDER
     GIT_REPOSITORY https://github.com/Cassieandstuff/libs-BUILDER.git
-    GIT_TAG        5910fa7f280daf2c0f6148b7adbdc068d9b9ab89)
+    GIT_TAG        57bf55296f8b22289e12b1258669c272e204d7f3)
 FetchContent_MakeAvailable(BUILDER)
 
 # ── MASHER: the input layer (github.com/Cassieandstuff/libs-MASHER, README there) ──
@@ -118,7 +118,7 @@ FetchContent_MakeAvailable(BUILDER)
 # so it is made available after it.
 FetchContent_Declare(MASHER
     GIT_REPOSITORY https://github.com/Cassieandstuff/libs-MASHER.git
-    GIT_TAG        936c414e5c91f8010c33f3c50a186f6cf8ab4111)
+    GIT_TAG        cd9fad0fa9b5da1ffb631b48fda260e6de6958db)
 FetchContent_MakeAvailable(MASHER)
 
 # common/: what features build against — the feature SDK and the config scanner. Top-level only.
@@ -139,6 +139,8 @@ sct_collect_sources(CB_FEATURE_SOURCES "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE
 
 # add_commonlibsse_plugin bakes in the CommonLibSSE version-data TU (SKSEPluginVersion) + links CommonLibSSE
 # — Plugin.cpp defines only SKSEPluginLoad.
+# The plugin's SKSE name, CommunityBehaviors, is a public promise: other plugins Dispatch their components to it
+# (include/CB-Components.h, CB_COMPONENTS_RECEIVER). Renaming the target breaks them.
 add_commonlibsse_plugin(CommunityBehaviors SOURCES ${CB_PLATFORM_SOURCES} ${CB_CORE_SOURCES} ${CB_FEATURE_SOURCES})
 target_compile_features(CommunityBehaviors PRIVATE cxx_std_23)
 
@@ -196,24 +198,58 @@ add_dependencies(CommunityBehaviors cb_engine_registry)
 target_sources(CommunityBehaviors PRIVATE "${_cb_engine_reg}" "${_cb_identity}" "${_cb_shim_cpp}" $<TARGET_OBJECTS:cb_schema_shim_asm>)
 target_include_directories(CommunityBehaviors PRIVATE "${_cb_gen_dir}")
 
+# The compile's identity (cmake/CompileSources.cmake): a hash over every source that decides what the behavior cache, the
+# animation ledger and the adsf summaries hold, so an install that leaves them alone starts warm. Run on every build; the
+# header changes only when the hash does.
+FetchContent_GetProperties(VFS)
+FetchContent_GetProperties(NIFFER)
+set(_cb_compile_roots
+    "cb/core=${CMAKE_SOURCE_DIR}/src/core"
+    "cb/platform=${CMAKE_SOURCE_DIR}/src/platform"
+    "cb/common=${CMAKE_SOURCE_DIR}/common"
+    "cb/include=${CMAKE_SOURCE_DIR}/include"
+    "cb/cb-sdk=${CB_SDK_DIR}"
+    "cb/cmake=${CMAKE_SOURCE_DIR}/cmake"
+    "cb/CMakeLists.txt=${CMAKE_SOURCE_DIR}/CMakeLists.txt"
+    "cb/vcpkg.json=${CMAKE_SOURCE_DIR}/vcpkg.json"
+    "hky=${hky-sdk_SOURCE_DIR}"
+    "masher=${masher_SOURCE_DIR}"
+    "vfs=${vfs_SOURCE_DIR}"
+    "niffer=${niffer_SOURCE_DIR}")
+foreach(_f vcpkg-configuration.json Directory.Build.props)
+    if(EXISTS "${CMAKE_SOURCE_DIR}/${_f}")
+        list(APPEND _cb_compile_roots "cb/${_f}=${CMAKE_SOURCE_DIR}/${_f}")
+    endif()
+endforeach()
+if(CB_COMMONLIB_SOURCE_DIR)
+    list(APPEND _cb_compile_roots "commonlib=${CB_COMMONLIB_SOURCE_DIR}")
+endif()
+list(JOIN _cb_compile_roots "|" _cb_compile_roots_arg)
+set(_cb_compile_sources "${_cb_gen_dir}/core/resolve/CompileSources.gen.h")
+add_custom_target(cb_compile_sources
+    COMMAND "${CMAKE_COMMAND}"
+            "-DOUT_H=${_cb_compile_sources}"
+            "-DROOTS=${_cb_compile_roots_arg}"
+            "-DFEATURES=${CMAKE_SOURCE_DIR}/src/features"
+            "-DTOOLCHAIN=${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} $<CONFIG> ${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_RELWITHDEBINFO} ${CMAKE_CXX_FLAGS_RELEASE} ${CMAKE_CXX_FLAGS_DEBUG} ${CMAKE_MSVC_RUNTIME_LIBRARY}"
+            -P "${CMAKE_SOURCE_DIR}/cmake/CompileSources.cmake"
+    BYPRODUCTS "${_cb_compile_sources}"
+    COMMENT "Hashing the sources the compile's caches depend on"
+    VERBATIM)
+add_dependencies(CommunityBehaviors cb_compile_sources)
+
 # The one debug list and the settings.ini a build ships (cmake/DebugList.cmake): kFlags plus every src/**/debug.json,
 # data/settings/values.json and this round's data/settings/round.json. Every source is a dependency, so the check that
 # each FlagOn / On names a listed id runs on every change.
-# CB_SHIP_SETTINGS puts settings.ini in the deploy stage, where every deploy replaces the installed one. Off until the
-# user has seen which of their own keys it would drop.
-option(CB_SHIP_SETTINGS "Ship the generated settings.ini with the mod (every deploy replaces the installed one)" OFF)
+# settings.ini always goes into the bundle stage, so every deploy replaces the installed one: the player's own keys live
+# in player.ini and the Debug page's choices in debug.ini, which the stage never holds (core/debug/Settings.cpp).
 file(GLOB_RECURSE _cb_debug_inputs CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/*debug.json"
      "${CMAKE_SOURCE_DIR}/src/*.cpp" "${CMAKE_SOURCE_DIR}/src/*.h")
 set(_cb_debug_list "${_cb_gen_dir}/core/debug/DebugList.gen.h")
 set(_cb_settings_ini "${_cb_gen_dir}/settings.ini")
 set(_cb_debug_stamp "${_cb_gen_dir}/core/debug/DebugList.stamp")
-set(_cb_ship_settings "")
-if(CB_SHIP_SETTINGS)
-    # The bundle stage (CB_HKY_STAGE, set below) mirrors Data, so the deploy puts it at Data/SKSE/Plugins/Community Behaviors.
-    set(_cb_ship_settings COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/packed-hky/SKSE/Plugins/Community Behaviors"
-                          COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_cb_settings_ini}"
-                                  "${CMAKE_BINARY_DIR}/packed-hky/SKSE/Plugins/Community Behaviors/settings.ini")
-endif()
+# The bundle stage (CB_HKY_STAGE, set below) mirrors Data, so the deploy puts it at Data/SKSE/Plugins/Community Behaviors.
+set(_cb_staged_ini "${CMAKE_BINARY_DIR}/packed-hky/SKSE/Plugins/Community Behaviors/settings.ini")
 add_custom_command(
     OUTPUT  "${_cb_debug_stamp}"
     BYPRODUCTS "${_cb_debug_list}" "${_cb_settings_ini}"
@@ -226,14 +262,24 @@ add_custom_command(
             "-DOUT_H=${_cb_debug_list}"
             "-DOUT_INI=${_cb_settings_ini}"
             -P "${CMAKE_SOURCE_DIR}/cmake/DebugList.cmake"
-    ${_cb_ship_settings}
     COMMAND "${CMAKE_COMMAND}" -E touch "${_cb_debug_stamp}"
     DEPENDS ${_cb_debug_inputs} "${CMAKE_SOURCE_DIR}/cmake/DebugList.cmake"
             "${CMAKE_SOURCE_DIR}/data/settings/values.json" "${CMAKE_SOURCE_DIR}/data/settings/round.json"
             "${CMAKE_SOURCE_DIR}/data/settings/player.json"
     COMMENT "Generating the debug list and settings.ini (cmake/DebugList.cmake)"
     VERBATIM)
-add_custom_target(cb_debug_list DEPENDS "${_cb_debug_stamp}")
+# Its own output, not a step of the command above: a build tree whose stamp is already current (one configured before the
+# stage held the file) still copies it, and a staged file deleted by hand comes back. The touch keeps it newer than the
+# stamp, so an up-to-date tree doesn't copy again.
+add_custom_command(
+    OUTPUT  "${_cb_staged_ini}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/packed-hky/SKSE/Plugins/Community Behaviors"
+    COMMAND "${CMAKE_COMMAND}" -E copy "${_cb_settings_ini}" "${_cb_staged_ini}"
+    COMMAND "${CMAKE_COMMAND}" -E touch "${_cb_staged_ini}"
+    DEPENDS "${_cb_debug_stamp}"
+    COMMENT "Staging settings.ini (SKSE/Plugins/Community Behaviors)"
+    VERBATIM)
+add_custom_target(cb_debug_list DEPENDS "${_cb_debug_stamp}" "${_cb_staged_ini}")
 add_dependencies(CommunityBehaviors cb_debug_list)
 
 # hky::core + hky::locomotion = HKY-SDK, the engine; feature-sdk = the graph-feature SDK
@@ -328,6 +374,10 @@ builder_stage_plugin(CommunityBehaviors MOD "Community Behaviors")
 hky_builder_probes(MOD "Community Behaviors" TO community_behaviors/probes)
 builder_stage_generated(MOD "Community Behaviors" DIR "${CB_HKY_STAGE}"
     DEPENDS CommunityBehaviors ${CB_FEATURE_BUNDLES_TARGET})
+# Bundles earlier builds shipped and this one doesn't: the merging deploy would keep them in the mod.
+# Relay Condition Test.hky (CBGameRelayCondition's test, which changed how a shield equip starts) is parked as
+# features/_Relay Condition Test.hky.
+builder_retire(MOD "Community Behaviors" PATHS "community_behaviors/plugins/Relay Condition Test.hky")
 # CB's one TrueHUD widget library (src/platform/hud/TrueHud.h; today the target markers), compiled from
 # swf/ by FFDec. TrueHUD keeps one library per plugin, so every CB widget lives in this one.
 builder_stage_swf(MOD "Community Behaviors" SRC swf/CB_Widgets
