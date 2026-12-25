@@ -1245,27 +1245,10 @@ namespace CB::feature {
                 case ch::hang::Downs::None: break;
                 }
             }
-            /// @note The careful trigger held with the stick away from the wall lets go (the user's drop control, traversal-hfw.md P2.5; Sprint
-            ///       until 2026-12-21). She faces the wall while she hangs (hang::Face), so away is her back.
-            /// @note Asked for anew on each hold: the careful way down to a hang comes with both held, out over the edge, and would let go at once.
-            bool down = false;
-            {
-                constexpr float  kAway = 1.0472f;   ///< within 60 deg of straight out from the wall
-                constexpr double kNew  = 0.25;      ///< no hang step for this long (seconds): another hold
-                static double    seenAt = -1.0e9;
-                static bool      armed  = false;
-                const double     now    = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-                if (now - std::exchange(seenAt, now) > kNew) armed = false;
-                float stick   = 0.0f;
-                bool  pushing = false;
-                ch::rail::Stick(pushing, stick);
-                const auto actor = ch::ManagedActor(c);
-                const bool wants = ch::careful::Held() && pushing && actor && std::fabs(hky::locomotion::HeadingDelta(stick, actor->GetAngleZ() + 3.14159265f)) <= kAway;
-                down             = armed && wants;
-                armed            = armed || !wants;
-            }
-            if (down) LOG_INFO("hang: let go (careful, the stick away from the wall)");
-            auto               move = down ? lc::HangMove::Drop : ch::hang::Step(hull, dt, v, leap);
+            /// @note Only Sneak lets go of a hold (hang::Step; the user's pick, 2026-12-25): the careful trigger never does, held with the
+            ///       stick away from the wall or with Sprint, nor held on into a hang from the careful way down. It stays caution: down over
+            ///       an edge into a hang, down off a beam's side or end.
+            auto               move = ch::hang::Step(hull, dt, v, leap);
             /// @note Her climb up through the graph (traversal-hfw.md P1.6): its warp carries her as an NPC's does, and lands her.
             std::optional<hky::physics::Vec3> follow;
             if (move != lc::HangMove::Drop && move != lc::HangMove::Leap)

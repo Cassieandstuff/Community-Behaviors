@@ -105,7 +105,7 @@ namespace CB::core::debug {
           "its middle and stops at its ends. Jump goes up onto a fence close in front, with no stick the one she faces, and off "
           "a beam to the next place that way; with the stick held at the next foothold a moment she steps to it by herself, at "
           "any gait, but never onto what her step height walks up. Holding Left Attack (bCarefulTrigger) and pushing off a side or "
-          "an end takes her down it; on a ledge, with the stick away from the wall, it lets go. Runs the affordance ring. "
+          "an end takes her down it, and off an edge down into a hang; on a ledge only Sneak lets go. Runs the affordance ring. "
           "Unproven in game." },
         { "char_free_foot", FlagKind::IniBool, "Character", "bFreeFoot", true, false,
           "Parkour: lands on the free foot",

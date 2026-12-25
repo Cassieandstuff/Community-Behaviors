@@ -207,7 +207,7 @@ namespace CB::feature::controller::config {
                 ImGuiMCP::TextDisabled("Two pushes the same way, each from rest (keys or stick).");
                 break;
             case loco::DodgeTrigger::Careful:
-                ImGuiMCP::TextDisabled("On a beam or hanging the two together go down: off it, or let go.");
+                ImGuiMCP::TextDisabled("On a beam the two together step down off it. Hanging they do nothing: only Sneak lets go.");
                 break;
             }
 
@@ -248,7 +248,7 @@ namespace CB::feature::controller::config {
             ImGuiMCP::TextColored(ImGuiMCP::ImVec4{ 1.0f, 0.47f, 0.0f, 1.0f }, "Parkour");
             bool parkour = rail::On();
             if (ImGuiMCP::Checkbox("Parkour (beams and ledges)", &parkour)) rail::SetOn(parkour);
-            ImGuiMCP::TextDisabled("On a ledge: the stick goes along it, or by hand to another in reach; at the wall it climbs, away from it goes down. Jump goes up to what is over her, or leaps on; Sneak, or the left trigger with the stick away from the wall, lets go.");
+            ImGuiMCP::TextDisabled("On a ledge: the stick goes along it, or by hand to another in reach; at the wall it climbs, away from it goes down. Jump goes up to what is over her, or leaps on; Sneak lets go.");
             bool foot = controller::motion::FreeFoot();
             if (ImGuiMCP::Checkbox("Lands on the free foot", &foot)) controller::motion::SetFreeFoot(foot);
             ImGuiMCP::TextDisabled("A jump comes down on the other foot than it pushed off with, as a stride does. Off: whichever clip is nearest. Saved to [Character] bFreeFoot.");
