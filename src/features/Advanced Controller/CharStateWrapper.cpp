@@ -1850,8 +1850,10 @@ namespace CB::feature {
                 /// @note A thin top the rays miss: the new parkour's beam gives the floor (beams.md), in the air too, before MovesStep reads it,
                 ///       so coming down from a hop onto a top a few units wide finds it. It answers in the air only coming down onto a thin top.
                 ///       A grounded verdict as she rises off it is not landed on (DecideGround's rise). Else the rail's, on the ground only.
+                /// @note In the air only while she isn't rising: just after a Jump off a beam moves still has it, and she'd count as landed at
+                ///       once. moves holds the same check (the review).
                 if (ch::moves::New()) {
-                    if (hull.valid) ch::moves::BeamStand(hull, fv);
+                    if (hull.valid && (t.mode != Mode::Airborne || c.m_outVelocity(2) <= 0.0f)) ch::moves::BeamStand(hull, fv);
                 } else if (t.mode != Mode::Airborne)
                     ch::rail::Stand(hull, fv);
             }
