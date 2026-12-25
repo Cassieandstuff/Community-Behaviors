@@ -64,8 +64,9 @@ namespace CB::feature::controller::dragon {
         /// @brief Her body further than this from where the climb has her for kStuckFor (units, seconds): something holds it, and she lets go.
         constexpr float kStuckOff = 150.0f, kStuckFor = 0.25f;
         /// @brief Further than this off, she is let go in the same step: her step came back after a gap (a ragdoll, a load, a script moved
-        ///        her) and the next velocity would be the whole way at once. A flight is at most about 400 behind.
-        constexpr float kLost = 600.0f;
+        ///        her) and the next velocity would be the whole way at once. Flying or catching, kLostFlying: the first word from the full
+        ///        range peaks near 8,700 units/s, some 430 a step at 20 fps, and her body may be a step or two behind.
+        constexpr float kLost = 600.0f, kLostFlying = 2000.0f;
         constexpr double kStopEvery = 0.15;
         constexpr std::uint32_t kNoCharacterCollisions = 1u << 27;
 
@@ -695,11 +696,14 @@ namespace CB::feature::controller::dragon {
         if (!s.putting) {
             /// @note Flying she goes up to 4,000 units/s, and her body may follow a step or two behind: twice the play then.
             const auto  stage = s.climb->Stage();
-            const float most  = stage == lc::ClimbStage::Flying || stage == lc::ClimbStage::Catching ? 2.0f * kStuckOff : kStuckOff;
-            const float off   = Len(Sub(o.feet, feet));
-            s.stuck           = off > most ? s.stuck + dt : 0.0f;
-            if (s.stuck > kStuckFor || off > kLost) {
-                LOG_INFO("dragon: something holds her {:.0f} off where the climb has her (a wall, the dragon's body?); she lets go", Len(Sub(o.feet, feet)));
+            const bool  flying = stage == lc::ClimbStage::Flying || stage == lc::ClimbStage::Catching;
+            const float most   = flying ? 2.0f * kStuckOff : kStuckOff;
+            const float off    = Len(Sub(o.feet, feet));
+            const bool  gap    = off > (flying ? kLostFlying : kLost);
+            s.stuck            = off > most ? s.stuck + dt : 0.0f;
+            if (s.stuck > kStuckFor || gap) {
+                if (gap) LOG_INFO("dragon: her step came back {:.0f} off where the climb has her (a gap: a ragdoll, a load, a script?); she lets go", off);
+                else LOG_INFO("dragon: something holds her {:.0f} off where the climb has her (a wall, the dragon's body?); she lets go", off);
                 s.climb->Cancel();
                 const lc::HoldClimbOut done = s.climb->Update({ .now = s.clock, .dt = dt });
                 Show(s, done, true);
