@@ -716,13 +716,16 @@ namespace CB::feature::controller::dragon {
                 const int bone = s.holds->holds[hold].bone;
                 on             = bone_(bone);
                 const lc::SkinHoldNow placed = s.pose.empty() ? lc::SkinHoldNow{} : lc::PlaceSkinHold(s.holds->holds[hold], s.pose);
-                const bool back = !s.pose.empty() && lc::SpinePlace(*s.holds, s.pose, placed).crawl;
+                const lc::SkinSpinePlace place = s.pose.empty() ? lc::SkinSpinePlace{} : lc::SpinePlace(*s.holds, s.pose, placed);
+                const bool back = place.crawl;
                 const int  pick = back ? s.headBone : s.spineBone;
                 ahead           = bone_(pick);
-                /// @note The camera's goal: on a flank, a leg or a wing the spine; on its back the head; at the head (with a margin out) on
-                ///       along the neck.
-                want = static_cast<int>(dragon::Goal::Spine);
-                if (back) {
+                /// @note The camera's goal: near the spine's line the head (at the head, with a margin out, on along the neck); off it, on
+                ///       a flank, a leg, a wing, the spine. By her place, not by which way the skin faces (`crawl`): a steep climb or a bank
+                ///       turns its back away from up, and the top of a wing or a thigh faces up (the review). `off` is 0 with no spine found.
+                const bool line = place.along >= 0.0f && place.off <= lc::SkinHoldTunables{}.spineNear;
+                want            = static_cast<int>(dragon::Goal::Spine);
+                if (line) {
                     const bool  head = s.headBone >= 0 && s.headBone < static_cast<int>(s.pose.size());
                     const float near_ = head ? Len(Sub(placed.at, s.pose[s.headBone].position)) : 1.0e9f;
                     const float atHead = s.goal == static_cast<int>(dragon::Goal::Forward) ? kAtHeadOut : kAtHead;
