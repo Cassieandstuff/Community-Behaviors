@@ -215,7 +215,8 @@ namespace CB::feature::controller::crash {
         }
 
         /// @brief Whether `a` has the mover its pathing goes through (actor +0x148): Send and Current use it unchecked, as the game's own calls do.
-        bool HasMover(const RE::Actor& a) { return a.GetActorRuntimeData().movementController != nullptr; }
+        /// @note `actorMover`, the field before the movement controller (+0x148 and +0x150 on 1.6.1170; CommonLib's comments are SE's).
+        bool HasMover(const RE::Actor& a) { return a.GetActorRuntimeData().actorMover != nullptr; }
 
         /// @brief A new crash-landing request for `dragon` toward `want`, put on the navmesh (`at`: where): made, filled from where it is now,
         ///        its fields set after the fill as the game does. Empty without a navmesh there. A new one each time: the fill writes its start.
