@@ -11,6 +11,7 @@
 #include <hky/locomotion/NavCells.h>
 #include <hky/locomotion/ParkourRun.h>
 #include <platform/bench/Bench.h>
+#include <platform/physics/GameGraph.h>
 
 #include <PluginLogger.h>
 
@@ -20,6 +21,7 @@
 #include <format>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -39,6 +41,10 @@ namespace CB::feature::controller::npcmoves {
         constexpr float kFastest = 1200.0f;
         /// @brief Seconds a move may sit given and not taken before the link is given up.
         constexpr double kNotTaken = 3.0;
+        /// @brief Seconds a run is stepped after its moves, telling its graph (ParkourRun's EndAgain is 1.5 s).
+        constexpr double kClosing = 1.6;
+        /// @brief Feet this far from the last step's were put there (a load, a teleport): the run is told `placed`.
+        constexpr float kJumped = 300.0f;
 
         struct Run {
             std::mutex                     lock;
@@ -47,6 +53,10 @@ namespace CB::feature::controller::npcmoves {
             std::size_t                    next = 0;      ///< the move to give next
             double                         clock = 0.0, givenAt = 0.0;
             bool                           told = false;  ///< its graph asked for the moves' variables once
+            bool                           taken = false;  ///< a move was taken: its graph is in the moves' state
+            bool                           closing = false;   ///< done or given up: stepped only to tell its graph, till closeUntil
+            double                         closeUntil = 0.0;
+            std::optional<ph::Vec3>        lastFeet;
             std::string                    name, clip;    ///< the clip that last answered, for the log
         };
         struct Table {
@@ -89,6 +99,26 @@ namespace CB::feature::controller::npcmoves {
 
     bool Running(RE::FormID npc) { return Find(npc) != nullptr; }
 
+    bool Moving(RE::FormID npc)
+    {
+        const auto r = Find(npc);
+        if (!r) return false;
+        std::scoped_lock lock(r->lock);
+        return !r->closing;
+    }
+
+    void Abort(RE::Actor& npc)
+    {
+        if (const auto r = Find(npc.GetFormID())) {
+            std::scoped_lock lock(r->lock);
+            if (r->taken) r->run->Cancel();
+            r->closing = true, r->closeUntil = r->clock + kClosing;
+            LOG_INFO("travel: {}'s body is not stepped any more: its moves are given up", r->name);
+        }
+        /// @note Its physics may not come back to tell it: the moves' state is left at once.
+        platform::physics::GameGraph(&npc).SendEvent(lc::parkourgraph::kEnd);
+    }
+
     void End(RE::FormID npc)
     {
         std::shared_ptr<Run> gone;
@@ -104,6 +134,15 @@ namespace CB::feature::controller::npcmoves {
         Motion     m;
         const auto r = Find(npc.GetFormID());
         if (!r) return m.does = Motion::Do::Failed, m;
+        bool over = false;
+        {
+            std::scoped_lock lock(r->lock);
+            over = r->closing && r->clock >= r->closeUntil;
+        }
+        if (over) {
+            End(npc.GetFormID());
+            return m;
+        }
         std::scoped_lock lock(r->lock);
         r->clock += dt;
         if (!r->told) {
@@ -116,13 +155,15 @@ namespace CB::feature::controller::npcmoves {
 
         lc::ParkourRunAsk ask;
         ask.now = r->clock, ask.dt = dt, ask.feet = feet, ask.velocity = velocity, ask.grounded = grounded, ask.heading = npc.GetAngleZ();
+        ask.placed  = r->lastFeet && Len({ feet.x - r->lastFeet->x, feet.y - r->lastFeet->y, feet.z - r->lastFeet->z }) > kJumped;
+        r->lastFeet = feet;
         /// @note The clip its graph plays, with its root motion while it is a move's: the run times the move by it.
         ask.plays = motion::Plays(npc.GetFormID(), false);
         if (ask.plays.traversal && !ask.plays.clip.empty()) ask.plays.motion = motion::ClipMotionOf(ask.plays.clip);
         if (motion::Playing p; motion::PlayingOf(npc.GetFormID(), p)) ask.hands = p.hands;
 
         std::optional<lc::ParkourGiven> given;
-        if (r->next < r->spots.size()) {
+        if (!r->closing && r->next < r->spots.size()) {
             const lc::LinkSpot& s = r->spots[r->next];
             lc::ParkourGiven    g;
             g.to.id = static_cast<int>(r->next), g.to.spot = s.spot, g.to.joined = s.joined, g.hold = s.hold;
@@ -131,6 +172,14 @@ namespace CB::feature::controller::npcmoves {
         }
         const lc::ParkourRunOut o = r->run->Update(ask, given);
         moves::TellGraph(npc, o.graph, o.leapt);
+        if (r->closing) return m;
+        /// @note Done or given up: stepped a while more, the body its own, telling the graph.
+        const auto close = [&](Motion::Do how) {
+            if (how == Motion::Do::Failed && r->taken) r->run->Cancel();
+            r->closing = true, r->closeUntil = r->clock + kClosing;
+            m.does     = how;
+            return m;
+        };
 
         if (ask.plays.traversal && !ask.plays.clip.empty() && ask.plays.clip != r->clip) {
             r->clip = ask.plays.clip;
@@ -139,11 +188,11 @@ namespace CB::feature::controller::npcmoves {
         if (o.took) {
             const lc::TraversalStep& step = r->run->Step();
             LOG_INFO("travel: {} takes move {} of {}: {} to {}, {:.2f} s", r->name, r->next + 1, r->spots.size(), lc::Name(step.kind), At(step.target), step.seconds);
-            ++r->next, r->givenAt = 0.0;
+            ++r->next, r->givenAt = 0.0, r->taken = true;
         }
         if (o.refused || (given && !o.took && r->givenAt > 0.0 && r->clock - r->givenAt > kNotTaken && r->run->Stage() != lc::ParkourStage::Moving)) {
             LOG_INFO("travel: {} can't make move {} of {} from {}{}", r->name, r->next + 1, r->spots.size(), At(feet), o.refused ? "" : ": not taken in time");
-            return m.does = Motion::Do::Failed, m;
+            return close(Motion::Do::Failed);
         }
         m.heading = o.heading;
         const auto toward = [&](const ph::Vec3& at) {
@@ -157,7 +206,8 @@ namespace CB::feature::controller::npcmoves {
         if (r->next >= r->spots.size() && r->run->Stage() == lc::ParkourStage::Free) {
             if (!grounded) return m.does = Motion::Do::Own, m.velocity = o.freed ? o.velocity : velocity, m.air = true, m;
             LOG_INFO("travel: {} made the link's {} move(s), at {}", r->name, r->spots.size(), At(feet));
-            return m.does = Motion::Do::Done, m.velocity = velocity, m;
+            m.velocity = velocity;
+            return close(Motion::Do::Done);
         }
         if (o.freed) return m.does = Motion::Do::Own, m.velocity = o.velocity, m;
         return m.does = r->run->Stage() == lc::ParkourStage::Hanging ? Motion::Do::Wait : Motion::Do::Own, m.velocity = velocity, m;

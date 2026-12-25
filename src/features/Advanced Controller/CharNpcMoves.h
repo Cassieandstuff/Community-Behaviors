@@ -11,6 +11,8 @@ namespace hky::nav { struct Link; }
 /// @note  The debug choice `travel.newMoves` (DevBench), on: off, a link is gone as before, by the old hang clip, for the comparison only. It
 ///        goes with the old parkour.
 /// @invariant Begin and End on the NPC's frame (Steer), Step on its physics step; each traveller's state has its own lock.
+/// @note  Done or Failed, the run goes on being stepped for kClosing seconds without holding the body: it says TR_MovesEnd again for a
+///        clip that answered late (a refused or late move is cancelled first, so the graph never stays in a hang).
 
 namespace CB::feature::controller::npcmoves {
 
@@ -38,9 +40,13 @@ namespace CB::feature::controller::npcmoves {
     /// @brief One physics step of a traveller on its link's moves: `feet` and `velocity` its body's, `grounded` its controller's.
     Motion Step(RE::Actor& npc, const hky::physics::Vec3& feet, const hky::physics::Vec3& velocity, bool grounded, float dt);
 
-    /// @brief Whether `npc` is on a link's moves.
+    /// @brief Whether `npc` has a run: on a link's moves, or after them while the run still tells its graph (Step goes on being asked).
     bool Running(RE::FormID npc);
-    /// @brief Its moves are over, or given up: the run goes.
+    /// @brief Whether it is on a link's moves now: no other link is to be taken.
+    bool Moving(RE::FormID npc);
+    /// @brief Its body is not stepped any more (out of sight): the moves are given up, and its graph is told they ended.
+    void Abort(RE::Actor& npc);
+    /// @brief The run goes at once.
     void End(RE::FormID npc);
 
 }  // namespace CB::feature::controller::npcmoves

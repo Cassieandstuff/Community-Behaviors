@@ -103,6 +103,7 @@ namespace CB::feature::controller::travel {
             bool         newMoves = false;        ///< ... and goes its moves on the player's parkour run (CharNpcMoves), not by the old hang clip
             /// @brief A way of its own (Seek) with the new moves: the link its walk goes to, made on the parkour run once it is there.
             std::optional<hky::nav::Link> nextLink;
+            std::atomic<float> lean{ 0.0f };      ///< Lean's last answer, for when the lock is busy
             bool         linkLost = false;        ///< ... and it came off the leg: the step failed
             std::uint32_t linkId = 0;
             ph::Vec3     linkEnd;                 ///< ... where it ends: landing elsewhere is a failed step
@@ -727,7 +728,8 @@ namespace CB::feature::controller::travel {
         /// @note A link of a way our router wrote: its start within reach, it is taken out, and its leg is gone here.
         const RE::NiPoint3     here = npc.GetPosition();
         std::optional<LinkLeg> leg;
-        if (!wants) {
+        /// @note Not while a link's new moves go on: the next leg waits for them (the review).
+        if (!wants && !npcmoves::Moving(npc.GetFormID())) {
             constexpr float  kReach = 64.0f, kUp = 96.0f;
             Legs&            legs = L();
             std::scoped_lock held(legs.lock);
@@ -794,7 +796,11 @@ namespace CB::feature::controller::travel {
                 t.feet = { p.x, p.y, p.z }, t.goal = link.to, t.foundAt = now, t.there = false, t.perch.reset(), t.step = {}, t.step.heading = npc.GetAngleZ();
             }
         }
-        /// @note On a link's new moves its physics step moves it, and the frame only holds the AI off.
+        /// @note On a link's new moves its physics step moves it, and the frame only holds the AI off: while its body is stepped.
+        if (t.newMoves && now - t.steppedAt > 0.5 && now - t.foundAt > 0.5) {
+            npcmoves::Abort(npc);
+            t.newMoves = false, t.linkLost = true;
+        }
         if (t.newMoves) {
             t.seen = now, t.feet = { p.x, p.y, p.z };
             out    = { t.step.heading, 0.0f, t.step.heading };
@@ -895,16 +901,17 @@ namespace CB::feature::controller::travel {
         std::unique_lock      lock(t->lock);
         const ph::Vec3        was = t->feet;
         t->feet = { hull.cx * k, hull.cy * k, hull.feetZ * k }, t->steppedAt = Now(), t->stepDt = dt;
+        const ph::Vec3 velocity{ (t->feet.x - was.x) / (std::max)(dt, 1.0e-4f), (t->feet.y - was.y) / (std::max)(dt, 1.0e-4f), (t->feet.z - was.z) / (std::max)(dt, 1.0e-4f) };
+        /// @note Flag 8 is kSupport: something under its feet holds it.
+        const bool grounded = ctrl.IsFlagSet(8);
+        /// @note After its moves the run tells its graph a while more (CharNpcMoves), the body its own.
+        if (!t->newMoves && npcmoves::Running(self)) npcmoves::Step(*actor, t->feet, velocity, grounded, dt);
         /// @note A link's new moves (CharNpcMoves): the run has the body, or lets it go on its own, until the moves are made or given up.
         if (t->newMoves) {
-            const ph::Vec3 velocity{ (t->feet.x - was.x) / (std::max)(dt, 1.0e-4f), (t->feet.y - was.y) / (std::max)(dt, 1.0e-4f), (t->feet.z - was.z) / (std::max)(dt, 1.0e-4f) };
-            /// @note Flag 8 is kSupport: something under its feet holds it.
-            const bool     grounded = ctrl.IsFlagSet(8);
             const npcmoves::Motion m = npcmoves::Step(*actor, t->feet, velocity, grounded, dt);
             t->step.heading          = m.heading;
             using Do                 = npcmoves::Motion::Do;
             if (m.does == Do::Done || m.does == Do::Failed) {
-                npcmoves::End(self);
                 t->newMoves = false, t->linkLost = m.does == Do::Failed;
                 return false;
             }
@@ -982,8 +989,13 @@ namespace CB::feature::controller::travel {
         if (!actor || !g_any.load(std::memory_order_acquire)) return 0.0f;
         Traveller* t = Known(actor->GetFormID());
         if (!t) return 0.0f;
-        std::scoped_lock lock(t->lock);
-        return t->way.Going() && t->step.does != lc::TravelStep::Do::Walk ? t->step.lean : 0.0f;
+        /// @note Never waited for: the graph's update asks this holding the graph manager's lock, and a traveller's lock may be held
+        ///       by one asking the graph (the review: a freeze). Busy, the last answer stands.
+        std::unique_lock lock(t->lock, std::try_to_lock);
+        if (!lock) return t->lean.load(std::memory_order_relaxed);
+        const float lean = t->way.Going() && t->step.does != lc::TravelStep::Do::Walk ? t->step.lean : 0.0f;
+        t->lean.store(lean, std::memory_order_relaxed);
+        return lean;
     }
 
     bool Going(const RE::Actor* actor)
@@ -993,7 +1005,7 @@ namespace CB::feature::controller::travel {
         if (!t) return false;
         std::scoped_lock lock(t->lock);
         /// @note Once nobody is wanted up there any more the engine may fetch them down.
-        return (t->way.Going() || (t->wanted && (t->perch || t->there || t->waits))) && Now() - t->seen < 1.0;
+        return (t->way.Going() || t->newMoves || (t->wanted && (t->perch || t->there || t->waits))) && Now() - t->seen < 1.0;
     }
 
     namespace {
