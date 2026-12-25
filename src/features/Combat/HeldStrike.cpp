@@ -131,12 +131,24 @@ namespace CB::feature::combat {
             bool m_hits = false;
         };
 
+        /// @brief Whether she rides a dragon, on her way from one hold to the next as well.
+        bool Riding()
+        {
+#ifdef CB_STRIKE_HAS_DRAGONS
+            return controller::dragon::On();
+#else
+            return false;
+#endif
+        }
+
         /// @brief Whether an attack now is ours: she holds on, one hand's weapon is out, and her graph has the Combat bundle's layer.
+        /// @note  During a reach on a dragon as well, where TR_Holding is 0: the pose search keeps the press until she holds again, and the game's own
+        ///        attack there would be the other side of the comparison.
         bool Ours(RE::PlayerCharacter* player)
         {
             if (!player || !player->Is3DLoaded() || !player->AsActorState()->IsWeaponDrawn() || !core::debug::On(kEntry)) return false;
             std::int32_t holding = 0, weapon = 0, clip = 0;
-            return controller::GetGraphInt(player, "AT_HeldClip", clip) && controller::GetGraphInt(player, "TR_Holding", holding) && holding != 0 &&
+            return controller::GetGraphInt(player, "AT_HeldClip", clip) && controller::GetGraphInt(player, "TR_Holding", holding) && (holding != 0 || Riding()) &&
                    controller::GetGraphInt(player, "iRightHandType", weapon) && weapon >= 1 && weapon <= 4;
         }
 
