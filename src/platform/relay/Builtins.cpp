@@ -16,6 +16,7 @@
 #include <PluginLogger.h>
 
 #include <hky/relay/DynamicClip.h>
+#include <hky/relay/History.h>
 #include <hky/relay/Surface.h>
 
 #include <Common/Base/hkBase.h>
@@ -676,6 +677,7 @@ namespace CB::platform::relay {
         static bool registered = false;
         if (std::exchange(registered, true)) return;
         SetWarnSink([](std::string_view message) { LOG_WARN("{}", message); });
+        hky::relay::RegisterHistoryBuiltins();
 
         // ── Param type descriptors (static: the registry borrows the span) ──────────────────────────
         static constexpr std::array kP_Int      { V::Int };
