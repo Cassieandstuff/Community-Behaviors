@@ -20,6 +20,7 @@
 #include "features/Advanced Input/History.h"
 #include "features/Limb Hold/LimbHoldDriver.h"
 #include "features/Root Offset/RootOffsetDriver.h"
+#include "features/Talking/Talking.h"
 #include <hky/locomotion/StepSounds.h>
 
 #include <core/debug/Settings.h>
@@ -2039,6 +2040,7 @@ namespace CB::feature {
             h.blend    = BlendRemaining();
             ch::hud::Publish(h);
         };
+        if (s.part && step.switched) talking::Picked(*actor, node.m_name.cString(), db, step);
         if (step.searched && isPlayer) report();
         /// @note A move that begins in the clip she is in already shows at once: nothing is switched.
         if (step.taken.id && !step.switched) s.play = ++g_plays;
