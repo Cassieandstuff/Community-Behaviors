@@ -18,6 +18,7 @@
 #include "CharMovementModel.h"
 #include "CharNodes.h"
 #include "CharRail.h"
+#include "CharStick.h"
 #include "CharTravel.h"
 #include "CharSpots.h"
 #include "features/Sequence/SequenceModifier.h"
@@ -1855,10 +1856,9 @@ namespace CB::feature {
                 const float       gx = (c.m_outVelocity(0) - surf(0)) * kGameUnitsPerHavok, gy = (c.m_outVelocity(1) - surf(1)) * kGameUnitsPerHavok;
                 float             stick = 0.0f;
                 bool              pushing = false;
-                /// @note The stick as held: parkour's, before its rail turns it; without parkour the model's.
-                if (ch::rail::On()) ch::rail::Stick(pushing, stick);
-                else if (ch::move::Snapshot snap; ch::move::Current(ch::move::kPlayerId, snap) && snap.input.haveStick)
-                    pushing = true, stick = std::atan2(snap.input.stickX, snap.input.stickY);
+                /// @note The stick as held, before anything steers it (CharStick.h), whichever parkour is on: the rail's own copy froze once the
+                ///       new parkour stopped asking the rail.
+                pushing = ch::stick::Held(stick);
                 /// @note Led to an item, the stick is not hers: nothing is vaulted or leapt on the way for having been pointed at.
                 if (ch::itemreach::Leads()) pushing = false;
                 ch::intent::Note(pushing, stick, gx, gy);
