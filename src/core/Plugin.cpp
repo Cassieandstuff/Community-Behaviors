@@ -556,8 +556,6 @@ namespace CB {
         if (a_msg->type == SKSE::MessagingInterface::kPostLoadGame || a_msg->type == SKSE::MessagingInterface::kNewGame)
             CB::platform::classes::ReportTypeRegistries();
 
-        if (a_msg->type == SKSE::MessagingInterface::kSaveGame) CB::platform::startup::RunSaving();
-
         if (a_msg->type == SKSE::MessagingInterface::kDataLoaded) {
             // Pre-install the compile progress bar EARLY here (before the menu), NOT at the later compile
             // gate: CB::core::ui::Install eagerly builds imgui + its font/device objects, so doing it at

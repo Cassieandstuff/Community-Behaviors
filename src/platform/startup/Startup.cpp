@@ -20,12 +20,6 @@ namespace CB::platform::startup {
             return callbacks;
         }
 
-        std::vector<void (*)()>& Saving()
-        {
-            static std::vector<void (*)()> callbacks;
-            return callbacks;
-        }
-
         bool g_ran = false;
 
     }  // namespace
@@ -47,13 +41,6 @@ namespace CB::platform::startup {
             LOG_INFO("startup: kDataLoaded - {}", who);
             fn();
         }
-    }
-
-    void OnSaving(void (*fn)()) { Saving().push_back(fn); }
-
-    void RunSaving()
-    {
-        for (const auto fn : Saving()) fn();
     }
 
 }  // namespace CB::platform::startup

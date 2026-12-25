@@ -15,12 +15,4 @@ namespace CB::platform::startup {
     /// @pre   Called once, from the plugin's kDataLoaded handler.
     void RunDataLoaded();
 
-    /// @brief Runs `fn` on every save (SKSE's kSaveGame), before any plugin writes its part of the save.
-    /// @pre   Called during static initialization.
-    void OnSaving(void (*fn)());
-
-    /// @brief Runs every OnSaving callback, in registration order.
-    /// @pre   Called from the plugin's kSaveGame handler.
-    void RunSaving();
-
 }  // namespace CB::platform::startup
