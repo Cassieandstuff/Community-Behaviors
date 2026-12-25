@@ -378,6 +378,9 @@ namespace CB::feature::controller::cells {
                 std::lock_guard lock(s.lock);
                 const auto      key = s.keyOf.find(body.cell);
                 if (key == s.keyOf.end() || !s.cells) return;
+                /// @note A body with no model named has nothing to read: as a copy its model never came, and its cell was asked again and
+                ///       again, "1 model(s) still coming (the heaviest )" (an interior, first-parkour-try.log, 2026-12-25).
+                if (body.model.empty()) return;
                 s.bodies[body.id] = { body.ref, body.cell, body.model, body.part, body.motion, body.place, body.root, CB::platform::traversal::BodyBox(body.id) };
                 AddAsCopy(s, key->second, body.id);
             }
