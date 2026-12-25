@@ -151,6 +151,7 @@ namespace CB::feature::controller::dragon {
             /// @brief What the frame and the graph read of the climb, under their own lock: the graph's update reads them every frame.
             std::mutex                   shownLock;
             bool                         shownOn = false;   ///< she is on, or in the tail
+            double                       shownAt = -1.0;    ///< when a step last showed it (steady seconds)
             float                        heading = 0.0f;    ///< hers while `on`
             hp::Quat                     tilt;              ///< how she is drawn, about her feet (RootOffset's Incline)
             std::array<lc::HandAnswer, 2> hands{};          ///< for CharHands, 0 the left
@@ -189,14 +190,39 @@ namespace CB::feature::controller::dragon {
         std::atomic<int>           g_clearCalls{ 0 };
         std::atomic<std::uint64_t> g_droppedCount{ 0 };
         constexpr int              kClearCalls = 8;
-        /// @brief The throw's own air, which ends with it (on landing, catching a hold, or kThrowLast at the most: a load, water):
-        ///        her steering off till g_throwSteer, and her fall capped while g_thrown.
+        /// @brief The throw's own air, which ends with it: on landing, on catching a hold, or when her controller is no longer ours to step
+        ///        (water, a load, a ragdoll: the air step stops asking for kThrowUnseen); kThrowLast only as the last resort. Her steering is
+        ///        off till g_throwSteer, and no fall counts while g_thrown.
         std::atomic<bool>          g_thrown{ false };
-        std::atomic<double>        g_throwSteer{ 0.0 }, g_throwEnd{ 0.0 };
-        constexpr double           kThrowSteerOff = 0.5, kThrowLast = 10.0;
-        /// @brief A throw's default push (units/s): away from the dragon's middle, level, and up; and the most a landing after it counts as
-        ///        a fall (the user's: hurt a little, never a death; 700 is some 28 damage).
-        constexpr float            kThrowOut = 500.0f, kThrowUp = 400.0f, kThrowFall = 700.0f;
+        std::atomic<double>        g_throwSteer{ 0.0 }, g_throwEnd{ 0.0 }, g_throwSeen{ 0.0 };
+        constexpr double           kThrowSteerOff = 0.5, kThrowUnseen = 1.0, kThrowLast = 120.0;
+        /// @brief A throw's default push (units/s): away from the dragon's middle, level, and up; and what its landing costs her (the user's:
+        ///        hurt a little, never a death): kThrowHurt of her health, never more than leaves her 1. The game's fall damage doesn't count
+        ///        (mods may raise it): her fall is rebased to nothing all the way down.
+        constexpr float            kThrowOut = 500.0f, kThrowUp = 400.0f, kThrowHurt = 20.0f;
+
+        /// @brief The throw is over (`why`, for the log). @return whether one was going on
+        bool EndThrow(const char* why)
+        {
+            if (!g_thrown.exchange(false)) return false;
+            LOG_INFO("dragon: the throw ends: {}", why);
+            return true;
+        }
+        /// @brief Whether the throw goes on now; it ends when the air step hasn't asked for kThrowUnseen, or at kThrowLast.
+        bool ThrowGoesOn()
+        {
+            if (!g_thrown.load(std::memory_order_relaxed)) return false;
+            const double now = Now();
+            if (now - g_throwSeen.load() > kThrowUnseen) {
+                EndThrow("her controller wasn't ours to step (water, a load, a ragdoll?)");
+                return false;
+            }
+            if (now >= g_throwEnd.load()) {
+                EndThrow("its time is up");
+                return false;
+            }
+            return true;
+        }
         /// @brief A scene's hold not renewed for this long (steps' seconds) has lapsed: she is an ordinary climber again.
         constexpr double           kClaimLapse = 0.2;
         constexpr double           kClearFor   = 1.0;
@@ -492,7 +518,7 @@ namespace CB::feature::controller::dragon {
             if (on) s.hadNoCollide = (c.m_flags & kNoCharacterCollisions) != 0, c.m_flags |= kNoCharacterCollisions;
             else if (!s.hadNoCollide) c.m_flags &= ~kNoCharacterCollisions;
             if (on) {
-                if (g_thrown.exchange(false)) LOG_INFO("dragon: the throw ends: she has a hold again");
+                EndThrow("she has a hold again");
                 const auto          dragon = s.dragon.get();
                 const std::uint32_t group  = dragon ? GroupOf(*dragon) : 0;
                 g_clearCalls.store(0), g_droppedCount.store(0), g_group.store(group);
@@ -543,7 +569,7 @@ namespace CB::feature::controller::dragon {
         void Show(State& s, const lc::HoldClimbOut& o, bool on)
         {
             std::scoped_lock shown(s.shownLock);
-            s.shownOn = on, s.tilt = o.tilt, s.hands = o.hands, s.heading = o.heading;
+            s.shownOn = on, s.tilt = o.tilt, s.hands = o.hands, s.heading = o.heading, s.shownAt = Now();
             ShowBones(s, o.on >= 0 ? o.on : s.target);
         }
 
@@ -591,6 +617,20 @@ namespace CB::feature::controller::dragon {
 
     bool On() { return g_on.load(std::memory_order_relaxed); }
 
+    void Lose(::bhkCharacterController& c, const char* why)
+    {
+        if (!On()) return;
+        State&           s = S();
+        std::scoped_lock lock(s.lock);
+        if (!s.on) return;
+        if (s.climb) {
+            s.climb->Cancel();
+            Tell(s.climb->Update({ .now = s.clock, .dt = 0.0f }).graph);
+        }
+        s.on = false, s.putting = false, s.throwAsked = false, s.freedAt = s.clock, g_on.store(false), Collide(c, s, false);
+        LOG_INFO("dragon: she loses her hold: {}", why);
+    }
+
     std::uint32_t DropGroup() { return g_group.load(std::memory_order_relaxed); }
 
     void Hold(const char* who)
@@ -609,27 +649,29 @@ namespace CB::feature::controller::dragon {
         return true;
     }
 
-    bool Thrown()
-    {
-        if (!g_thrown.load(std::memory_order_relaxed)) return false;
-        const double now = Now();
-        return now < g_throwSteer.load() && now < g_throwEnd.load();
-    }
+    bool Thrown() { return ThrowGoesOn() && Now() < g_throwSteer.load(); }
 
     bool ThrownFall(float& drop)
     {
-        if (!g_thrown.load(std::memory_order_relaxed)) return false;
-        if (Now() >= g_throwEnd.load()) {
-            if (g_thrown.exchange(false)) LOG_INFO("dragon: the throw ends: its time is up (a load, water?)");
-            return false;
-        }
-        drop = kThrowFall;
+        if (!ThrowGoesOn()) return false;
+        g_throwSeen.store(Now());
+        drop = 0.0f;
         return true;
     }
 
     void Landed()
     {
-        if (g_thrown.exchange(false)) LOG_INFO("dragon: the throw ends: she landed, the fall counted {:.0f} at the most", kThrowFall);
+        if (!EndThrow("she landed")) return;
+        /// @note The landing's own cost, on the game thread: a little, never her last health.
+        platform::thread::OnGameThread([] {
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            auto* values = player ? player->AsActorValueOwner() : nullptr;
+            if (!values || player->IsDead()) return;
+            const float health = values->GetActorValue(RE::ActorValue::kHealth);
+            const float hurt   = (std::min)(kThrowHurt, health - 1.0f);
+            if (hurt > 0.0f) values->DamageActorValue(RE::ActorValue::kHealth, hurt);
+            LOG_INFO("dragon: the throw's landing costs her {:.0f} of {:.0f} health", (std::max)(hurt, 0.0f), health);
+        });
     }
 
     void Dropped(int contacts)
@@ -714,7 +756,8 @@ namespace CB::feature::controller::dragon {
         State&           s = S();
         std::scoped_lock lock(s.shownLock);
         if (!s.shownOn || !s.shownOnBone || !s.shownAhead) return false;
-        out.on = s.shownOnBone, out.ahead = s.shownAhead, out.holds = On();
+        /// @note Only while her step shows it: when the step stops running with her on (a ragdoll, a death), the camera eases out by itself.
+        out.on = s.shownOnBone, out.ahead = s.shownAhead, out.holds = On() && Now() - s.shownAt < 0.25;
         return true;
     }
 
@@ -913,7 +956,7 @@ namespace CB::feature::controller::dragon {
                 }
                 out.velocity = Add(out.velocity, push);
                 const double now = Now();
-                g_throwSteer.store(now + kThrowSteerOff), g_throwEnd.store(now + kThrowLast), g_thrown.store(true);
+                g_throwSteer.store(now + kThrowSteerOff), g_throwEnd.store(now + kThrowLast), g_throwSeen.store(now), g_thrown.store(true);
                 LOG_INFO("dragon: {} throws her clear at ({:.0f}, {:.0f}, {:.0f}), the push ({:.0f}, {:.0f}, {:.0f})", s.throwBy, out.velocity.x, out.velocity.y,
                          out.velocity.z, push.x, push.y, push.z);
                 s.throwAsked = false;

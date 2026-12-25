@@ -506,7 +506,7 @@ namespace CB::feature {
                 static const float falling = IniFloat("fInAirFallingCharGravityMult:HAVOK", 1.35f);
                 gravityMult = falling;
             }
-            /// @note Thrown off a dragon: the fall counts at most the throw's cap, however high it was (hurt a little, never a death).
+            /// @note Thrown off a dragon: no fall counts, however high it was; the landing's own small cost is the climb's (hurt a little, never a death).
             if (float most = 0.0f; ch::IsPlayer(&c) && ch::dragon::ThrownFall(most) && t.fallApex - height > most)
                 RebaseFall(c, t, height + most, 0.0f, "thrown off a dragon");
             float gx, gy, gz;
@@ -2019,7 +2019,11 @@ namespace CB::feature {
             /// @note The schema shim calls these through their pins; a runtime without one leaves the player to vanilla.
             static const bool pinned = eng::Available(eng::bhkWorld_GetGravity) && eng::Available(eng::hkpCharacterMovementUtil_CalculateMovement);
             if (!pinned) return false;
-            if (controller->m_flags & kChaseOrRagdoll) return false;
+            if (controller->m_flags & kChaseOrRagdoll) {
+                /// @note A ragdoll (knocked down, a death) on a dragon: she is off it now, not pulled back to it when she gets up.
+                if (ch::IsPlayer(controller) && ch::dragon::On()) ch::dragon::Lose(*controller, "a ragdoll");
+                return false;
+            }
             if (!controller->GetHavokWorld()) return false;
             /// @note On a dragon (CharDragon.h) she is ours, whatever the graph plays: the climb's clips, or Whirlwind Sprint's dash that pulls her on.
             if (ch::IsPlayer(controller) && ch::dragon::On()) return true;
