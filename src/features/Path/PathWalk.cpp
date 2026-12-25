@@ -6,7 +6,7 @@
 #include "features/Advanced Controller/CharFooted.h"
 #include "features/Advanced Controller/CharGround.h"
 #include "features/Advanced Controller/CharMovementModel.h"
-#include "features/Advanced Controller/CharNodes.h"
+#include "features/Advanced Controller/CharCells.h"
 #include "features/Advanced Controller/CharSpeedProfile.h"
 #include "features/Advanced Controller/CharSprint.h"
 
@@ -74,23 +74,11 @@ namespace CB::feature::path::walk {
             }
         }
 
-        /// @brief The navmesh of where she is: nodes::World::floor, the interior's own indoors; without that field `own`, which is only outside.
-        /// @note  A template so that this builds with and without the nav-ai topic, whose field it is. Once that has landed: `world.floor.get()`.
-        template <class World>
-        const hky::nav::NavWorld* FloorOf(const World& world)
-        {
-            if constexpr (requires { world.floor.get(); }) return world.floor.get();
-            else return world.own.get();
-        }
         /// @brief The way on foot: none of our jumps and climbs, and room she only fits crouched when `low`.
-        /// @note  The same for nav-ai's NavQuery: without it every way may go through low room.
-        template <class Nav>
-        hky::nav::PathResult OnFoot(const Nav& nav, const ph::Vec3& from, const ph::Vec3& to, bool low)
+        hky::nav::PathResult OnFoot(const hky::nav::NavWorld& nav, const ph::Vec3& from, const ph::Vec3& to, bool low)
         {
             constexpr ph::Vec3 kReach{ 40.0f, 40.0f, 24.0f };
-            if constexpr (requires { nav.FindPath(from, to, kReach, { .links = 0, .crouches = low, .crawls = low }); })
-                return nav.FindPath(from, to, kReach, { .links = 0, .crouches = low, .crawls = low });
-            else return nav.FindPath(from, to, kReach, 0);
+            return nav.FindPath(from, to, kReach, { .links = 0, .crouches = low, .crawls = low });
         }
 
         bool Leading(RE::Actor& actor) { return g_on.load(std::memory_order_acquire) && actor.IsPlayerRef(); }
@@ -265,9 +253,10 @@ namespace CB::feature::path::walk {
         lc::StandWorld by{ world, ch::SceneryFilter(*hull.collidable), { ph::ShapeRef(ph::ShapeRef{}, &live), up, ch::ReadHullShape(hull).other }, {}, {} };
         /// @note Loose things (layer 4, the items themselves among them) are pushed aside and reached over: they are in no one's way.
         by.filter.ignoreLayers |= 1ull << 4;
-        /// @note Without a navmesh under her she goes straight.
-        const auto known = ch::nodes::Known();
-        if (const auto* nav = known ? FloorOf(*known) : nullptr) {
+        /// @note Without a navmesh under her she goes straight. The floor is CharCells' (D1c): the interior's own navmesh indoors, our
+        ///       tiles outside; held until FindStandWay is done with it.
+        const auto floor = ch::cells::FloorAt(q->ask.body.feet);
+        if (const auto* nav = floor.get()) {
             by.nearest = [nav](const ph::Vec3& at, const ph::Vec3& reach) { return nav->Nearest(at, reach); };
             by.path    = [nav](const ph::Vec3& from, const ph::Vec3& to, bool low) {
                 hky::nav::PathResult found = OnFoot(*nav, from, to, low);
