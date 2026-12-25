@@ -411,12 +411,83 @@ namespace CB::feature::controller::dragon {
             return "meshes\\" + path;
         }
 
+        /// @brief Her strikes at the dragon she rides (the user's "Shadow of the Colossus moment": wanted, dragon-takedown.md, "Striking the
+        ///        dragon while riding it"): logged only, never steered. Her attack events while she is on it, and every hit it takes from her,
+        ///        with the hold she has. Which way the game finds the hit (its melee pick, or Precision's bodies) the next flight's log shows.
+        std::optional<lc::ClimbHold> HoldNow(const State& s, int id);
+
+        void LogStrike(const char* what, float health)
+        {
+            State&           s = S();
+            std::scoped_lock lock(s.lock);
+            static float     last  = -1.0f;
+            const int        hold  = s.hold;
+            const auto       h     = HoldNow(s, hold);
+            const char*      bone  = hold >= 0 && s.holds && hold < static_cast<int>(s.holds->holds.size()) ? s.holds->bones[s.holds->holds[hold].bone].c_str() : "-";
+            std::string line = std::format("dragon: strike: {} on hold {} '{}'", what, hold, bone);
+            if (h) line += std::format(" (at {:.0f}, {:.0f}, {:.0f})", h->at.x, h->at.y, h->at.z);
+            if (health >= 0.0f) line += std::format("; its health {:.0f}", health);
+            if (health >= 0.0f && last >= 0.0f) line += std::format(", {:+.0f} since the last hit", health - last);
+            LOG_INFO("{}", line);
+            if (health >= 0.0f) last = health;
+        }
+
+        class Strikes final : public RE::BSTEventSink<RE::BSAnimationGraphEvent>, public RE::BSTEventSink<RE::TESHitEvent> {
+        public:
+            static Strikes& Get()
+            {
+                static Strikes k;
+                return k;
+            }
+            /// @brief Listens on the player's graph, again whenever it is rebuilt, and on the hits. @pre The game thread.
+            void Attach(RE::PlayerCharacter& player)
+            {
+                if (!m_hits) {
+                    if (auto* events = RE::ScriptEventSourceHolder::GetSingleton())
+                        events->AddEventSink<RE::TESHitEvent>(this), m_hits = true;
+                }
+                RE::BSTSmartPointer<RE::BSAnimationGraphManager> manager;
+                if (!player.GetAnimationGraphManager(manager) || !manager || manager.get() == m_graph) return;
+                player.RemoveAnimationGraphEventSink(this);
+                if (player.AddAnimationGraphEventSink(this)) m_graph = manager.get();
+            }
+            RE::BSEventNotifyControl ProcessEvent(const RE::BSAnimationGraphEvent* e, RE::BSTEventSource<RE::BSAnimationGraphEvent>*) override
+            {
+                if (!On() || !e || !e->tag.c_str()) return RE::BSEventNotifyControl::kContinue;
+                const std::string_view tag = e->tag.c_str();
+                if (tag.find("weapon") != std::string_view::npos || tag.find("ttack") != std::string_view::npos)
+                    LogStrike(std::format("her graph's {}", tag).c_str(), -1.0f);
+                return RE::BSEventNotifyControl::kContinue;
+            }
+            RE::BSEventNotifyControl ProcessEvent(const RE::TESHitEvent* e, RE::BSTEventSource<RE::TESHitEvent>*) override
+            {
+                if (!On() || !e || !e->cause || !e->cause->IsPlayerRef() || !e->target) return RE::BSEventNotifyControl::kContinue;
+                auto* target = e->target->As<RE::Actor>();
+                if (!target) return RE::BSEventNotifyControl::kContinue;
+                {
+                    State&           s = S();
+                    std::scoped_lock lock(s.lock);
+                    const auto       on = s.dragon.get();
+                    if (!on || on.get() != target) return RE::BSEventNotifyControl::kContinue;
+                }
+                const auto* source = RE::TESForm::LookupByID(e->source);
+                LogStrike(std::format("a hit by {:08X} '{}' (flags {:#x})", e->source, source ? source->GetName() : "", static_cast<std::uint32_t>(e->flags.underlying())).c_str(),
+                          target->AsActorValueOwner()->GetActorValue(RE::ActorValue::kHealth));
+                return RE::BSEventNotifyControl::kContinue;
+            }
+
+        private:
+            bool        m_hits  = false;
+            const void* m_graph = nullptr;
+        };
+
         /// @brief On the game thread: the nearest living dragon within kNear of the player.
         void Scan()
         {
             std::optional<Seen> best;
             auto*               player = RE::PlayerCharacter::GetSingleton();
             auto*               lists  = RE::ProcessLists::GetSingleton();
+            if (player) Strikes::Get().Attach(*player);
             static auto*        key    = RE::TESForm::LookupByEditorID<RE::BGSKeyword>("ActorTypeDragon");
             if (player && lists && key) {
                 const RE::NiPoint3 at = player->GetPosition();
@@ -1016,6 +1087,8 @@ namespace CB::feature::controller::dragon {
                 s.on = true, s.throwAsked = false, g_on.store(true), Collide(c, s, true);
                 s.putting = put, s.putAt = s.clock, s.stuck = 0.0f, s.haveWant = false, s.noRoom = 0.0f, s.noRoomTold = false, s.lastSpeed = 0.0f, s.lastStepAt = -1.0;
             }
+        /// @note Her attack is never taken here, nor its events: on a dragon she strikes it while riding (the user's "Shadow of the Colossus
+        ///       moment", wanted; dragon-takedown.md, "Striking the dragon while riding it"). Only Jump, Sneak and the stick are the climb's.
         } else if (s.throwAsked) {
             a.order = lc::ClimbOrder::LetGo;
         } else if (!held && (jump || sneak)) {
