@@ -198,6 +198,46 @@ add_dependencies(CommunityBehaviors cb_engine_registry)
 target_sources(CommunityBehaviors PRIVATE "${_cb_engine_reg}" "${_cb_identity}" "${_cb_shim_cpp}" $<TARGET_OBJECTS:cb_schema_shim_asm>)
 target_include_directories(CommunityBehaviors PRIVATE "${_cb_gen_dir}")
 
+# The compile's identity (cmake/CompileSources.cmake): a hash over every source that decides what the behavior cache, the
+# animation ledger and the adsf summaries hold, so an install that leaves them alone starts warm. Run on every build; the
+# header changes only when the hash does.
+FetchContent_GetProperties(VFS)
+FetchContent_GetProperties(NIFFER)
+set(_cb_compile_roots
+    "cb/core=${CMAKE_SOURCE_DIR}/src/core"
+    "cb/platform=${CMAKE_SOURCE_DIR}/src/platform"
+    "cb/common=${CMAKE_SOURCE_DIR}/common"
+    "cb/include=${CMAKE_SOURCE_DIR}/include"
+    "cb/cb-sdk=${CB_SDK_DIR}"
+    "cb/cmake=${CMAKE_SOURCE_DIR}/cmake"
+    "cb/CMakeLists.txt=${CMAKE_SOURCE_DIR}/CMakeLists.txt"
+    "cb/vcpkg.json=${CMAKE_SOURCE_DIR}/vcpkg.json"
+    "hky=${hky-sdk_SOURCE_DIR}"
+    "masher=${masher_SOURCE_DIR}"
+    "vfs=${vfs_SOURCE_DIR}"
+    "niffer=${niffer_SOURCE_DIR}")
+foreach(_f vcpkg-configuration.json Directory.Build.props)
+    if(EXISTS "${CMAKE_SOURCE_DIR}/${_f}")
+        list(APPEND _cb_compile_roots "cb/${_f}=${CMAKE_SOURCE_DIR}/${_f}")
+    endif()
+endforeach()
+if(CB_COMMONLIB_SOURCE_DIR)
+    list(APPEND _cb_compile_roots "commonlib=${CB_COMMONLIB_SOURCE_DIR}")
+endif()
+list(JOIN _cb_compile_roots "|" _cb_compile_roots_arg)
+set(_cb_compile_sources "${_cb_gen_dir}/core/resolve/CompileSources.gen.h")
+add_custom_target(cb_compile_sources
+    COMMAND "${CMAKE_COMMAND}"
+            "-DOUT_H=${_cb_compile_sources}"
+            "-DROOTS=${_cb_compile_roots_arg}"
+            "-DFEATURES=${CMAKE_SOURCE_DIR}/src/features"
+            "-DTOOLCHAIN=${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} $<CONFIG> ${CMAKE_CXX_FLAGS} ${CMAKE_MSVC_RUNTIME_LIBRARY}"
+            -P "${CMAKE_SOURCE_DIR}/cmake/CompileSources.cmake"
+    BYPRODUCTS "${_cb_compile_sources}"
+    COMMENT "Hashing the sources the compile's caches depend on"
+    VERBATIM)
+add_dependencies(CommunityBehaviors cb_compile_sources)
+
 # The one debug list and the settings.ini a build ships (cmake/DebugList.cmake): kFlags plus every src/**/debug.json,
 # data/settings/values.json and this round's data/settings/round.json. Every source is a dependency, so the check that
 # each FlagOn / On names a listed id runs on every change.

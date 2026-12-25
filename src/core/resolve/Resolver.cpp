@@ -937,8 +937,8 @@ namespace CB {
 
         constexpr const char* kAnimLedgerMagic = "cb-anim-ledger";
 
-        /// @brief The ledger's first line: its format and the compiler that wrote it (CacheKey's CompilerIdentity — the
-        ///        DLL + schema), so any rebuild recompiles every ledgered animation once.
+        /// @brief The ledger's first line: its format and the compile that wrote it (CacheKey's CompileIdentity — the
+        ///        compile's sources + schema), so a build that changes them recompiles every ledgered animation once.
         std::string LedgerHeader(const std::string& compiler)
         {
             return std::string(kAnimLedgerMagic) + " 3 " + compiler;
@@ -1085,7 +1085,7 @@ namespace CB {
         ///       never read; an entry no longer produced — its bundle removed or opted out — is deleted, but only while
         ///       the file still holds the bytes CB wrote.
         const fs::path    ledgerPath = dataRoot / CB::core::discover::kConsolidatedCacheDir / "animations.ledger";
-        const std::string header     = LedgerHeader(CB::core::resolve::CompilerIdentity(dataRoot));
+        const std::string header     = LedgerHeader(CB::core::resolve::CompileIdentity(dataRoot));
         const AnimLedger  prior      = LoadAnimLedger(ledgerPath, header);
         const std::size_t n          = m_nativeAnims.size();
         std::vector<std::uint64_t> srcHash(n, 0), outHash(n, 0);

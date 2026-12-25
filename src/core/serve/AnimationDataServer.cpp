@@ -192,7 +192,7 @@ namespace CB::core::serve {
         ///       (AnimationSummaries): a cold start then parses only the animations that changed.
         const fs::path     summariesPath = dataDir / discover::kConsolidatedCacheDir / discover::kAnimationSummariesFile;
         AnimationSummaries summaries;
-        summaries.Load(summariesPath, resolve::CompilerIdentity(dataDir));
+        summaries.Load(summariesPath, resolve::CompileIdentity(dataDir));
         const auto parse = [&summaries](const std::string& text, const std::string& path) -> std::optional<hky::anim::AnimationDef> {
             if (auto kept = summaries.Find(path, text)) return kept;
             try {
