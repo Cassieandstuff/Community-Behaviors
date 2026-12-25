@@ -14,6 +14,7 @@
 // └─────────────────────────────────────────────────────────────────────────────────────────────┘
 #include "Relay.h"
 #include <PluginLogger.h>
+#include <core/debug/Settings.h>
 
 #include <hky/relay/DynamicClip.h>
 #include <hky/relay/Surface.h>
@@ -350,6 +351,11 @@ namespace CB::platform::relay {
             return found < 0 ? ::hkbVariableInfo::VARIABLE_TYPE_INVALID : static_cast<::hkbVariableInfo::VariableType>(infos[found].m_type);
         }
 
+        /// @brief DebugEntry(id) -> Bool, asked each pass: the debug page changes it in play.
+        Value Prim_DebugEntry(const EvalContext&, std::span<const Value> a) {
+            return Value::Bool(!a.empty() && a[0].type == VType::String && a[0].str && core::debug::On(a[0].str));
+        }
+
         /// @brief GraphVar(name) -> the variable, typed by its declaration: Bool, Int or Float (0.0 when unreadable).
         /// @note  The context's VariableSource answers first. Otherwise the type comes from the root graph's declaration:
         ///        the engine's getters (BShkbAnimationGraph::GetGraphVariableInt/Float, AE 0x140bb6aa0 / 0x140bb69e0,
@@ -470,6 +476,13 @@ namespace CB::platform::relay {
             if (a.empty()) return Value::Int(-2);
             const std::array<Value, 1> args{ a[0] };
             return Value::Int(c.Primitive(p, args).AsInt());
+        }
+
+        Value Fn_DebugOn(const EvalContext& c, std::span<const Value> a) {
+            static const PrimId p = LookupPrimitive("DebugEntry");
+            if (a.empty()) return Value::Bool(false);
+            const std::array<Value, 1> args{ a[0] };
+            return Value::Bool(c.Primitive(p, args).AsBool());
         }
 
         Value Fn_GraphVar(const EvalContext& c, std::span<const Value> a) {
@@ -735,6 +748,7 @@ namespace CB::platform::relay {
         RegisterPrimitive("DialogueEmotionValue", V::Int,         {},         &Prim_DialogueEmotionValue);  // supports DialogueEmotionValue()
         RegisterPrimitive("WeaponDrawn",         V::Bool,         {},         &Prim_WeaponDrawn);      // supports IsWeaponDrawn()
         RegisterPrimitive("GraphVar",            V::Float,        kP_String,  &Prim_GraphVar);
+        RegisterPrimitive("DebugEntry",          V::Bool,         kP_String,  &Prim_DebugEntry);       // supports DebugOn()
         RegisterPrimitive("Global",              V::Float,        kP_Form,    &Prim_Global);
         RegisterPrimitive("FactionRank",         V::Int,          kP_Form,    &Prim_FactionRank); // supports FactionRank()
         RegisterPrimitive("Location",            V::Form,         {},         &Prim_Location);
@@ -750,6 +764,7 @@ namespace CB::platform::relay {
         bind("GameTime", &Fn_GameTime);
         bind("FactionRank", &Fn_FactionRank);
         bind("GraphVar", &Fn_GraphVar);
+        bind("DebugOn", &Fn_DebugOn);
         bind("Global", &Fn_Global);
         bind("Random", &Fn_Random);
 
