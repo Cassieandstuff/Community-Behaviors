@@ -460,7 +460,9 @@ namespace CB::feature::controller::moves {
                 const hp::Vec3 to = Sub(o.feet, feet);
                 return { Does::Has, Mul(to, (std::min)(1.0f / dt, kFastest / (std::max)(Len(to), 1.0e-3f))) };
             }
-            LOG_INFO("moves: {} at {}, going {}", o.falling && letGo ? "lets go" : "off the hold or the wall", At(feet), At(o.velocity));
+            const float missed = was == lc::ParkourStage::Hanging && !letGo ? Len(Sub(feet, s.want)) : 0.0f;
+            LOG_INFO("moves: {} at {}, going {}", missed > s.run->tunables.missed ? std::format("lets go: something kept her body {:.0f} from the hold", missed)
+                                                  : o.falling && letGo ? std::string("lets go") : std::string("off the hold or the wall"), At(feet), At(o.velocity));
             s.doing.clear();
             Show(s, false, o.hands);
             return { Does::Off, o.velocity, false };
