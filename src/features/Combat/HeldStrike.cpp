@@ -60,6 +60,8 @@ namespace CB::feature::combat {
             double                           from   = 0.0;     ///< hits after this are this swing's
             std::uint32_t                    frames = 0;       ///< the HitFrames settled
             bool                             swung  = false;   ///< a HitFrame came
+            bool                             handed = false;   ///< the last HitFrame's hit was handed over
+            std::uint32_t                    hits   = 0;       ///< the dragon's hits by then
             RE::NiPointer<RE::BGSAttackData> ours, before;
         };
         Strike g_strike;
@@ -69,7 +71,9 @@ namespace CB::feature::combat {
         std::atomic<std::uint32_t> g_hitFrames{ 0 };
         std::atomic<double>        g_hitFrameAt{ 0.0 };
         std::atomic<double>        g_landedAt{ 0.0 };
+        std::atomic<std::uint32_t> g_hits{ 0 };
         std::atomic<std::uint32_t> g_dragon{ 0 };   ///< the handle of the dragon she is on, 0 for none
+        std::atomic<RE::FormID>    g_weapon{ 0 };   ///< the weapon in her right hand: a spell's hit, or an arrow's still in flight, is no strike's
 
         /// @return the living dragon she is on, null off one
         RE::ActorPtr Dragon()
@@ -92,16 +96,15 @@ namespace CB::feature::combat {
                 static Sinks k;
                 return k;
             }
-            /// @brief Listens on her graph, again whenever it is rebuilt, and on the hits. @pre The main thread.
+            /// @brief Listens on her graph and on the hits. @pre The main thread.
+            /// @note  Afresh at every press: a rebuilt graph's manager may sit at the old one's address, so that can't tell whether this one hears us.
             void Attach(RE::PlayerCharacter& player)
             {
                 if (!m_hits) {
                     if (auto* events = RE::ScriptEventSourceHolder::GetSingleton()) events->AddEventSink<RE::TESHitEvent>(this), m_hits = true;
                 }
-                RE::BSTSmartPointer<RE::BSAnimationGraphManager> manager;
-                if (!player.GetAnimationGraphManager(manager) || !manager || manager.get() == m_graph) return;
                 player.RemoveAnimationGraphEventSink(this);
-                if (player.AddAnimationGraphEventSink(this)) m_graph = manager.get();
+                player.AddAnimationGraphEventSink(this);
             }
             RE::BSEventNotifyControl ProcessEvent(const RE::BSAnimationGraphEvent* e, RE::BSTEventSource<RE::BSAnimationGraphEvent>*) override
             {
@@ -113,21 +116,25 @@ namespace CB::feature::combat {
             }
             RE::BSEventNotifyControl ProcessEvent(const RE::TESHitEvent* e, RE::BSTEventSource<RE::TESHitEvent>*) override
             {
-                if (!g_listen.load(std::memory_order_acquire) || !e || !e->cause || !e->cause->IsPlayerRef() || !e->target) return RE::BSEventNotifyControl::kContinue;
+                if (!g_listen.load(std::memory_order_acquire) || !e || !e->cause || !e->cause->IsPlayerRef() || !e->target ||
+                    e->source != g_weapon.load(std::memory_order_relaxed))
+                    return RE::BSEventNotifyControl::kContinue;
                 auto* target = e->target->As<RE::Actor>();
-                if (target && target->GetHandle().native_handle() == g_dragon.load(std::memory_order_relaxed)) g_landedAt.store(Now(), std::memory_order_release);
+                if (target && target->GetHandle().native_handle() == g_dragon.load(std::memory_order_relaxed)) {
+                    g_hits.fetch_add(1, std::memory_order_relaxed);
+                    g_landedAt.store(Now(), std::memory_order_release);
+                }
                 return RE::BSEventNotifyControl::kContinue;
             }
 
         private:
-            bool        m_hits  = false;
-            const void* m_graph = nullptr;
+            bool m_hits = false;
         };
 
         /// @brief Whether an attack now is ours: she holds on, one hand's weapon is out, and her graph has the Combat bundle's layer.
         bool Ours(RE::PlayerCharacter* player)
         {
-            if (!player || !player->Is3DLoaded() || !core::debug::On(kEntry)) return false;
+            if (!player || !player->Is3DLoaded() || !player->AsActorState()->IsWeaponDrawn() || !core::debug::On(kEntry)) return false;
             std::int32_t holding = 0, weapon = 0, clip = 0;
             return controller::GetGraphInt(player, "AT_HeldClip", clip) && controller::GetGraphInt(player, "TR_Holding", holding) && holding != 0 &&
                    controller::GetGraphInt(player, "iRightHandType", weapon) && weapon >= 1 && weapon <= 4;
@@ -153,8 +160,18 @@ namespace CB::feature::combat {
             high->attackData = it->second;
         }
 
+        /// @brief Tells when a swing whose hit was handed over landed another by itself, later than kPickTime (Precision's blade may): two for one.
+        void TellSecond()
+        {
+            if (!g_strike.handed) return;
+            g_strike.handed = false;
+            if (const std::uint32_t since = g_hits.load(std::memory_order_acquire) - g_strike.hits; since > 1)
+                LOG_INFO("held strike: the dragon took {} hits from that swing, ours and {} later", since, since - 1);
+        }
+
         void End(RE::PlayerCharacter* player)
         {
+            TellSecond();
             g_listen.store(false, std::memory_order_release);
             auto* high = High(player);
             if (high && g_strike.ours && high->attackData == g_strike.ours) high->attackData = g_strike.before;
@@ -184,6 +201,8 @@ namespace CB::feature::combat {
             TakeAttackData(player);
             const RE::ActorPtr dragon = Dragon();
             g_dragon.store(dragon ? dragon->GetHandle().native_handle() : 0, std::memory_order_relaxed);
+            const auto* weapon = player->GetEquippedObject(false);
+            g_weapon.store(weapon ? weapon->GetFormID() : 0, std::memory_order_relaxed);
             g_listen.store(true, std::memory_order_release);
             graph.SendEvent("attack");
             return true;
@@ -200,12 +219,15 @@ namespace CB::feature::combat {
             const bool         landed = g_landedAt.load(std::memory_order_acquire) > g_strike.from;
             const RE::ActorPtr dragon = Dragon();
             if (!landed && dragon && now - at < kPickTime) return;
+            TellSecond();
             g_strike.frames = frames;
             g_strike.from   = now + kLinger;
             if (landed) LOG_INFO("held strike: it hit the dragon by the game's own pick, or Precision's");
             else if (!dragon) LOG_INFO("held strike: its HitFrame came with no dragon under her; the game's own pick is all it has");
             else {
                 LOG_INFO("held strike: nothing had hit {:.2f} s after its HitFrame; handed to the dragon she is on", now - at);
+                g_strike.handed = true;
+                g_strike.hits   = g_hits.load(std::memory_order_acquire);
                 game::Actor_DeliverWeaponHit(player, dragon.get(), nullptr, false);
             }
         }
