@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <format>
 #include <memory>
@@ -87,7 +88,17 @@ namespace CB::feature::controller::npcmoves {
     bool Begin(RE::Actor& npc, const hky::nav::Link& link)
     {
         std::vector<lc::LinkSpot> spots = cells::SpotsOf(link);
-        if (spots.empty()) return false;
+        if (spots.empty()) {
+            /// @note Once a second at most: every NPC at such a link would say it each frame.
+            static std::atomic<double> saidAt{ -10.0 };
+            const double               now = static_cast<double>(std::chrono::steady_clock::now().time_since_epoch().count()) * 1.0e-9;
+            if (now - saidAt.load(std::memory_order_relaxed) > 1.0) {
+                saidAt.store(now, std::memory_order_relaxed);
+                LOG_INFO("travel: {}'s link {} has no moves to give (source {}: {}), so it goes the old way", npc.GetName(), link.id, link.source,
+                         link.source < 0 ? "no number" : "no build near its start holds it, or its cell was built again since");
+            }
+            return false;
+        }
         auto r   = std::make_shared<Run>();
         r->run   = std::make_unique<lc::ParkourRun>(lc::ParkourWorld{});
         r->spots = std::move(spots), r->name = npc.GetName();
