@@ -4,6 +4,7 @@
 #include <hky/nav/NavMesh.h>
 #include <hky/runtime/Physics.h>
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -13,12 +14,14 @@
 /// @note  `[Performance] iNavWorkers` (the Settings page; default 2, at most iMaxThreads): the builder's workers, at BELOW_NORMAL.
 /// @note  Bodies count at rest only: a reference's fixed bodies are one copy, placed by its root; a keyframed or dynamic body is a copy of
 ///        its own, read where it comes to rest. What moves without resting is round 4's.
-/// @note  Until D1c, our own tiles go into a navmesh of their own (Tiles), with the game's floor under them, beside the height field's,
-///        so one run can compare the two.
+/// @note  Our tiles (Tiles) hold the game's floor under our own layer: the one navmesh NPCs on our ways are routed on (D1c).
 
 /// @note NavCellBuild only declared: NavCells.h reaches the hop rules' Hold (Hop.h), and the files that include this one also include the
 ///       height field's (NavGrid.h): the two cannot meet in one source.
-namespace hky::locomotion { struct NavCellBuild; }
+namespace hky::locomotion {
+    struct NavCellBuild;
+    class CellField;
+}
 
 namespace CB::feature::controller::cells {
 
@@ -33,12 +36,15 @@ namespace CB::feature::controller::cells {
     /// @brief What answered later (a bake read, a cell's land) is in: the cells waiting are asked again now, not after their retry.
     void SourcesChanged();
 
-    /// @brief The navmesh a way from `from` to `to` is asked of: ours (Tiles) when both ends lie in cells built with something placed in
-    ///        them, else `old` (the height field's, until D1c). Any thread.
-    std::shared_ptr<const hky::nav::NavWorld> RouteWorld(const hky::physics::Vec3& from, const hky::physics::Vec3& to, std::shared_ptr<const hky::nav::NavWorld> old);
+    /// @brief Our tiles (Tiles) for a way from `from` to `to` when both ends lie in cells built with something placed in them, else null:
+    ///        no way of ours there, and the engine's own pathing goes on. Any thread.
+    std::shared_ptr<const hky::nav::NavWorld> RouteWorld(const hky::physics::Vec3& from, const hky::physics::Vec3& to);
+    /// @brief The built cells' fields, by point (locomotion::FieldAt): what a way's narrow tops are read on (BeamsOf). Any thread.
+    /// @note  It holds each build it has read while it lives, so a cell built again meanwhile frees none: one per question, not kept.
+    std::function<const hky::locomotion::CellField*(const hky::physics::Vec3&)> Fields();
 
-    /// @brief One of our links' moves, as a traveller's parts read them (NavCells::StopsOf); empty for a link of the old tiles, or of a
-    ///        cell built again since. Any thread.
+    /// @brief One of our links' moves, as a traveller's parts read them (NavCells::StopsOf); empty for a link of a cell built again since.
+    ///        Any thread.
     std::vector<hky::locomotion::LinkStop> StopsOf(const hky::nav::Link& link);
 
     /// @brief The cell's navmeshes as they are now, copied (the game's own floor, for NavWorld::AddCell). Main thread only.
