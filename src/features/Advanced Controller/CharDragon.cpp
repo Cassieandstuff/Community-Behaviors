@@ -124,19 +124,25 @@ namespace CB::feature::controller::dragon {
             bool                         on = false;       ///< she is on it, or on her way to it
             double                       freedAt = -1.0e9; ///< `clock` when she was last off it
             int                          hold = -1;        ///< the climb's `on`
-            float                        heading = 0.0f;   ///< hers while `on`
-            hp::Quat                     tilt;             ///< how she is drawn, about her feet (RootOffset's Incline)
-            std::array<lc::HandAnswer, 2> hands{};         ///< for CharHands, 0 the left
+            /// @brief What the frame and the graph read of the climb, under their own lock: the graph's update reads them every frame.
+            std::mutex                   shownLock;
+            bool                         shownOn = false;   ///< she is on, or in the tail
+            float                        heading = 0.0f;    ///< hers while `on`
+            hp::Quat                     tilt;              ///< how she is drawn, about her feet (RootOffset's Incline)
+            std::array<lc::HandAnswer, 2> hands{};          ///< for CharHands, 0 the left
+            bool                         putting = false;   ///< the attach key put her on, and her body isn't there yet
+            double                       putAt = 0.0;
             std::uint32_t jumps = 0, sneaks = 0;
             bool     hadNoCollide = false;
             double   loggedAt = -1.0e9;
             int      lines = 0;
         };
 
+        /// @note Never destroyed: at exit the engine is down before statics go, and the dragon's 3D must not be let go of then.
         State& S()
         {
-            static State s;
-            return s;
+            static State* s = new State;
+            return *s;
         }
 
         std::atomic<bool> g_on{ false };
@@ -160,18 +166,27 @@ namespace CB::feature::controller::dragon {
                     LOG_INFO("dragon: the key that puts her on the nearest dragon is scan code {:#x}", m_key);
                 }
             }
-            bool Take() { return m_pressed.exchange(false, std::memory_order_relaxed); }
+            /// @return a press of it within the last 0.2 s: one kept longer (made while the game was paused) is dropped
+            bool Take()
+            {
+                const double at = m_at.exchange(-1.0, std::memory_order_relaxed);
+                return at >= 0.0 && Now() - at <= 0.2;
+            }
             RE::BSEventNotifyControl ProcessEvent(RE::InputEvent* const* a_event, RE::BSTEventSource<RE::InputEvent*>*) override
             {
-                for (RE::InputEvent* e = a_event ? *a_event : nullptr; e && m_key; e = e->next) {
+                /// @note Not in a menu that pauses the game or takes text: the console, a name being typed.
+                auto* ui = RE::UI::GetSingleton();
+                if (!m_key || !ui || ui->GameIsPaused() || ui->IsMenuOpen(RE::Console::MENU_NAME)) return RE::BSEventNotifyControl::kContinue;
+                for (RE::InputEvent* e = a_event ? *a_event : nullptr; e; e = e->next) {
                     const RE::ButtonEvent* b = e->AsButtonEvent();
-                    if (b && b->IsDown() && b->GetDevice() == RE::INPUT_DEVICE::kKeyboard && b->GetIDCode() == m_key) m_pressed.store(true, std::memory_order_relaxed);
+                    if (b && b->IsDown() && b->GetDevice() == RE::INPUT_DEVICE::kKeyboard && b->GetIDCode() == m_key) m_at.store(Now(), std::memory_order_relaxed);
                 }
                 return RE::BSEventNotifyControl::kContinue;
             }
 
         private:
-            std::atomic<bool> m_registered{ false }, m_pressed{ false };
+            std::atomic<bool>   m_registered{ false };
+            std::atomic<double> m_at{ -1.0 };
             std::uint32_t     m_key = 0;
         };
 
@@ -207,11 +222,24 @@ namespace CB::feature::controller::dragon {
                     if (d < kNear && (!best || d < best->distance)) best = Seen{ handle, BodyPath(*actor), d };
                 }
             }
-            State&           s = S();
-            std::scoped_lock lock(s.lock);
-            if (best && !s.models.contains(best->path)) {
+            State& s   = S();
+            bool   known = true;
+            {
+                std::scoped_lock lock(s.lock);
+                if (best) known = s.models.contains(best->path);
+                /// @note A dragon no longer near, and she isn't on it: its 3D is let go of here, on the game thread.
+                if (!s.on && s.root && (!best || best->dragon != s.dragon)) {
+                    s.root.reset(), s.bones.clear(), s.pose.clear(), s.posePrev.clear(), s.holds.reset(), s.dragon = {};
+                    LOG_INFO("dragon: let go of the last one");
+                }
+                if (known) {
+                    s.seen = best;
+                    return;
+                }
+            }
+            {
                 const std::string path = best->path;
-                /// @note Read here, on the game thread, the way the game reads a file; the search for holds runs on a worker.
+                /// @note Read here, on the game thread, the way the game reads a file, and without the lock: the physics step waits on it.
                 std::vector<std::byte> bytes;
                 RE::BSResourceNiBinaryStream stream(path);
                 if (stream.good()) {
@@ -225,8 +253,9 @@ namespace CB::feature::controller::dragon {
                     }
                 }
                 LOG_INFO("dragon: {} is {:.0f} away; its body '{}' is {} bytes", best->dragon.get() ? best->dragon.get()->GetDisplayFullName() : "?", best->distance, path, bytes.size());
-                s.models[path].holds = std::async(std::launch::async, [path, bytes = std::move(bytes)]() -> std::shared_ptr<const lc::SkinHolds> {
+                auto holds = std::async(std::launch::async, [path, bytes = std::move(bytes)]() -> std::shared_ptr<const lc::SkinHolds> {
                                            if (bytes.empty()) return nullptr;
+                                           try {
                                            lc::SkinMesh mesh;
                                            std::string  error;
                                            if (!lc::SkinMeshFromNif(bytes, mesh, &error)) {
@@ -236,9 +265,17 @@ namespace CB::feature::controller::dragon {
                                            auto holds = std::make_shared<lc::SkinHolds>(lc::FindSkinHolds(mesh));
                                            LOG_INFO("dragon: '{}': {} points, {} bones, {} holds", path, mesh.points.size(), holds->bones.size(), holds->holds.size());
                                            return holds;
+                                           } catch (const std::exception& e) {
+                                               LOG_WARN("dragon: '{}' failed: {}", path, e.what());
+                                           } catch (...) {
+                                               LOG_WARN("dragon: '{}' failed", path);
+                                           }
+                                           return nullptr;
                                        }).share();
+                std::scoped_lock lock(s.lock);
+                s.models[path].holds = std::move(holds);
+                s.seen               = best;
             }
-            s.seen = best;
         }
 
         /// @brief Takes `s.seen`'s dragon as the one: its 3D, its holds once found, its bones by name. @pre The lock is held.
@@ -259,6 +296,7 @@ namespace CB::feature::controller::dragon {
             const auto holds = m->second.holds.get();
             if (!holds || holds->holds.empty()) return false;
             if (s.dragon == s.seen->dragon && s.root.get() == root && s.holds == holds) return true;
+            if (s.root) platform::thread::OnGameThread([old = std::move(s.root)]() mutable { old.reset(); });
             s.dragon = s.seen->dragon, s.root.reset(root), s.holds = holds;
             s.bones.assign(holds->bones.size(), nullptr);
             int missing = 0;
@@ -319,6 +357,21 @@ namespace CB::feature::controller::dragon {
             return lc::ClimbHold{ h.at, h.skin, s.pose[bone].rotation, v };
         }
 
+        /// @brief What the frame and the graph read of the climb this step. @pre The lock is held.
+        void Show(State& s, const lc::HoldClimbOut& o, bool on)
+        {
+            std::scoped_lock shown(s.shownLock);
+            s.shownOn = on, s.tilt = o.tilt, s.hands = o.hands, s.heading = o.heading;
+        }
+
+        /// @brief Off it and past the tail: nothing of the climb is shown any more. @pre The lock is held.
+        void Hide(State& s)
+        {
+            std::scoped_lock shown(s.shownLock);
+            if (!s.shownOn) return;
+            s.shownOn = false, s.tilt = {}, s.hands = {};
+        }
+
         /// @brief The climb's words to the graph, on the game thread in the order they came: every variable, then the events.
         void Tell(lc::SeqOut words)
         {
@@ -347,8 +400,7 @@ namespace CB::feature::controller::dragon {
     {
         if (!On()) return false;
         State&           s = S();
-        std::scoped_lock lock(s.lock);
-        if (!s.on) return false;
+        std::scoped_lock lock(s.shownLock);
         heading = s.heading;
         return true;
     }
@@ -356,15 +408,15 @@ namespace CB::feature::controller::dragon {
     hky::physics::Quat Tilt()
     {
         State&           s = S();
-        std::scoped_lock lock(s.lock);
+        std::scoped_lock lock(s.shownLock);
         return s.tilt;
     }
 
     bool Hands(std::array<hky::locomotion::HandAnswer, 2>& out)
     {
         State&           s = S();
-        std::scoped_lock lock(s.lock);
-        if (!s.on && s.clock - s.freedAt >= kTail) return false;
+        std::scoped_lock lock(s.shownLock);
+        if (!s.shownOn) return false;
         out = s.hands;
         return true;
     }
@@ -394,15 +446,20 @@ namespace CB::feature::controller::dragon {
         const bool          jump = jumps != std::exchange(s.jumps, jumps), sneak = sneaks != std::exchange(s.sneaks, sneaks);
         s.clock += dt;
         const bool tail = s.climb && !s.on && s.clock - s.freedAt < kTail;
+        if (!s.on && !tail) Hide(s);
         if (!s.on && !tail && (!s.seen || !hull.valid)) {
             if (attach) LOG_INFO("dragon: the attach key, but no dragon within {:.0f}", kNear);
             return {};
         }
         if (!Bind(s)) {
             if (attach) LOG_INFO("dragon: the attach key, but its holds aren't found yet");
+            if (s.on || tail) {
+                if (s.on) s.climb->Cancel();
+                const lc::HoldClimbOut o = s.climb->Update({ .now = s.clock, .dt = dt });
+                Show(s, o, s.clock - s.freedAt < kTail || s.on);
+                Tell(o.graph);
+            }
             if (s.on) {
-                s.climb->Cancel();
-                Tell(s.climb->Update({ .now = s.clock, .dt = dt }).graph);
                 s.on = false, s.freedAt = s.clock, g_on.store(false), Collide(c, s, false);
                 LOG_INFO("dragon: lost it (gone, or its 3D changed); she falls");
                 return { Does::Off, velocity };
@@ -456,6 +513,7 @@ namespace CB::feature::controller::dragon {
                 LOG_INFO("dragon: {} hold {} on '{}' (in the bone at ({:.1f}, {:.1f}, {:.1f}), size {:.0f}, weight {:.2f}); her feet at ({:.0f}, {:.0f}, {:.0f})",
                          put ? "the attach key puts her on" : "she catches", a.to, s.holds->bones[h.bone], h.at.x, h.at.y, h.at.z, h.size, h.weight, feet.x, feet.y, feet.z);
                 s.on = true, g_on.store(true), Collide(c, s, true);
+                s.putting = put, s.putAt = s.clock;
             }
         } else if (jump || sneak) {
             a.order = lc::ClimbOrder::LetGo;
@@ -472,7 +530,8 @@ namespace CB::feature::controller::dragon {
         /// @note Near a dragon but not on it, and not just off it: the climb isn't asked, so nothing reaches her graph, hands or body.
         if (!s.on && !tail) return {};
         const lc::HoldClimbOut o = s.climb->Update(a);
-        s.hold = o.on, s.tilt = o.tilt, s.hands = o.hands, s.heading = o.heading;
+        s.hold = o.on;
+        Show(s, o, s.on || tail);
         Tell(o.graph);
         if (o.caught || o.arrived) LOG_INFO("dragon: {} hold {}", o.caught ? "caught" : "arrived at", o.on);
         if (!s.on) return {};   // the tail: she comes upright, and the graph hears the end
@@ -480,17 +539,34 @@ namespace CB::feature::controller::dragon {
             Out out{ Does::Off, o.freed ? o.velocity : velocity };
             if (jump) out.velocity = Add(out.velocity, Add(Mul(ask.stick, kJumpOn), { 0.0f, 0.0f, kJumpUp }));
             LOG_INFO("dragon: off hold {} ({}) at ({:.0f}, {:.0f}, {:.0f})", o.on, o.freed ? o.why : "the climb has her no more", out.velocity.x, out.velocity.y, out.velocity.z);
-            s.on = false, s.freedAt = s.clock, g_on.store(false), Collide(c, s, false);
+            s.on = false, s.putting = false, s.freedAt = s.clock, g_on.store(false), Collide(c, s, false);
             return out;
         }
         Out out{ Does::Holds, Mul(Sub(o.feet, feet), 1.0f / (std::max)(dt, 1.0e-4f)) };
         if (put) {
-            /// @note Put at once: moved where the climb has her on the game thread; this step only goes with the hold.
-            out.velocity          = o.velocity;
-            const hp::Vec3 there  = o.feet;
+            /// @note Put at once: moved where the climb has her on the game thread; till her body is there, she only goes with the hold.
+            const hp::Vec3 there = o.feet;
             platform::thread::OnGameThread([there] {
                 if (auto* player = RE::PlayerCharacter::GetSingleton()) player->SetPosition({ there.x, there.y, there.z + 2.0f }, true);
             });
+        }
+        if (s.putting) {
+            /// @brief Near enough to follow by her own steps (units), and how long the move there may take before she lets go (seconds).
+            constexpr float  kThere = 50.0f;
+            constexpr double kPutFor = 0.5;
+            if (Len(Sub(o.feet, feet)) <= kThere) {
+                s.putting = false;
+                LOG_INFO("dragon: she is where the key put her");
+            } else if (s.clock - s.putAt > kPutFor) {
+                LOG_INFO("dragon: the key's move never got her there ({:.0f} off); she lets go", Len(Sub(o.feet, feet)));
+                s.climb->Cancel();
+                const lc::HoldClimbOut done = s.climb->Update({ .now = s.clock, .dt = dt });
+                Show(s, done, true);
+                Tell(done.graph);
+                s.on = false, s.putting = false, s.freedAt = s.clock, g_on.store(false), Collide(c, s, false);
+                return { Does::Off, velocity };
+            } else
+                out.velocity = o.velocity;
         }
         if (const double now = Now(); now - s.loggedAt >= 0.1 && s.lines < 3000) {
             s.loggedAt = now, ++s.lines;

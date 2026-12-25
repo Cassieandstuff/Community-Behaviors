@@ -4,6 +4,7 @@
 #include "CharAffordance.h"
 #include "CharDebugHud.h"
 #include "CharGraph.h"
+#include "CharDragon.h"
 #include "CharHang.h"
 #include "CharItemReach.h"
 #include "CharRail.h"
@@ -122,6 +123,10 @@ namespace CB::feature::controller::hands {
             std::array<lc::HandAnswer, 2> hand = solver.Step(body, holds, dt, tune.solver);
             /// @note On a ledge they are where the hang has them.
             hang::Hands(hand);
+            /// @note On a dragon they are where the climb has them, on the holds it goes by.
+            if (std::array<lc::HandAnswer, 2> on; dragon::Hands(on))
+                for (std::size_t i = 0; i < 2; ++i)
+                    if (on[i].weight > 0.0f) hand[i] = on[i];
             /// @note A hand reaching for an item, whatever she is doing: sneaking included.
             itemreach::Hands(hand);
 
