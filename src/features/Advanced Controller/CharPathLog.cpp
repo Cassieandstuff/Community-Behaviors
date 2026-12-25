@@ -1,10 +1,10 @@
 #include "PCH.h"
 
 #include "CharCells.h"
+#include "CharNodes.h"
 #include "CharTravel.h"
 #include "features/Sequence/SequenceModifier.h"
 #include <core/debug/Settings.h>
-#include <hky/locomotion/NavGrid.h>
 #include <platform/bench/Bench.h>
 #include <platform/game/DefaultObjects.h>
 #include <platform/game/Movement.h>
@@ -191,7 +191,8 @@ namespace CB::feature::controller::pathlog {
             const RE::NiPoint3& b = asked.goal.location.location;
             /// @note A "nearest point" request leaves its goal at FLT_MAX: there is no place to ask ours for.
             if (!std::isfinite(b.x) || std::fabs(b.x) > 1.0e7f || std::fabs(b.y) > 1.0e7f) return;
-            const auto own   = cells::RouteWorld({ a.x, a.y, a.z }, { b.x, b.y, b.z });
+            const auto world = nodes::Known();
+            const auto own   = cells::RouteWorld({ a.x, a.y, a.z }, { b.x, b.y, b.z }, world ? world->own : nullptr);
             if (!own) return;
             constexpr float kCell = 4096.0f;
             const auto      has   = [&](const RE::NiPoint3& p) { return own->HasCell(static_cast<int>(std::floor(p.x / kCell)), static_cast<int>(std::floor(p.y / kCell))); };
@@ -333,8 +334,9 @@ namespace CB::feature::controller::pathlog {
             ///       way leads from the one to the other.
             const RE::NiPoint3 a     = who->stood ? RE::NiPoint3{ who->stood->x, who->stood->y, who->stood->z } : virt[from].location.location;
             const RE::NiPoint3 b     = who->goal ? RE::NiPoint3{ who->goal->x, who->goal->y, who->goal->z } : virt[to].location.location;
-            /// @note Our cells' navmesh, where both ends are in cells built (master plan round 3); elsewhere the engine's own builder.
-            const auto          own   = cells::RouteWorld({ a.x, a.y, a.z }, { b.x, b.y, b.z });
+            const auto          world = nodes::Known();
+            /// @note Our cells' navmesh where both ends are in cells built (master plan round 3), else the height field's, until D1c.
+            const auto          own   = cells::RouteWorld({ a.x, a.y, a.z }, { b.x, b.y, b.z }, world ? world->own : nullptr);
             RE::NavMeshInfoMap* map   = InfoMap();
             if (!own) return g_passes.Count(&Passes::offTiles), next(builder, from, to);
             if (!map) return g_passes.Count(&Passes::noMap), next(builder, from, to);
@@ -387,13 +389,13 @@ namespace CB::feature::controller::pathlog {
             /// @note Its links, for CharTravel to take when the actor comes to each (an empty list clears the last way's).
             std::vector<travel::LinkLeg> legs;
             for (std::size_t i = 0; i + 1 < ours.corners.size(); ++i)
-                if (i < ours.via.size() && ours.via[i]) legs.push_back({ ours.corners[i], ours.corners[i + 1], ours.via[i]->kind, ours.via[i]->id, {} });
+                if (i < ours.via.size() && ours.via[i]) legs.push_back({ ours.corners[i], ours.corners[i + 1], ours.via[i]->kind, ours.via[i]->id, ours.via[i]->chain, {} });
             const std::size_t links = legs.size();
             /// @note And its narrow tops (lc::BeamsOf), each a leg of its own, in their places among the links by how far along the way they begin.
-            {
-                for (const hky::locomotion::TravelPart& part : hky::locomotion::BeamsOf(hky::locomotion::PartsOfPath(ours, {}).parts, cells::Fields()))
+            if (const auto world = nodes::Known()) {
+                for (const hky::locomotion::TravelPart& part : hky::locomotion::BeamsOf(hky::locomotion::PartsOfPath(ours, {}).parts, world->field))
                     if (part.kind == hky::locomotion::TravelPart::Kind::Beam && part.line.size() >= 2)
-                        legs.push_back({ part.line.front(), part.line.back(), hky::nav::LinkKind::Leap, 0, part.line });
+                        legs.push_back({ part.line.front(), part.line.back(), hky::nav::LinkKind::Leap, 0, false, part.line });
                 const auto along = [&](const hky::nav::Vec3& at) {
                     float sum = 0.0f, best = 1.0e30f, there = 0.0f;
                     for (std::size_t i = 0; i + 1 < ours.corners.size(); ++i) {
@@ -517,7 +519,8 @@ namespace CB::feature::controller::pathlog {
             }
             const RE::NiPoint3 a = asked->start.location.location, b = asked->goal.location.location;
             if (!std::isfinite(b.x) || std::fabs(b.x) > 1.0e7f || std::fabs(b.y) > 1.0e7f) return std::nullopt;
-            const auto          own   = cells::RouteWorld({ a.x, a.y, a.z }, { b.x, b.y, b.z });
+            const auto          world = nodes::Known();
+            const auto          own   = cells::RouteWorld({ a.x, a.y, a.z }, { b.x, b.y, b.z }, world ? world->own : nullptr);
             RE::NavMeshInfoMap* map   = InfoMap();
             if (!own || !map) return std::nullopt;
             constexpr float kCell = 4096.0f;
@@ -664,7 +667,8 @@ namespace CB::feature::controller::pathlog {
         FloorCheck OffFloor(RE::Actor* actor, const RE::NiPoint3& at, const RE::NiPoint3& to)
         {
             FloorCheck check{ std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(), at, to };
-            const auto own   = cells::RouteWorld({ at.x, at.y, at.z }, { to.x, to.y, to.z });
+            const auto world = nodes::Known();
+            const auto own   = cells::RouteWorld({ at.x, at.y, at.z }, { to.x, to.y, to.z }, world ? world->own : nullptr);
             if (!own) return check;
             constexpr float kCell = 4096.0f;
             const auto      has   = [&](const RE::NiPoint3& p) { return own->HasCell(static_cast<int>(std::floor(p.x / kCell)), static_cast<int>(std::floor(p.y / kCell))); };

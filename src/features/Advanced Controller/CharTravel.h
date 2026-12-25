@@ -13,10 +13,9 @@
 #include <vector>
 
 /// @file
-/// @brief NPCs on our own navmesh (the graph in the game, D1c): each asks the way of our tiles on one worker (cells::RouteWorld), takes it
-///        part by part (locomotion::Travel, a link move by move), and asks again when it is off it or what it goes to has moved.
-/// @note  Only human NPCs on CB's controller (npc_controller), where our cells are built: both ends in cells with something placed.
-///        Anywhere else, and where our tiles have no way, its AI goes on with the game's own pathing.
+/// @brief NPCs going through the nodes (traversal plan 2zi): each asks the way on one worker (locomotion::FindWay), takes it leg by leg
+///        (locomotion::Travel), and asks again when it is off it or what it goes to has moved.
+/// @note  Only human NPCs on CB's controller (npc_controller), in what is known of the world: a town round the player (nodes::Known).
 /// @note  While one is on a way its AI's own walking is not used. It goes on thinking, and has them back where the way ends.
 /// @note  A place is one's at a time (locomotion::Crowd). Who finds the one they were going to taken looks for a way round it; with none worth
 ///        it they keep to their own and wait in line, and go elsewhere once they have waited too long.
@@ -67,6 +66,7 @@ namespace CB::feature::controller::travel {
         hky::physics::Vec3 from, to;
         hky::nav::LinkKind kind = hky::nav::LinkKind::Leap;
         std::uint32_t      id   = 0;
+        bool               chain = false;   ///< a climb by holds (hky::nav::Link::chain): its leg is asked of the climb graph at its foot
         /// @brief Not empty: no link but a narrow top (a beam, a railing) the way walks along, this its line (lc::BeamsOf): she is carried
         ///        along it, as on a link, and the follower has her again where it ends.
         std::vector<hky::physics::Vec3> beam;
