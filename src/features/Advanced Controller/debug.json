@@ -240,17 +240,17 @@
       "id": "tools.dragon-crash",
       "group": "Tools",
       "kind": "tool",
-      "default": false,
+      "default": true,
       "label": "dragon crash key",
-      "help": "The crash-landing try: the crash key ([Dragon] iCrashKey, U by default) asks the nearest flying dragon within 4000 for a crash landing on the navmesh 3000 ahead of it, and logs its flight and graph for 20 s ('dragon crash:'). Never Alduin, Paarthurnax, Odahviing, an essential, protected or scene dragon; no health is taken. Read at launch."
+      "help": "The crash-landing try: the crash key ([Dragon] iCrashKey, U by default) asks the nearest flying dragon within 4000 for a crash landing on the navmesh 3000 ahead of it, and logs its flight and graph for 20 s ('dragon crash:'). Never Alduin, Paarthurnax, Odahviing, an essential, protected or scene dragon; no health is taken. Read at launch. On by default for the test builds only: off again before a release."
     },
     {
       "id": "tools.dragon-throw",
       "group": "Tools",
       "kind": "tool",
-      "default": false,
+      "default": true,
       "label": "dragon throw key",
-      "help": "On a dragon, the throw key ([Dragon] iThrowKey, Y by default) throws her clear of it as its crash will: the hold's speed and a push away from its middle and up, no steering for 0.5 s, the landing hurting a little at the most."
+      "help": "On a dragon, the throw key ([Dragon] iThrowKey, Y by default) throws her clear of it as its crash will: the hold's speed and a push away from its middle and up, no steering for 0.5 s, the landing hurting a little at the most. On by default for the test builds only: off again before a release."
     },
     {
       "id": "logs.contacts",
