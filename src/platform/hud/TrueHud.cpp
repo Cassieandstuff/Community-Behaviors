@@ -29,6 +29,7 @@ namespace CB::platform::hud {
                     return;
                 }
                 api->RegisterNewWidgetType(SKSE::GetPluginHandle(), kTargetMarker);
+                api->RegisterNewWidgetType(SKSE::GetPluginHandle(), kPrompt);
                 g_ready.store(true, std::memory_order_release);
                 LOG_INFO("TrueHUD: loaded Interface/{}", kWidgetsSwf);
             });
