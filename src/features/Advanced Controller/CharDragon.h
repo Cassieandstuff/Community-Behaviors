@@ -41,6 +41,11 @@ namespace CB::feature::controller::dragon {
 
     /// @brief Whether she is on a dragon now.
     bool On();
+    /// @brief The collision group of the dragon whose contacts her controller drops now, 0 for none. @note One atomic: the physics step's.
+    std::uint32_t DropGroup();
+    /// @brief The contact callback dropped `contacts` of hers with that group in one call. Off the dragon, a run of calls with none (or
+    ///        the time limit) ends the dropping.
+    void Dropped(int contacts);
     /// @brief The player's graph is sent `name`: when it is Whirlwind Sprint's dash and a dragon with its holds is within fPullRange, the pull
     ///        onto it begins and the event is not sent (vanilla's dash would cover the climb's clips). @pre `name` is interned (BSFixedString's).
     bool TakesShout(const char* name);

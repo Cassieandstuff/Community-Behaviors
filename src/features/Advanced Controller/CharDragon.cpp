@@ -13,6 +13,7 @@
 #include <platform/thread/Thread.h>
 
 #include <BSHavok/bhkCharacterController.h>
+#include <Physics/Collide/Agent/Collidable/hkpCollidable.h>
 
 #include <algorithm>
 #include <atomic>
@@ -164,6 +165,14 @@ namespace CB::feature::controller::dragon {
         }
 
         std::atomic<bool> g_on{ false };
+        /// @brief The collision group whose contacts her controller drops (CharDragonContacts.cpp), 0 for none; after she is off, kept till
+        ///        her capsule is clear of the dragon for kClearCalls callbacks in a row, or till g_clearBy (steady seconds) at the latest.
+        std::atomic<std::uint32_t> g_group{ 0 };
+        std::atomic<double>        g_clearBy{ 0.0 };
+        std::atomic<int>           g_clearCalls{ 0 };
+        std::atomic<std::uint64_t> g_droppedCount{ 0 };
+        constexpr int              kClearCalls = 8;
+        constexpr double           kClearFor   = 1.0;
 
         /// @brief settings `[Dragon] iAttachKey`, a DirectInput scan code; 0x25 (K) by default, 0 off. It does nothing with no dragon near.
         class AttachKey final : public RE::BSTEventSink<RE::InputEvent*> {
@@ -429,10 +438,29 @@ namespace CB::feature::controller::dragon {
             return led;
         }
 
+        /// @brief The collision group of `actor`'s controller (the upper 16 bits of its filter info), 0 when it has none to read.
+        std::uint32_t GroupOf(RE::Actor& actor)
+        {
+            auto* ctrl = reinterpret_cast<::bhkCharacterController*>(actor.GetCharController());
+            if (!ctrl || !IsProxy(*ctrl)) return 0;
+            const Hull hull = GetHull(*ctrl);
+            return hull.collidable ? hull.collidable->getCollisionFilterInfo() >> 16 : 0;
+        }
+
+        /// @brief She is on the dragon (or on her way), or off it: her capsule ignores characters, and her contacts with the dragon's group
+        ///        are dropped from now (CharDragonContacts.cpp) till she is clear of it after she is off.
         void Collide(::bhkCharacterController& c, State& s, bool on)
         {
             if (on) s.hadNoCollide = (c.m_flags & kNoCharacterCollisions) != 0, c.m_flags |= kNoCharacterCollisions;
             else if (!s.hadNoCollide) c.m_flags &= ~kNoCharacterCollisions;
+            if (on) {
+                const auto          dragon = s.dragon.get();
+                const std::uint32_t group  = dragon ? GroupOf(*dragon) : 0;
+                g_clearCalls.store(0), g_droppedCount.store(0), g_group.store(group);
+                if (group) LOG_INFO("dragon: her contacts with {} (collision group {}) are dropped while she is on it", dragon->GetDisplayFullName(), group);
+                else LOG_INFO("dragon: its collision group can't be read; her contacts with it stay");
+            } else
+                g_clearBy.store(Now() + kClearFor);
         }
 
         /// @brief The hold `id` in this step, for the climb; none for a hold on a bone her 3D lacks. @pre The lock is held.
@@ -495,6 +523,19 @@ namespace CB::feature::controller::dragon {
     }  // namespace
 
     bool On() { return g_on.load(std::memory_order_relaxed); }
+
+    std::uint32_t DropGroup() { return g_group.load(std::memory_order_relaxed); }
+
+    void Dropped(int contacts)
+    {
+        g_droppedCount.fetch_add(static_cast<std::uint64_t>((std::max)(contacts, 0)), std::memory_order_relaxed);
+        if (On()) return;
+        const int clear = contacts > 0 ? (g_clearCalls.store(0), 0) : g_clearCalls.fetch_add(1) + 1;
+        if (clear < kClearCalls && Now() < g_clearBy.load()) return;
+        if (const std::uint32_t was = g_group.exchange(0); was != 0)
+            LOG_INFO("dragon: her contacts with the dragon are back ({}; {} dropped)", clear >= kClearCalls ? "clear of it" : "after the time limit",
+                     g_droppedCount.exchange(0));
+    }
 
     bool TakesShout(const char* name)
     {
