@@ -1218,6 +1218,8 @@ namespace CB::feature {
                 }
                 t.hanging = true, t.leaping = t.leapHold = false;
             }
+            /// @note Thrown off a dragon and caught by a ledge: the throw is over, with no landing to pay later.
+            ch::dragon::Caught();
             hky::physics::Vec3 v;
             ch::rail::Leap     leap;
             const auto         set  = [&](float x, float y, float z) { c.m_outVelocity.set(x / kGameUnitsPerHavok, y / kGameUnitsPerHavok, z / kGameUnitsPerHavok, 0.0f); };

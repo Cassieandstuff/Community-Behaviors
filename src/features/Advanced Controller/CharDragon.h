@@ -56,8 +56,10 @@ namespace CB::feature::controller::dragon {
     bool Thrown();
     /// @brief The throw's fall: while true, a landing counts at most `drop` units of fall (0: none; the landing's cost is Landed's).
     bool ThrownFall(float& drop);
-    /// @brief She landed: the throw ends.
+    /// @brief She landed: the throw ends, and its landing costs her a little (only while the throw still goes on).
     void Landed();
+    /// @brief She caught a ledge (the hang): the throw ends, with no landing to pay.
+    void Caught();
 
     /// @brief What the camera frames of a climb (Camera.cpp's framing sources): the bone she holds by, to carry its anchor with the dragon, and
     ///        the part of the dragon ahead of her. Read their world placement in the camera's own frame, on the game thread.

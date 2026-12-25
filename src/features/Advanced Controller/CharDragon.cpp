@@ -38,6 +38,10 @@ namespace CB::feature::controller::hang {
 namespace CB::feature::controller::rail {
     bool Stick(bool& pushing, float& heading);
 }
+/// @note Declared here as the two above (Advanced Input/Timeline.h): game seconds, which stand still while the game is paused.
+namespace CB::feature::input {
+    double GameClock();
+}
 
 namespace CB::feature::controller::dragon {
 
@@ -200,7 +204,8 @@ namespace CB::feature::controller::dragon {
         constexpr int              kClearCalls = 8;
         /// @brief The throw's own air, which ends with it: on landing, on catching a hold, or when her controller is no longer ours to step
         ///        (water, a load, a ragdoll: the air step stops asking for kThrowUnseen); kThrowLast only as the last resort. Her steering is
-        ///        off till g_throwSteer, and no fall counts while g_thrown.
+        ///        off till g_throwSteer, and no fall counts while g_thrown. All on the game clock (input::GameClock): a menu held open in
+        ///        mid-air ends nothing.
         std::atomic<bool>          g_thrown{ false };
         std::atomic<double>        g_throwSteer{ 0.0 }, g_throwEnd{ 0.0 }, g_throwSeen{ 0.0 };
         constexpr double           kThrowSteerOff = 0.5, kThrowUnseen = 1.0, kThrowLast = 120.0;
@@ -220,7 +225,7 @@ namespace CB::feature::controller::dragon {
         bool ThrowGoesOn()
         {
             if (!g_thrown.load(std::memory_order_relaxed)) return false;
-            const double now = Now();
+            const double now = input::GameClock();
             if (now - g_throwSeen.load() > kThrowUnseen) {
                 EndThrow("her controller wasn't ours to step (water, a load, a ragdoll?)");
                 return false;
@@ -646,7 +651,9 @@ namespace CB::feature::controller::dragon {
         if (!s.on) return;
         if (s.climb) {
             s.climb->Cancel();
-            Tell(s.climb->Update({ .now = s.clock, .dt = 0.0f }).graph);
+            const lc::HoldClimbOut done = s.climb->Update({ .now = s.clock, .dt = 0.0f });
+            Show(s, done, true);
+            Tell(done.graph);
         }
         s.on = false, s.putting = false, s.throwAsked = false, s.freedAt = s.clock, g_on.store(false), Collide(c, s, false);
         LOG_INFO("dragon: she loses her hold: {}", why);
@@ -670,19 +677,24 @@ namespace CB::feature::controller::dragon {
         return true;
     }
 
-    bool Thrown() { return ThrowGoesOn() && Now() < g_throwSteer.load(); }
+    bool Thrown() { return ThrowGoesOn() && input::GameClock() < g_throwSteer.load(); }
 
     bool ThrownFall(float& drop)
     {
         if (!ThrowGoesOn()) return false;
-        g_throwSeen.store(Now());
+        g_throwSeen.store(input::GameClock());
         drop = 0.0f;
         return true;
     }
 
+    void Caught()
+    {
+        if (g_thrown.load(std::memory_order_relaxed)) EndThrow("she caught a ledge");
+    }
+
     void Landed()
     {
-        if (!EndThrow("she landed")) return;
+        if (!ThrowGoesOn() || !EndThrow("she landed")) return;
         /// @note The landing's own cost, on the game thread: a little, never her last health.
         platform::thread::OnGameThread([] {
             auto* player = RE::PlayerCharacter::GetSingleton();
@@ -946,7 +958,7 @@ namespace CB::feature::controller::dragon {
                 const auto& h = s.holds->holds[a.to];
                 LOG_INFO("dragon: {} hold {} on '{}' (in the bone at ({:.1f}, {:.1f}, {:.1f}), size {:.0f}, weight {:.2f}); her feet at ({:.0f}, {:.0f}, {:.0f})",
                          put ? "the attach key puts her on" : word >= 0 ? "the shout takes her to" : "she catches", a.to, s.holds->bones[h.bone], h.at.x, h.at.y, h.at.z, h.size, h.weight, feet.x, feet.y, feet.z);
-                s.on = true, g_on.store(true), Collide(c, s, true);
+                s.on = true, s.throwAsked = false, g_on.store(true), Collide(c, s, true);
                 s.putting = put, s.putAt = s.clock, s.stuck = 0.0f;
             }
         } else if (s.throwAsked) {
@@ -984,7 +996,7 @@ namespace CB::feature::controller::dragon {
                     push = { l > 1.0f ? dx / l * kThrowOut : 0.0f, l > 1.0f ? dy / l * kThrowOut : kThrowOut, kThrowUp };
                 }
                 out.velocity = Add(out.velocity, push);
-                const double now = Now();
+                const double now = input::GameClock();
                 g_throwSteer.store(now + kThrowSteerOff), g_throwEnd.store(now + kThrowLast), g_throwSeen.store(now), g_thrown.store(true);
                 LOG_INFO("dragon: {} throws her clear at ({:.0f}, {:.0f}, {:.0f}), the push ({:.0f}, {:.0f}, {:.0f})", s.throwBy, out.velocity.x, out.velocity.y,
                          out.velocity.z, push.x, push.y, push.z);
