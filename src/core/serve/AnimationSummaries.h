@@ -16,6 +16,9 @@
 ///        that changed: their duration, annotation tracks, motion record, motion target and preload flag.
 /// @note  A cold projection parsed every animation's whole keyframe YAML, 40 s for 6,094 animations (2026-12-25 log); the
 ///        projection reads only these five fields (hky compile/AnimDataProjection.cpp).
+/// @warning When the projection (or the override pick in AnimationDataServer.cpp) reads another field of AnimationDef, add
+///        it to PutDef, GetDef and Keep and raise kVersion. Nothing fails to compile otherwise: a kept animation would
+///        silently give that field's default.
 
 namespace CB::core::serve {
 

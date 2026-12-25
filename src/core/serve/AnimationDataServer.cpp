@@ -190,6 +190,8 @@ namespace CB::core::serve {
         std::unordered_map<std::string, std::optional<hky::anim::AnimationDef>> anims;
         /// @note What the projection needs of an animation whose text is unchanged comes from the last launch's summaries
         ///       (AnimationSummaries): a cold start then parses only the animations that changed.
+        /// @warning A kept AnimationDef holds five fields alone (AnimationSummaries.h): reading another one here or in the
+        ///       projection means adding it there first.
         const fs::path     summariesPath = dataDir / discover::kConsolidatedCacheDir / discover::kAnimationSummariesFile;
         AnimationSummaries summaries;
         summaries.Load(summariesPath, resolve::CompileIdentity(dataDir));
