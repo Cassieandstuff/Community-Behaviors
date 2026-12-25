@@ -8,7 +8,7 @@
 namespace CB::feature::handik {
 
     namespace {
-        std::atomic<float> g_bend{ 0.2094395f };
+        std::atomic<float> g_bend{ kElbowBend };
     }
 
     float ElbowBend() { return g_bend.load(std::memory_order_relaxed); }

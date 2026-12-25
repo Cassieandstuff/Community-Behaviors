@@ -8,7 +8,8 @@ namespace CB::feature::handik {
 
     /// @brief Radians from straight; 12 degrees by default: plainly bent on a ledge or a dragon, the hand at most some 0.3 units short of a
     ///        hold at the arm's full length. 0 is the old straight arm. Any thread.
-    float ElbowBend();
+    inline constexpr float kElbowBend = 0.2094395f;
+    float                  ElbowBend();
     void  SetElbowBend(float radians);
 
 }  // namespace CB::feature::handik

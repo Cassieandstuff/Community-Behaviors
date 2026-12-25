@@ -412,7 +412,7 @@ namespace CB::feature::controller::config {
             ac |= ImGuiMCP::SliderFloat("The elbow swings no faster than (rad/s)", &a.arm.fast, 1.0f, 30.0f, "%.1f");
             ac |= ImGuiMCP::SliderAngle("The collarbone gives up to", &a.arm.collar, 0.0f, 40.0f, "%.0f deg");
             if (ac) handik::SetArms(a);
-            if (ImGuiMCP::Button("Reset hands")) hands::Set(hands::Tuning{}), handik::SetArms({});
+            if (ImGuiMCP::Button("Reset hands")) hands::Set(hands::Tuning{}), handik::SetArms({}), handik::SetElbowBend(handik::kElbowBend);
             if (ImGuiMCP::Button("Log the hands' values")) {
                 LOG_INFO("hands tuning: reach {:.0f} ahead, {:.0f} aside, keep {:.0f}, walk {:.0f}, least {:.2f}, swing {:.2f}, palm to a wall {:.2f}, "
                          "to a top {:.2f}, inset {:.1f}",

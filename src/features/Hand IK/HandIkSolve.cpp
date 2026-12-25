@@ -212,9 +212,9 @@ namespace CB::feature::handik {
             return least;
         }
 
-        /// @brief Reaches one arm's wrist `fraction` of the way to `targetWS`, its elbow keeping at least `least` of bend (SoftReach).
+        /// @brief Reaches one arm's wrist `fraction` of the way to `targetWS`.
         /// @return False when the data's bones are not a chain this pose holds.
-        bool SolveArm(Pose& pose, const ::hkbHandIkDriverInfo::Hand& arm, const ::hkQsTransform& wfm, ik::Vec3 targetWS, float fraction, float least)
+        bool SolveArm(Pose& pose, const ::hkbHandIkDriverInfo::Hand& arm, const ::hkQsTransform& wfm, ik::Vec3 targetWS, float fraction)
         {
             const ::hkInt16 s = arm.m_shoulderIndex, e = arm.m_elbowIndex, w = arm.m_wristIndex;
             if (!pose.Valid(s) || !pose.Valid(e) || !pose.Valid(w)) return false;
@@ -224,10 +224,9 @@ namespace CB::feature::handik {
             const ik::Vec3 targetMS  = ik::Rotate(ik::Conjugate(wr), targetWS - V(wfm.m_translation));
             const ik::Quat wristRot  = pose.Rotation(w);
             const ik::Vec3 handPoint = pose.Position(w) + ik::Rotate(wristRot, V(arm.m_handOffsetLS) * pose.Scale());
+            const ik::Vec3 goal      = pose.Position(w) + (targetMS - handPoint) * fraction;
+
             const std::array<ik::Vec3, 3> joints{ pose.Position(s), pose.Position(e), pose.Position(w) };
-            /// @note The whole target softened first, then `fraction` of the way to it: a straight animated arm isn't pulled in as it fades in.
-            const ik::Vec3 soft = SoftReach(joints[0], targetMS, ik::Length(joints[1] - joints[0]), ik::Length(handPoint - joints[1]), least);
-            const ik::Vec3 goal = pose.Position(w) + (soft - handPoint) * fraction;
 
             ik::Chain                     chain = ik::MakeChain(joints);
             const ik::Vec3                axis  = ik::Normalized(ik::Rotate(pose.Rotation(e), V(arm.m_elbowAxisLS)));
@@ -337,14 +336,13 @@ namespace CB::feature::handik {
             if (!info || !skeleton) return;
             LogOnce(info, *skeleton);
 
-            Pose        pose(*skeleton, output, wfm.m_scale.getQuad().m128_f32[0]);
-            const float least = LeastBend(character);
+            Pose pose(*skeleton, output, wfm.m_scale.getQuad().m128_f32[0]);
             for (int i = 0; i < kMaxHands && i < info->m_hands.getSize(); ++i) {
                 const HandState& h = entry.hands[i];
                 if (h.on <= 0.0f) continue;
                 const float fraction = hky::locomotion::ApplyBlendCurve(
                     static_cast<hky::locomotion::BlendCurve>(static_cast<::hkbBlendCurveUtils::BlendCurve>(info->m_fadeInOutCurve)), h.on);
-                SolveArm(pose, info->m_hands[i], wfm, h.request.targetWS, fraction, least);
+                SolveArm(pose, info->m_hands[i], wfm, h.request.targetWS, fraction);
             }
         }
 
