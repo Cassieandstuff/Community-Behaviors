@@ -8,6 +8,7 @@
 #include <core/debug/Settings.h>
 #include <hky/locomotion/HoldClimb.h>
 #include <hky/locomotion/SkinHolds.h>
+#include <hky/locomotion/SkinUnder.h>
 #include <platform/physics/GameGraph.h>
 #include <platform/physics/GameWorld.h>
 #include <platform/thread/Thread.h>
@@ -104,8 +105,14 @@ namespace CB::feature::controller::dragon {
         }
 
         /// @brief The holds of one dragon model, found once on a worker thread.
+        /// @brief What one model's mesh gives, found together so the two never come from different meshes: its holds, and the skin near each
+        ///        (moves' SkinUnder, by the holds' numbers; none when it failed, and she lies on the hold's own plane).
+        struct Body {
+            std::shared_ptr<const lc::SkinHolds> holds;
+            std::shared_ptr<const lc::SkinUnder> under;
+        };
         struct Model {
-            std::shared_future<std::shared_ptr<const lc::SkinHolds>> holds;
+            std::shared_future<Body> holds;
         };
 
         /// @brief The nearest dragon, as the game thread last saw it.
@@ -127,6 +134,7 @@ namespace CB::feature::controller::dragon {
             RE::ActorHandle                     dragon;
             RE::NiPointer<RE::NiAVObject>        root;
             std::shared_ptr<const lc::SkinHolds> holds;
+            std::shared_ptr<const lc::SkinUnder> under;   ///< the skin near `holds`' holds, by their numbers: swapped with them
             std::vector<RE::NiPointer<RE::NiAVObject>> bones;   ///< held, so one taken out of the tree is never read freed
             std::vector<hp::Transform>          pose, posePrev;
             double                              poseAt = -1.0, posePrevAt = -1.0;
@@ -401,25 +409,35 @@ namespace CB::feature::controller::dragon {
                     }
                 }
                 LOG_INFO("dragon: {} is {:.0f} away; its body '{}' is {} bytes", best->dragon.get() ? best->dragon.get()->GetDisplayFullName() : "?", best->distance, path, bytes.size());
-                auto holds = std::async(std::launch::async, [path, bytes = std::move(bytes)]() -> std::shared_ptr<const lc::SkinHolds> {
-                                           if (bytes.empty()) return nullptr;
+                auto holds = std::async(std::launch::async, [path, bytes = std::move(bytes)]() -> Body {
+                                           if (bytes.empty()) return {};
                                            try {
                                            lc::SkinMesh mesh;
                                            std::string  error;
                                            if (!lc::SkinMeshFromNif(bytes, mesh, &error)) {
                                                LOG_WARN("dragon: '{}' gave no skin: {}", path, error);
-                                               return nullptr;
+                                               return {};
                                            }
                                            auto holds = std::make_shared<lc::SkinHolds>(lc::FindSkinHolds(mesh));
                                            LOG_INFO("dragon: '{}': {} points, {} bones, {} holds; its points centre {:.0f} from their bones (a few hundred: the holds are off the body)", path,
                                                     mesh.points.size(), holds->bones.size(), holds->holds.size(), lc::SkinBoneSpread(mesh));
-                                           return holds;
+                                           Body body{ holds, nullptr };
+                                           try {
+                                               std::vector<lc::SkinSpot> spots;
+                                               spots.reserve(holds->holds.size());
+                                               for (const auto& h : holds->holds) spots.push_back({ h.bone, h.at, h.skin });
+                                               body.under = std::make_shared<const lc::SkinUnder>(
+                                                   lc::SkinSurface{ mesh.points, mesh.bones, mesh.weights, mesh.triangles, mesh.skinToBone }, spots);
+                                           } catch (const std::exception& e) {
+                                               LOG_WARN("dragon: '{}': no skin near its holds ({}): she lies on their own planes", path, e.what());
+                                           }
+                                           return body;
                                            } catch (const std::exception& e) {
                                                LOG_WARN("dragon: '{}' failed: {}", path, e.what());
                                            } catch (...) {
                                                LOG_WARN("dragon: '{}' failed", path);
                                            }
-                                           return nullptr;
+                                           return {};
                                        }).share();
                 std::scoped_lock lock(s.lock);
                 s.models[path].holds = std::move(holds);
@@ -442,7 +460,8 @@ namespace CB::feature::controller::dragon {
             if (!root || m == s.models.end() || !m->second.holds.valid() ||
                 m->second.holds.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
                 return false;
-            const auto holds = m->second.holds.get();
+            const Body& body  = m->second.holds.get();
+            const auto  holds = body.holds;
             if (!holds || holds->holds.empty()) return false;
             if (s.dragon == s.seen->dragon && s.root.get() == root && s.holds == holds) return true;
             if (s.root)
@@ -451,7 +470,7 @@ namespace CB::feature::controller::dragon {
                     old.reset();
                 });
             s.bones.clear();
-            s.dragon = s.seen->dragon, s.root.reset(root), s.holds = holds;
+            s.dragon = s.seen->dragon, s.root.reset(root), s.holds = holds, s.under = body.under;
             s.bones.assign(holds->bones.size(), RE::NiPointer<RE::NiAVObject>{});
             int missing = 0;
             for (std::size_t i = 0; i < holds->bones.size(); ++i)
@@ -861,7 +880,15 @@ namespace CB::feature::controller::dragon {
             return {};
         }
         ReadPose(s);
-        if (!s.climb) s.climb.emplace([&s](int id) { return HoldNow(s, id); });
+        /// @note The skin near a hold (moves' SkinUnder), led on by the hold's own lead: else she lies off it by the dragon's speed times a frame.
+        if (!s.climb)
+            s.climb.emplace([&s](int id) { return HoldNow(s, id); }, lc::HoldClimbTunables{}, [&s](int id, std::vector<hp::Vec3>& points) {
+                if (!s.under || !s.holds || id < 0 || id >= static_cast<int>(s.holds->holds.size()) || s.pose.empty()) return;
+                s.under->Near(id, s.pose, points);
+                hp::Vec3       v;
+                const hp::Vec3 led = Sub(Lead(s, id, s.frame, v).at, lc::PlaceSkinHold(s.holds->holds[id], s.pose).at);
+                for (hp::Vec3& p : points) p = Add(p, led);
+            });
 
         const hp::Vec3 feet{ hull.cx * k, hull.cy * k, hull.feetZ * k };
         /// @note Room for her hanging body under a hold (traversal's SkinRoom): one ray down kRoomUnder from it against the scenery, people
