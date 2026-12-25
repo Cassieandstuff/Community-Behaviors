@@ -237,6 +237,14 @@
       "help": "Every 30 s, log the frame time beside what the Advanced Controller did per frame: trajectory predictions and their time, floor rays and shape sweeps, and how many NPCs it manages. With Tracy, the same numbers plot every frame. Read at launch."
     },
     {
+      "id": "tools.dragon-crash",
+      "group": "Tools",
+      "kind": "tool",
+      "default": false,
+      "label": "dragon crash key",
+      "help": "The crash-landing try: the crash key ([Dragon] iCrashKey, U by default) asks the nearest flying dragon within 4000 for a crash landing on the navmesh 3000 ahead of it, and logs its flight and graph for 20 s ('dragon crash:'). Never Alduin, Paarthurnax, Odahviing, an essential, protected or scene dragon; no health is taken. Read at launch."
+    },
+    {
       "id": "tools.dragon-throw",
       "group": "Tools",
       "kind": "tool",
