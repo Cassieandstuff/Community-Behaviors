@@ -11,6 +11,8 @@
 ///        the item is put in her hand at the touch. It never goes straight into the inventory for that.
 /// @note  One hand at a time, turn about, while both are free: the one that took the last item brings it behind her hip as the other goes out. A hand
 ///        that holds something is left out of it. With both full she puts her weapons away first, and they stay away.
+/// @note  A move of her own (a climb, a vault) breaks the queue off too. Pressed on a move, an item waits for her feet; on a hold it is taken at once, as
+///        on a horse: there is no pickup to play, and both her hands are on it.
 /// @note  What is queued is not selected any more, by the game or by Better Third Person Selection.
 /// @note  Her own stick held one way breaks it off: what her hand is already at is taken, the rest stay where they are. Sprint runs her there.
 /// @note  The selection is the game's own crosshair target, so it is Better Third Person Selection's pick when that mod
@@ -29,7 +31,7 @@ namespace RE {
 namespace CB::feature::controller::itemreach {
 
     /// @brief Puts the hand reaching for an item, and one busy with what it took, over `hand`, CharHands' answer for the frame (0 the
-    ///        left): the item wins its hand from a rail. A hand doing neither is left as it is.
+    ///        left): the item wins its hand from a lean, and gives it up to a move or a hold (OffFeet). A hand doing neither is left as it is.
     /// @note  Any thread: what it reads is a copy Tick writes under a lock.
     void Hands(std::array<hky::locomotion::HandAnswer, 2>& hand);
 

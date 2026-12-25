@@ -3,6 +3,7 @@
 #include "features/Path/PathWalk.h"
 
 #include "features/Advanced Controller/CharComponents.h"
+#include "features/Advanced Controller/CharFooted.h"
 #include "features/Advanced Controller/CharGround.h"
 #include "features/Advanced Controller/CharMovementModel.h"
 #include "features/Advanced Controller/CharNodes.h"
@@ -107,7 +108,7 @@ namespace CB::feature::path::walk {
             ch::sprint::State toggle;
             lc::WayWalk::In   now;
             now.pushing = in.haveStick && !in.turnInPlace, now.stick = std::atan2(in.stickX, in.stickY);
-            now.footed  = !ch::rail::Keeps() && !ch::through::Busy() && !in.airborne;
+            now.footed  = !ch::OffFeet() && !in.airborne;
             now.feet    = { at.x, at.y, at.z }, now.facing = actor.GetAngleZ();
             now.speed   = move::Current(snap) ? std::hypot(snap.state.vx, snap.state.vy) : 0.0f;
             if (auto* const cc = actor.GetCharController()) {

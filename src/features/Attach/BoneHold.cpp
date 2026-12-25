@@ -38,8 +38,9 @@ namespace CB::feature::attach {
         };
         Hers& H()
         {
-            static Hers h;
-            return h;
+            /// @note Never destroyed: what it points to may not be let go of once the engine is down.
+            static Hers* const h = new Hers;
+            return *h;
         }
         /// @brief Whether there is a body to look at, for the frame: it asks every present.
         std::atomic<bool> g_follows{ false };

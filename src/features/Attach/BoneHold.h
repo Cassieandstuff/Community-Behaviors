@@ -14,7 +14,7 @@
 ///        the velocity that keeps her on the one she holds (hky::locomotion::MovingParts and AttachPin).
 /// @note  It moves nothing by itself and raises no event. Who runs her step asks Carried, moves her by `rides` + `closes`, turns her to `facing`,
 ///        and when it is lost lets her go with `leaves`.
-/// @note  Hers only, and one body at a time. Every call is under one lock, so any thread may make it but Follow, which looks the bones up.
+/// @note  Hers only, and one body at a time. Every call is under one lock, so any thread may make it but Follow and Unfollow: they let go of a body's 3D, which may be the last hold on it.
 /// @note  Game units, world space.
 
 namespace CB::feature::attach {
@@ -23,7 +23,7 @@ namespace CB::feature::attach {
     /// @return false: no 3D, or one of the bones isn't there (told in the log); nothing is watched then
     /// @note  As she comes near, not at the catch: a bone's velocity is known from its second frame on.
     bool Follow(RE::Actor& body, std::span<const std::string> bones);
-    /// @brief Watches nothing any more. Held on to it still, she loses it at the next step.
+    /// @brief Watches nothing any more. Main thread. Held on to it still, she loses it at the next step.
     void Unfollow();
     /// @brief The body watched, 0 for none.
     std::uint32_t Followed();
