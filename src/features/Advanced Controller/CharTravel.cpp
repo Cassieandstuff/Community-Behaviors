@@ -2,10 +2,12 @@
 
 #include "CharTravel.h"
 
+#include "CharCells.h"
+
 #include "CharGraph.h"
 #include "CharHands.h"
 #include "CharHang.h"
-#include "CharNodes.h"
+#include "CharNpcMoves.h"
 #include "CharRail.h"
 #include "features/Sequence/SequenceModifier.h"
 #include "features/Path/PathObject.h"
@@ -50,10 +52,6 @@ namespace CB::feature::controller::travel {
         constexpr double kOld = 6.0, kAgain = 0.6;
         /// @brief With no way they ask again after so long, and longer each time (seconds): someone may be in it, or she on the last place there is.
         constexpr double kNoWay = 0.8, kNoWayMost = 4.0, kLonger = 1.6;
-        /// @brief Both within this of her: what is known near her will do, and is quicker to go through than a town.
-        constexpr float  kClose = 1100.0f;
-        constexpr int    kLooks = 9000, kTownLooks = 40000;
-        constexpr float  kTownHaste = 1.6f;   ///< WayAsk::haste: over a whole town the very quickest is not worth as long again in looking
         constexpr RE::FormID kNazeem = 0x00013BBF;
         constexpr float  kElbow = 48.0f;      ///< in line on foot they stand this far behind one another
         /// @brief Times in a row with no way on from something narrow, and they come down again: someone else may do better there.
@@ -102,16 +100,20 @@ namespace CB::feature::controller::travel {
             std::string  name;
             /// @brief On a link of a way our router wrote into its path (8c-3, stage c): its leg is gone here, and its end told to its graph.
             bool         onLink = false;
+            bool         newMoves = false;        ///< ... and goes its moves on the player's parkour run (CharNpcMoves), not by the old hang clip
+            /// @brief A way of its own (Seek) with the new moves: the link its walk goes to, made on the parkour run once it is there.
+            std::optional<hky::nav::Link> nextLink;
+            std::atomic<float> lean{ 0.0f };      ///< Lean's last answer, for when the lock is busy
+            /// @brief Links begun on the new moves, counted: a way asked before the last began is not handed to it (the review).
+            std::uint32_t links = 0;
+            /// @brief The frames' time since its physics last stepped it (Steer adds, Step zeroes): a paused game counts nothing, where the
+            ///        wall clock runs on through a menu (the review).
+            float        sinceStep = 0.0f;
             bool         linkLost = false;        ///< ... and it came off the leg: the step failed
             std::uint32_t linkId = 0;
             ph::Vec3     linkEnd;                 ///< ... where it ends: landing elsewhere is a failed step
             int          steps = 0, stepsDone = 0;   ///< ... the steps sent to its graph, and those it has heard done
             std::size_t  stepAt = 0;              ///< ... the part of its way the steps were last counted at
-            /// @brief A climb by holds (LinkLeg::chain): the top it goes to, asked of the climb graph from its foot since `climbAt`; sent once found.
-            std::optional<ph::Vec3> climbTo;
-            ph::Vec3     climbFrom;               ///< ... its foot, where the way up is asked from and gone on foot to first
-            double       climbAt = 0.0;
-            bool         climbSent = false;
         };
         /// @brief The links of the ways our router wrote, by NPC, in order: each is taken when the NPC comes to its start.
         struct Legs {
@@ -202,9 +204,11 @@ namespace CB::feature::controller::travel {
             ph::Vec3                    goal;
             std::vector<lc::TravelPart> parts;
             bool                        all = false;   ///< it goes all the way
-            bool                        town = false, hanging = false;
+            bool                        hanging = false;
+            bool                        answered = false;   ///< our tiles held both ends: no parts is no way there, not unknown
             Why                         why = Why::On;
-            int                         looked = 0;
+            std::optional<hky::nav::Link> link;   ///< with the new moves: where its walk ends, the link to make on the parkour run
+            std::uint32_t                 links = 0;   ///< the traveller's Traveller::links as it asked
             float                       ms = 0.0f, seconds = 0.0f;
             std::string                 words;
         };
@@ -218,31 +222,84 @@ namespace CB::feature::controller::travel {
             return *d;
         }
 
-        /// @brief Whether travellers go by our own tiles and their links first (traversal-cell-build.md step 3e, stage 2), and by the node graph
-        ///        only where those have no way. DevBench's cb.feature "travel.ours".
-        std::atomic<bool> g_ours{ true };
-        [[maybe_unused]] const bool s_oursSwitch = platform::bench::AddSwitch(
-            "travel.ours", "NPCs on a way go by our own navmesh tiles and their links (leaps, climbs, drops) first, and by the node graph only where those find none.", g_ours);
-
-        /// @brief A way over our own tiles, as parts; none when they have no tile, no way all the way, or a link that cannot be made into parts.
-        std::optional<lc::PathParts> OurWay(const nodes::World& world, const lc::WayAsk& ask)
+        /// @brief What a traveller's parts are made with: one set, for its ways and for the cells' check of which links it can make (Follows).
+        lc::RouteAsk FollowRules()
         {
-            if (!g_ours.load(std::memory_order_relaxed) || !world.own || !ask.spot) return std::nullopt;
-            const hky::nav::PathResult path = world.own->FindPath(ask.feet, *ask.spot);
-            if (!path.complete || path.corners.size() < 2) return std::nullopt;
-            /// @note Complete is to the polygon the spot was put on, which may be a floor under it (a roof's foot, for a climb by holds
-            ///       asked here): a way counts only as far as it ends where a landing would.
+            lc::RouteAsk r;
+            r.launch = rail::Launch(), r.places = rail::Rules();
+            return r;
+        }
+
+        /// @brief A way over our own tiles: its parts, and whether it goes all the way or to the level below the spot.
+        struct OurFound {
+            lc::PathParts                 parts;
+            bool                          all = true;
+            std::optional<hky::nav::Link> link;   ///< with the new moves: the parts walk to its start, and it is made on the parkour run
+        };
+
+        /// @brief A way over our own tiles, as parts; none when they have no tile, no way all the way or to the level below, or a link that
+        ///        cannot be made into parts.
+        /// @note  The level below (D1c, a chase): where no way lands on the spot (she hangs on a wall, stands on what our tiles don't hold),
+        ///        the way goes to our floor under it, up to 400 down, when that brings them at least 64 nearer. There they wait, as near as
+        ///        our tiles get, and ask again as she moves.
+        std::optional<OurFound> OurWay(RE::FormID who, const std::shared_ptr<const hky::nav::NavWorld>& own, const lc::WayAsk& ask)
+        {
+            if (!own || !ask.spot) return std::nullopt;
+            /// @note A way by a link this traveller failed lately is none (LinkFailed, as the router's): else it goes back to the same link.
+            const auto failed = [&](const hky::nav::PathResult& path) {
+                return std::any_of(path.via.begin(), path.via.end(), [&](const auto& v) { return v && LinkFailed(who, v->id); });
+            };
+            /// @note With the new moves (CharNpcMoves) the way's parts walk only to its first link's start: the link is made on the parkour
+            ///       run there, and the way is asked again from where it lands.
+            const auto cut = [&](hky::nav::PathResult path, std::optional<hky::nav::Link>& link) {
+                if (!npcmoves::On()) return path;
+                for (std::size_t i = 0; i < path.via.size() && i + 1 < path.corners.size(); ++i) {
+                    if (!path.via[i]) continue;
+                    link = *path.via[i];
+                    if (i == 0) {
+                        path.corners = { ask.feet, link->from }, path.via = { std::nullopt, std::nullopt };
+                        path.on      = { path.on.empty() ? std::nullopt : path.on.front(), std::nullopt };
+                    } else {
+                        path.corners.resize(i + 1), path.via.resize(i + 1), path.on.resize(i + 1);
+                        path.via[i].reset();
+                    }
+                    break;
+                }
+                return path;
+            };
+            /// @note Complete is to the polygon the spot was put on, which may be a floor under it (a roof's foot): a way counts only as far
+            ///       as it ends where a landing would.
             constexpr float kAcross = 64.0f, kUpDown = 48.0f;
-            if (Level(path.corners.back(), *ask.spot) > kAcross || std::fabs(path.corners.back().z - ask.spot->z) > kUpDown) return std::nullopt;
-            lc::PathParts parts = lc::PartsOfPath(path, ask.rules, ask.run);
-            if (!parts.whole || parts.parts.empty()) return std::nullopt;
-            /// @note Along a narrow top (a beam, a railing) she is carried on its line, not left to the engine's follower (the user's, 2026-12-21).
-            parts.parts = lc::BeamsOf(std::move(parts.parts), world.field);
-            return parts;
+            const auto lands = [&](const hky::nav::PathResult& path, const ph::Vec3& at) {
+                return path.complete && path.corners.size() >= 2 && Level(path.corners.back(), at) <= kAcross && std::fabs(path.corners.back().z - at.z) <= kUpDown;
+            };
+            const auto partsOf = [&](const hky::nav::PathResult& path) -> std::optional<lc::PathParts> {
+                lc::PathParts parts = lc::PartsOfPath(path, ask.rules, ask.run, cells::StopsOf);
+                if (!parts.whole || parts.parts.empty()) return std::nullopt;
+                /// @note Along a narrow top (a beam, a railing) she is carried on its line, not left to the engine's follower (the user's, 2026-12-21).
+                parts.parts = lc::BeamsOf(std::move(parts.parts), cells::Fields());
+                return parts;
+            };
+            const ph::Vec3& spot = *ask.spot;
+            if (const hky::nav::PathResult path = own->FindPath(ask.feet, spot); lands(path, spot) && !failed(path)) {
+                std::optional<hky::nav::Link> link;
+                if (auto parts = partsOf(cut(path, link))) return OurFound{ std::move(*parts), true, link };
+            }
+            constexpr float kDown = 400.0f, kAround = 96.0f, kNearer = 64.0f;
+            const auto      below = own->Nearest({ spot.x, spot.y, spot.z - 150.0f }, { kAround, kAround, 250.0f });
+            if (!below || below->z > spot.z + kUpDown || below->z < spot.z - kDown) return std::nullopt;
+            const hky::nav::PathResult path = own->FindPath(ask.feet, *below);
+            if (!lands(path, *below) || failed(path)) return std::nullopt;
+            const auto off = [&](const ph::Vec3& p) { return std::hypot(p.x - spot.x, p.y - spot.y, p.z - spot.z); };
+            if (off(ask.feet) - off(path.corners.back()) < kNearer) return std::nullopt;
+            std::optional<hky::nav::Link> link;
+            if (auto parts = partsOf(cut(path, link))) return OurFound{ std::move(*parts), false, link };
+            return std::nullopt;
         }
 
         /// @note One worker, under the game's own threads: a way takes milliseconds, and everyone waits their turn.
-        Found Seek(RE::FormID who, std::shared_ptr<const nodes::World> world, lc::WayAsk ask, std::vector<ph::Vec3> taken, std::vector<lc::BusyPlace> busy, std::vector<ph::Vec3> stuck, Why why)
+        /// @note Our tiles only (D1c): where they have no way, none is found, and its AI goes on with the game's own pathing.
+        Found Seek(RE::FormID who, lc::WayAsk ask, std::vector<ph::Vec3> taken, std::vector<lc::BusyPlace> busy, std::vector<ph::Vec3> stuck, Why why, std::uint32_t links)
         {
             const HANDLE self = GetCurrentThread();
             const int    was  = GetThreadPriority(self);
@@ -250,26 +307,25 @@ namespace CB::feature::controller::travel {
             const ::CB::platform::profile::hitch::Busy hitchBusy("travel: route seek");
             const auto from = std::chrono::steady_clock::now();
             ask.rules.taken = &taken, ask.busy = &busy, ask.stuck = &stuck;
-            if (auto ours = OurWay(*world, ask)) {
+            const auto own = cells::RouteWorld(ask.feet, *ask.spot);
+            if (auto ours = OurWay(who, own, ask)) {
                 Found out;
-                out.who = who, out.goal = *ask.spot, out.all = true, out.town = ask.most == kTownLooks, out.hanging = ask.hanging, out.why = why;
+                out.who = who, out.goal = *ask.spot, out.all = ours->all, out.answered = true, out.hanging = ask.hanging, out.why = why, out.link = ours->link, out.links = links;
                 float length = 0.0f;
-                for (const lc::TravelPart& p : ours->parts) {
+                for (const lc::TravelPart& p : ours->parts.parts) {
                     for (std::size_t i = 1; i < p.line.size(); ++i) length += std::hypot(p.line[i].x - p.line[i - 1].x, p.line[i].y - p.line[i - 1].y);
                     const char* name = p.kind == lc::TravelPart::Kind::Walk ? "walk" : p.kind == lc::TravelPart::Kind::Leap ? (p.hangs ? "leap to hang" : "leap") : p.kind == lc::TravelPart::Kind::Climb ? "climb" : "drop";
                     out.words += std::format("{}{}", out.words.empty() ? "ours: " : ", ", name);
                 }
-                out.seconds = length / ask.walk + static_cast<float>(ours->leaps + ours->climbs + ours->drops);
-                out.parts   = std::move(ours->parts);
+                if (ours->link) out.words += std::format(", then our {} link {} on the new moves", hky::nav::Name(ours->link->kind), ours->link->id);
+                out.seconds = length / ask.walk + static_cast<float>(ours->parts.leaps + ours->parts.climbs + ours->parts.drops);
+                out.parts   = std::move(ours->parts.parts);
                 out.ms      = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - from).count();
                 SetThreadPriority(self, was);
                 return out;
             }
-            const lc::WayThere way = lc::FindWay(world->field, world->graph, ask);
-            Found              out;
-            out.who = who, out.goal = *ask.spot, out.all = way.found, out.seconds = way.seconds, out.looked = way.looked, out.town = ask.most == kTownLooks, out.hanging = ask.hanging, out.why = why;
-            if (way.found || way.nearer) out.parts = lc::PartsOf(world->graph, way, ask.rules);
-            for (const lc::RouteLeg& l : way.legs) out.words += std::format("{}{}", out.words.empty() ? "" : ", ", lc::Name(l));
+            Found out;
+            out.who = who, out.goal = *ask.spot, out.answered = own != nullptr, out.hanging = ask.hanging, out.why = why, out.links = links;
             out.ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - from).count();
             SetThreadPriority(self, was);
             return out;
@@ -300,18 +356,14 @@ namespace CB::feature::controller::travel {
                 std::unique_lock<std::mutex> held;
                 if (to != &t) held = std::unique_lock(to->lock);
                 to->asked = false;
+                /// @note Asked before a link's new moves began, or while they go on: not theirs any more (the review).
+                if (to->newMoves || f.links != to->links) return;
                 /// @note Not in the middle of a leap: what they are on then has its own end. And only from how they were when it was asked.
                 const bool idle   = !to->way.Going() || to->way.Waiting() || to->way.Parts()[to->way.At()].kind == lc::TravelPart::Kind::Walk;
                 const bool begins = idle && to->way.Airborne() == f.hanging;
                 const auto begin  = [&] {
                     if (f.why == Why::On && !f.hanging && !to->perch && !to->down && f.parts.front().kind == lc::TravelPart::Kind::Walk) to->home = to->feet;
-                    /// @note A climb by holds was asked from its foot (the link's start, as it was found from): on foot there first.
-                    if (to->climbTo && !to->climbSent && !f.parts.empty() && Level(to->feet, to->climbFrom) > 1.0f) {
-                        lc::TravelPart walk;
-                        walk.kind = lc::TravelPart::Kind::Walk, walk.line = { to->feet, to->climbFrom }, walk.end = to->climbFrom;
-                        f.parts.insert(f.parts.begin(), std::move(walk));
-                    }
-                    to->way.Begin(std::move(f.parts), f.hanging), to->goal = f.goal, to->foundAt = now, to->there = false, to->perch.reset();
+                    to->way.Begin(std::move(f.parts), f.hanging), to->goal = f.goal, to->foundAt = now, to->there = false, to->perch.reset(), to->nextLink = f.link;
                     to->askAt = now + kAgain, to->wait = kNoWay, to->waits = to->blocked = to->tried = to->gaveUp = false;
                 };
                 if (f.why == Why::Round) {
@@ -329,45 +381,39 @@ namespace CB::feature::controller::travel {
                 }
                 to->none = f.parts.empty() ? to->none + 1 : 0;
                 if (f.parts.empty()) {
-                    /// @brief Fewer than this and it never got off the spot: what is under it is not known, and its AI goes on with it.
-                    constexpr int kAny = 20;
-                    to->askAt = now + to->wait, to->wait = (std::min)(to->wait * kLonger, kNoWayMost), to->waits = f.looked > kAny;
+                    /// @note No way on tiles that hold both ends is as near as it gets; with either end off them, what is there is not known,
+                    ///       and its AI goes on with it.
+                    to->askAt = now + to->wait, to->wait = (std::min)(to->wait * kLonger, kNoWayMost), to->waits = f.answered;
                     /// @note Hanging there they let go, and it is the floor's from there.
                     if (f.why == Why::Else && idle && !to->way.Airborne() && OnPlace(to->way)) to->perch = to->feet;
                     if (f.why == Why::Else && idle) to->way.End(), to->gaveUp = to->blocked = to->tried = false;
                     if (to->down) to->down = false, to->none = 0;
                 } else if (begins) begin();
                 if (to->none < 2 && LogBudget())
-                    LOG_INFO("travel: {} ({:.0f} off) {} in {:.1f} ms, {} places of {} looked at{}", to->name, Level(to->feet, f.goal), f.words.empty() ? "finds no way" : f.all ? "has a way" : "gets nearer by a way",
-                             f.ms, f.looked, f.town ? "the town's" : "those near", f.words.empty() ? std::string() : std::format(", {:.0f} s: {}", f.seconds, f.words));
+                    LOG_INFO("travel: {} ({:.0f} off) {} in {:.1f} ms{}", to->name, Level(to->feet, f.goal),
+                             f.words.empty() ? (f.answered ? "finds no way on our tiles" : "is off our tiles") : f.all ? "has a way" : "goes to the level below, as near as our tiles get", f.ms,
+                             f.words.empty() ? std::string() : std::format(", {:.0f} s: {}", f.seconds, f.words));
                 return;
             }
             if (t.asked || now < t.askAt) return;
             const Why why = t.gaveUp ? Why::Else : t.way.Going() && t.blocked ? Why::Round : Why::On;
-            const auto* player = RE::PlayerCharacter::GetSingleton();
-            const auto  hers   = player ? player->GetPosition() : RE::NiPoint3{};
-            const auto  off    = [&](const ph::Vec3& p) { return std::hypot(p.x - hers.x, p.y - hers.y); };
-            const bool  town   = off(t.feet) > kClose || off(goal) > kClose;
-            const auto  world  = nodes::Known();
-            if (!world) return;
-            /// @note What is under them has not been read yet: it will be, or they are too far off.
-            if (!world->field.Known(lc::ColumnOf(t.feet.x), lc::ColumnOf(t.feet.y))) {
-                t.askAt = now + kAgain;
+            /// @note Our tiles don't hold both ends yet: they will once those cells are built, or they are too far off. Until then nothing of
+            ///       ours holds them waiting: their AI has them (the review).
+            if (!cells::RouteWorld(t.feet, goal)) {
+                t.askAt = now + kAgain, t.waits = false;
                 return;
             }
             lc::WayAsk ask;
-            ask.feet = t.climbTo && !t.climbSent ? t.climbFrom : t.feet, ask.hanging = t.way.Airborne(), ask.spot = goal, ask.closest = true, ask.most = town ? kTownLooks : kLooks, ask.walk = lc::TravelTunables{}.walk, ask.haste = town ? kTownHaste : 1.0f;
-            ask.rules.launch = rail::Launch(), ask.rules.places = rail::Rules();
+            ask.feet = t.feet, ask.hanging = t.way.Airborne(), ask.spot = goal, ask.walk = lc::TravelTunables{}.walk;
+            ask.rules = FollowRules();
             std::vector<ph::Vec3>      taken;
             std::vector<lc::BusyPlace> busy;
             People().Taken(who, taken, &busy, now);
-            /// @note What is narrow and hers is hers, as anyone's is (Her): they come to the next place to it.
-            if (rail::Riding()) ask.by = kThere - 10.0f;
             std::erase_if(t.stuck, [&](const auto& s) { return s.second <= now; });
             std::vector<ph::Vec3> stuck;
             for (const auto& [at, until] : t.stuck) stuck.push_back(at);
             t.asked = true;
-            d.job   = std::async(std::launch::async, Seek, who, world, std::move(ask), std::move(taken), std::move(busy), std::move(stuck), why);
+            d.job   = std::async(std::launch::async, Seek, who, std::move(ask), std::move(taken), std::move(busy), std::move(stuck), why, t.links);
         }
 
         bool Stepped(lc::TravelPart::Kind k) { return k != lc::TravelPart::Kind::Walk && k != lc::TravelPart::Kind::Beam; }
@@ -612,26 +658,25 @@ namespace CB::feature::controller::travel {
             auto*       data   = RE::TESDataHandler::GetSingleton();
             auto*       tes    = RE::TES::GetSingleton();
             auto*       base   = RE::TESForm::LookupByID<RE::TESNPC>(kNazeem);
-            const auto  world  = nodes::Known();
+            const auto  tiles  = cells::Tiles();
             auto*       own    = player ? player->GetParentCell() : nullptr;
-            if (!data || !tes || !base || !own || !world) {
-                LOG_WARN("travel: no Nazeems: {}", !base ? "his record is not there" : !world ? "nothing is known of the floor round her (is Parkour on?)" : "there is no cell");
+            if (!data || !tes || !base || !own || !tiles) {
+                LOG_WARN("travel: no Nazeems: {}", !base ? "his record is not there" : !tiles ? "no cell of ours is built round her" : "there is no cell");
                 return;
             }
             auto& sent = Sent();
             std::erase_if(sent, [](const RE::ObjectRefHandle& h) { const auto ref = h.get(); return !ref || ref->IsDeleted() || ref->IsDisabled(); });
             const RE::NiPoint3    at = player->GetPosition();
-            const lc::PlaceTunables rules = rail::Rules();
             int                   put = 0;
             std::vector<ph::Vec3> used;
             /// @note All round her, from a little way off outward; a golden angle's turn between one and the next.
             for (int i = 0; i < 400 && static_cast<int>(sent.size()) < count; ++i) {
                 const float a = 2.3999632f * static_cast<float>(i), r = 350.0f + 2.0f * static_cast<float>(i);
-                ph::Vec3    to{ at.x + r * std::sin(a), at.y + r * std::cos(a), at.z };
-                const auto  top = world->field.TopNear(lc::ColumnOf(to.x), lc::ColumnOf(to.y), to.z, 200.0f, 600.0f);
-                if (!top || !top->stands) continue;
-                to.z = top->top;
-                if (!world->field.Fits(to, 24.0f, rules.bodyHeight) || std::any_of(used.begin(), used.end(), [&](const ph::Vec3& u) { return Level(u, to) < 70.0f; })) continue;
+                /// @note On our navmesh's floor (the game's or ours), within 200 over or 600 under her: a place a person stands.
+                const auto on = tiles->Nearest({ at.x + r * std::sin(a), at.y + r * std::cos(a), at.z - 200.0f }, { 24.0f, 24.0f, 400.0f });
+                if (!on) continue;
+                const ph::Vec3 to = *on;
+                if (std::any_of(used.begin(), used.end(), [&](const ph::Vec3& u) { return Level(u, to) < 70.0f; })) continue;
                 const RE::NiPoint3 p{ to.x, to.y, to.z + 4.0f };
                 auto*              cell = own->IsInteriorCell() ? own : tes->GetCell(p);
                 if (!cell) continue;
@@ -681,24 +726,25 @@ namespace CB::feature::controller::travel {
         return std::format("{} on their way, {} of them off the ground; {} there; {} in line for a place; {} as near as they get", going, off, there, People().Waiting(Now()), waits);
     }
 
+    bool Follows(const hky::nav::Link& link, std::span<const hky::locomotion::LinkStop> stops) { return lc::FollowsLink(link, stops, FollowRules(), lc::WayAsk{}.run); }
+
     bool Steer(RE::Actor& npc, float dt, Drive& out)
     {
         if (!g_any.load(std::memory_order_acquire)) return false;
         const bool   wants = Wants(npc);
         Traveller*   known = Known(npc.GetFormID());
-        /// @note A link of a way our router wrote: its start within reach, it is taken out, and its leg is gone here.
+        /// @note A link of a way our router wrote: its start within reach, it is looked at here, and taken out below once the traveller is
+        ///       free for it (else a way written meanwhile could land behind it: the review).
         const RE::NiPoint3     here = npc.GetPosition();
         std::optional<LinkLeg> leg;
-        if (!wants) {
+        /// @note Not while a link's new moves go on: the next leg waits for them (the review).
+        if (!wants && !npcmoves::Moving(npc.GetFormID())) {
             constexpr float  kReach = 64.0f, kUp = 96.0f;
             Legs&            legs = L();
             std::scoped_lock held(legs.lock);
             if (const auto it = legs.of.find(npc.GetFormID()); it != legs.of.end() && !it->second.empty()) {
                 const LinkLeg& next = it->second.front();
-                if (std::hypot(next.from.x - here.x, next.from.y - here.y) < kReach && std::fabs(next.from.z - here.z) < kUp) {
-                    leg = next;
-                    it->second.erase(it->second.begin());
-                }
+                if (std::hypot(next.from.x - here.x, next.from.y - here.y) < kReach && std::fabs(next.from.z - here.z) < kUp) leg = next;
             }
         }
         if (!wants && !known && !leg) return false;
@@ -709,7 +755,19 @@ namespace CB::feature::controller::travel {
         const double     now = Now();
         if (t.name.empty()) t.name = npc.GetName();
         const RE::NiPoint3 p = here;
-        if (leg && !t.way.Going() && !t.climbTo) {
+        t.sinceStep += dt;
+        /// @note The last link not judged yet (its moves just ended), or still on a way: the leg stays in its list for a later frame, so a
+        ///       failed link is shunned first. Free for it, it is taken out, if it is still the first.
+        if (leg && (t.onLink || t.newMoves || t.way.Going())) leg.reset();
+        if (leg) {
+            Legs&            legs = L();
+            std::scoped_lock held(legs.lock);
+            const auto       it   = legs.of.find(npc.GetFormID());
+            const bool       same = it != legs.of.end() && !it->second.empty() && it->second.front().id == leg->id && it->second.front().from == leg->from;
+            if (same) it->second.erase(it->second.begin());
+            else leg.reset();
+        }
+        if (leg && !t.way.Going()) {
             t.onLink = true, t.linkLost = false, t.linkId = leg->id, t.linkEnd = leg->to, t.steps = t.stepsDone = 0;
             t.feet = { p.x, p.y, p.z };
             if (!leg->beam.empty()) {
@@ -719,23 +777,22 @@ namespace CB::feature::controller::travel {
                 along.kind = lc::TravelPart::Kind::Beam, along.line = leg->beam, along.end = leg->beam.back();
                 t.way.Begin({ std::move(on), std::move(along) }), t.goal = leg->to, t.foundAt = now, t.there = false, t.perch.reset();
                 if (LogBudget()) LOG_INFO("travel: {} goes along a narrow top, {} point(s), to ({:.0f}, {:.0f}, {:.0f})", t.name, leg->beam.size(), leg->to.x, leg->to.y, leg->to.z);
-            } else if (leg->chain) {
-                /// @note Up by holds: the way up is the climb graph's, asked from where it stands (Serve), and it waits at the foot meanwhile.
-                t.climbTo = leg->to, t.climbFrom = leg->from, t.climbAt = now, t.climbSent = false, t.askAt = now;
-                if (LogBudget())
-                    LOG_INFO("travel: {} is at the foot of our climb {} ({:.0f} up to ({:.0f}, {:.0f}, {:.0f})) and asks the way up by holds", t.name, leg->id,
-                             leg->to.z - leg->from.z, leg->to.x, leg->to.y, leg->to.z);
             } else {
                 hky::nav::PathResult path;
                 hky::nav::Link       link;
-                link.kind = leg->kind, link.id = leg->id, link.from = leg->from, link.to = leg->to;
+                link.kind = leg->kind, link.id = leg->id, link.from = leg->from, link.to = leg->to, link.source = leg->source;
+                if (npcmoves::On() && npcmoves::Begin(npc, link)) {
+                    ++t.links;
+                    t.newMoves = true, t.goal = leg->to, t.foundAt = now, t.there = false, t.perch.reset(), t.step = {}, t.step.heading = npc.GetAngleZ();
+                    t.seen = now;
+                    out    = { t.step.heading, 0.0f, t.step.heading };
+                    return true;
+                }
                 /// @note From where it stands, on foot to the link's start first: a leap left from up to kReach off would fly another
                 ///       arc than the one its clearance was found for (the follower sim: through the edge it climbs onto).
                 path.corners = { ph::Vec3{ p.x, p.y, p.z }, leg->from, leg->to }, path.via = { std::nullopt, link, std::nullopt };
                 path.on = { std::nullopt, std::nullopt, std::nullopt }, path.complete = true;
-                lc::RouteAsk rules;
-                rules.launch = rail::Launch(), rules.places = rail::Rules();
-                lc::PathParts parts = lc::PartsOfPath(path, rules);
+                lc::PathParts parts = lc::PartsOfPath(path, FollowRules(), lc::WayAsk{}.run, cells::StopsOf);
                 if (!parts.whole || parts.parts.empty()) {
                     t.onLink = false;
                     if (LogBudget()) LOG_INFO("travel: {} cannot take our {} link from ({:.0f}, {:.0f}, {:.0f}): no leg for it", t.name, hky::nav::Name(leg->kind), leg->from.x, leg->from.y, leg->from.z);
@@ -748,35 +805,38 @@ namespace CB::feature::controller::travel {
                 }
             }
         }
-        if (t.climbTo && !t.climbSent) {
-            constexpr double kClimbWaits = 6.0;
-            if (t.way.Going()) {
-                t.climbSent = true;
-                SendSteps(npc, t);
-                if (LogBudget()) LOG_INFO("travel: {} climbs by {} move(s), in {:.1f} s asked", t.name, t.steps, now - t.climbAt);
-            } else if (now - t.climbAt > kClimbWaits) {
-                t.linkLost = true, t.climbTo.reset();
-                if (LogBudget()) LOG_INFO("travel: {} finds no way up by holds now, from ({:.0f}, {:.0f}, {:.0f})", t.name, p.x, p.y, p.z);
-            } else {
-                t.seen = now, t.feet = { p.x, p.y, p.z };
-                Serve(npc.GetFormID(), t, *t.climbTo, now);
-                Pose(npc, t, *clip, dt);
-                out = { 0.0f, 0.0f, std::atan2(t.climbTo->x - p.x, t.climbTo->y - p.y) };
-                return true;
+        /// @note Its own way's walk has come to the link it goes to (Seek, with the new moves): that link is made on the parkour run now.
+        if (t.nextLink && !t.newMoves && !t.way.Going()) {
+            const hky::nav::Link link = *t.nextLink;
+            t.nextLink.reset();
+            constexpr float kReach = 64.0f, kUp = 96.0f;
+            if (std::hypot(link.from.x - p.x, link.from.y - p.y) < kReach && std::fabs(link.from.z - p.z) < kUp && npcmoves::Begin(npc, link)) {
+                t.onLink = true, t.linkLost = false, t.linkId = link.id, t.linkEnd = link.to, t.steps = t.stepsDone = 0, t.newMoves = true, ++t.links;
+                t.feet = { p.x, p.y, p.z }, t.goal = link.to, t.foundAt = now, t.there = false, t.perch.reset(), t.step = {}, t.step.heading = npc.GetAngleZ();
             }
+        }
+        /// @note On a link's new moves its physics step moves it, and the frame only holds the AI off: while its body is stepped.
+        if (t.newMoves && t.sinceStep > 0.5f && now - t.foundAt > 0.5) {
+            npcmoves::Abort(npc);
+            t.newMoves = false, t.linkLost = true;
+        }
+        if (t.newMoves) {
+            t.seen = now, t.feet = { p.x, p.y, p.z };
+            out    = { t.step.heading, 0.0f, t.step.heading };
+            return true;
         }
         if (t.onLink) CountSteps(npc.GetFormID(), t);
         /// @note The link gone (or given up): its graph hears its steps are done, on the game's thread, and the engine's follower has it back.
         if (t.onLink && !t.way.Going()) {
             t.onLink            = false;
             Unhold(npc.GetFormID());
-            t.climbTo.reset();
             const RE::FormID id = npc.GetFormID();
             /// @note Landing elsewhere than its end is as much a failed step as coming off the leg.
             constexpr float kLanded = 64.0f, kLandedUp = 48.0f;
             if (Level(ph::Vec3{ p.x, p.y, p.z }, t.linkEnd) > kLanded || std::fabs(p.z - t.linkEnd.z) > kLandedUp) t.linkLost = true;
             /// @note A failed step leaves that link out of its ways a while: else the engine asks again, gets the same way, and it comes
-            ///       back to the same link (a guard in Riften, 82 times).
+            ///       back to the same link (a guard in Riften, 82 times). New moves told their own graph already: no step events then.
+            const bool told = t.steps == 0 && t.stepsDone == 0;
             if (t.linkLost) {
                 Legs&            legs = L();
                 std::scoped_lock held(legs.lock);
@@ -784,15 +844,15 @@ namespace CB::feature::controller::travel {
                 std::erase_if(mine, [&](const auto& f) { return f.second <= now; });
                 mine.push_back({ t.linkId, now + kLinkShunned });
                 legs.of.erase(id);
-                Tell(id, "TR_StepFailed", t.steps > t.stepsDone ? 1 : 0);
-            } else Tell(id, "TR_StepDone", t.steps - t.stepsDone);
+                if (!told) Tell(id, "TR_StepFailed", t.steps > t.stepsDone ? 1 : 0);
+            } else if (!told) Tell(id, "TR_StepDone", t.steps - t.stepsDone);
         }
         if (now - t.seen > 1.0) t.feet = { p.x, p.y, p.z };
         t.seen = now, t.wanted = wants;
         if (t.perch && Level(t.feet, *t.perch) > kLeaves) t.perch.reset();
         /// @note Its physics is not run any more (out of sight, knocked down, another state): what the last step said is not so now.
         constexpr double kStill = 0.5;
-        if (t.way.Going() && now - t.steppedAt > kStill && now - t.foundAt > kStill) {
+        if (t.way.Going() && t.sinceStep > kStill && now - t.foundAt > kStill) {
             if (LogBudget()) LOG_INFO("travel: {}'s body is not moved any more at ({:.0f}, {:.0f}, {:.0f}), so its way is dropped", t.name, p.x, p.y, p.z);
             t.way.End(), t.perch.reset(), t.askAt = now + kNoWayMost, t.feet = { p.x, p.y, p.z };
             t.blocked = t.tried = t.gaveUp = false;
@@ -857,10 +917,31 @@ namespace CB::feature::controller::travel {
         const auto actor = ManagedActor(ctrl);
         Traveller* t     = actor ? Known(actor->GetFormID()) : nullptr;
         const auto* clip = hang::Clip();
-        if (!t || !clip) return false;
+        if (!t) return false;
         const RE::FormID      self = actor->GetFormID();
         std::unique_lock      lock(t->lock);
-        t->feet = { hull.cx * k, hull.cy * k, hull.feetZ * k }, t->steppedAt = Now(), t->stepDt = dt;
+        const ph::Vec3        was = t->feet;
+        t->feet = { hull.cx * k, hull.cy * k, hull.feetZ * k }, t->steppedAt = Now(), t->stepDt = dt, t->sinceStep = 0.0f;
+        const ph::Vec3 velocity{ (t->feet.x - was.x) / (std::max)(dt, 1.0e-4f), (t->feet.y - was.y) / (std::max)(dt, 1.0e-4f), (t->feet.z - was.z) / (std::max)(dt, 1.0e-4f) };
+        /// @note Flag 8 is kSupport: something under its feet holds it.
+        const bool grounded = ctrl.IsFlagSet(8);
+        /// @note After its moves the run tells its graph a while more (CharNpcMoves), the body its own.
+        if (!t->newMoves && npcmoves::Running(self)) npcmoves::Step(*actor, t->feet, velocity, grounded, dt);
+        /// @note A link's new moves (CharNpcMoves): the run has the body, or lets it go on its own, until the moves are made or given up.
+        if (t->newMoves) {
+            const npcmoves::Motion m = npcmoves::Step(*actor, t->feet, velocity, grounded, dt);
+            t->step.heading          = m.heading;
+            using Do                 = npcmoves::Motion::Do;
+            if (m.does == Do::Done || m.does == Do::Failed) {
+                t->newMoves = false, t->linkLost = m.does == Do::Failed;
+                return false;
+            }
+            if (m.does == Do::Own) return false;
+            out = {}, out.does = m.does == Do::Carry ? lc::TravelStep::Do::Carry : lc::TravelStep::Do::Wait, out.velocity = m.velocity, out.air = m.air;
+            out.heading = m.heading, out.facing = m.heading, t->step = out;
+            return true;
+        }
+        if (!clip) return false;
         Says(self, *t);
         if (!t->way.Going()) {
             /// @note Where a way ended on something narrow the floor's rays may miss it, and there they stay put.
@@ -929,8 +1010,13 @@ namespace CB::feature::controller::travel {
         if (!actor || !g_any.load(std::memory_order_acquire)) return 0.0f;
         Traveller* t = Known(actor->GetFormID());
         if (!t) return 0.0f;
-        std::scoped_lock lock(t->lock);
-        return t->way.Going() && t->step.does != lc::TravelStep::Do::Walk ? t->step.lean : 0.0f;
+        /// @note Never waited for: the graph's update asks this holding the graph manager's lock, and a traveller's lock may be held
+        ///       by one asking the graph (the review: a freeze). Busy, the last answer stands.
+        std::unique_lock lock(t->lock, std::try_to_lock);
+        if (!lock) return t->lean.load(std::memory_order_relaxed);
+        const float lean = t->way.Going() && t->step.does != lc::TravelStep::Do::Walk ? t->step.lean : 0.0f;
+        t->lean.store(lean, std::memory_order_relaxed);
+        return lean;
     }
 
     bool Going(const RE::Actor* actor)
@@ -940,7 +1026,7 @@ namespace CB::feature::controller::travel {
         if (!t) return false;
         std::scoped_lock lock(t->lock);
         /// @note Once nobody is wanted up there any more the engine may fetch them down.
-        return (t->way.Going() || (t->climbTo && !t->climbSent) || (t->wanted && (t->perch || t->there || t->waits))) && Now() - t->seen < 1.0;
+        return (t->way.Going() || t->newMoves || (t->wanted && (t->perch || t->there || t->waits))) && Now() - t->seen < 1.0;
     }
 
     namespace {
