@@ -469,6 +469,8 @@ namespace CB::feature::controller::dragon {
             }
         }
 
+        /// @note Near a dragon but not on it, and not just off it: the climb isn't asked, so nothing reaches her graph, hands or body.
+        if (!s.on && !tail) return {};
         const lc::HoldClimbOut o = s.climb->Update(a);
         s.hold = o.on, s.tilt = o.tilt, s.hands = o.hands, s.heading = o.heading;
         Tell(o.graph);
