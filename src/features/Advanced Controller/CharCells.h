@@ -37,6 +37,10 @@ namespace CB::feature::controller::cells {
     /// @brief The published builds whose cell, grown by `radius`, holds `at` (game units), the one `at` is in first; an interior: just it.
     ///        Any thread: a lookup under CharCells' lock, never a wait for a build.
     std::vector<std::shared_ptr<const hky::locomotion::NavCellBuild>> BuiltNear(const hky::physics::Vec3& at, float radius);
+    /// @brief The navmesh to walk on at `at`, on foot: indoors the interior's own (the game's, made when it attached), outdoors our tiles
+    ///        (the game's floor from the attach, our layer once built). Null where none is yet. Any thread: a pointer copied under the
+    ///        shelf's lock; hold it for as long as it is read.
+    std::shared_ptr<const hky::nav::NavWorld> FloorAt(const hky::physics::Vec3& at);
     /// @brief Our tiles, from the cell field and the links of potentials (D1a); null before the first cell attaches.
     std::shared_ptr<const hky::nav::NavWorld> Tiles();
     /// @brief What answered later (a bake read, a cell's land) is in: the cells waiting are asked again now, not after their retry.

@@ -193,6 +193,9 @@ namespace CB::feature::controller::cells {
             /// @brief Made once in Make and never changed: read here so a traveller's step never takes State's lock for them.
             std::shared_ptr<hn::NavWorld>                                       tiles;
             lc::NavCells*                                                       cells = nullptr;
+            /// @brief The interior she is in: its own navmesh (the game's, no layer of ours), made on the pool once it attaches.
+            RE::FormID                                                          indoorCell = 0;
+            std::shared_ptr<const hn::NavWorld>                                 indoor;
         };
         Shelf& Sh()
         {
@@ -342,6 +345,23 @@ namespace CB::feature::controller::cells {
                             tiles->AddCell(source, &r);
                         });
                     }
+                /// @note An interior's own navmesh, for walking on foot indoors (her walk to an item): copied here, made on the pool, kept
+                ///       while the interior stays attached.
+                if (cell.interior)
+                    if (auto* form = RE::TESForm::LookupByID<RE::TESObjectCELL>(cell.cell)) {
+                        hn::CellSource source = NavmeshesOf(*form);
+                        s.pool->Submit([id = cell.cell, key, source = std::move(source)] {
+                            auto           nav = std::make_shared<hn::NavWorld>(hn::WorldDesc{ .interior = true });
+                            hn::TileReport r;
+                            const bool     made = nav->AddCell(source, &r);
+                            std::shared_ptr<const hn::NavWorld> old;
+                            {
+                                std::lock_guard lock(Sh().lock);
+                                if (made && Sh().formOf.count(key)) old = std::exchange(Sh().indoor, std::move(nav)), Sh().indoorCell = id;
+                            }
+                            if (!made) LOG_INFO("nav cells: interior {:08X}'s navmesh made no tile ({}): her walks there go straight", id, r.error);
+                        });
+                    }
                 if (const auto* player = RE::PlayerCharacter::GetSingleton()) {
                     const RE::NiPoint3 p = player->GetPosition();
                     s.cells->Focus({ p.x, p.y, p.z });
@@ -361,12 +381,15 @@ namespace CB::feature::controller::cells {
                 if (it == s.keyOf.end() || !s.cells) return;
                 {
                     std::shared_ptr<const lc::NavCellBuild> gone;
+                    std::shared_ptr<const hn::NavWorld>     indoor;
                     {
                         std::lock_guard lock(Sh().lock);
                         Sh().formOf.erase(it->second);
+                        if (Sh().indoorCell == cell.cell) indoor = std::move(Sh().indoor), Sh().indoorCell = 0;
                         if (const auto b = Sh().built.find(cell.cell); b != Sh().built.end()) gone = std::move(b->second), Sh().built.erase(b);
                     }
                     if (gone) s.pool->Submit([gone = std::move(gone)]() mutable { gone.reset(); });
+                    if (indoor) s.pool->Submit([indoor = std::move(indoor)]() mutable { indoor.reset(); });
                 }
                 s.cells->Detach(it->second);
                 if (!it->second.interior) s.tiles->RemoveCell(it->second.x, it->second.y);
@@ -526,6 +549,16 @@ namespace CB::feature::controller::cells {
             if (const auto b = sh.built.find(cell); b != sh.built.end() && b->second) out.push_back(b->second);
         }
         return out;
+    }
+
+    std::shared_ptr<const hn::NavWorld> FloorAt(const ph::Vec3& at)
+    {
+        const RE::FormID cell = world::CellAt(at);
+        std::lock_guard  lock(Sh().lock);
+        if (cell && cell == Sh().indoorCell) return Sh().indoor;
+        for (const auto& [key, form] : Sh().formOf)
+            if (form == cell) return key.interior ? nullptr : Sh().tiles;
+        return nullptr;
     }
 
     std::shared_ptr<const hn::NavWorld> Tiles()
