@@ -136,6 +136,7 @@ namespace CB::feature::controller::dragon {
             bool                         on = false;       ///< she is on it, or on her way to it
             double                       freedAt = -1.0e9; ///< `clock` when she was last off it
             int                          hold = -1;        ///< the climb's `on`
+            int                          target = -1;      ///< the hold the last order went to (Put, Catch, Fly, Go): the log's while she gets there
             /// @brief What the frame and the graph read of the climb, under their own lock: the graph's update reads them every frame.
             std::mutex                   shownLock;
             bool                         shownOn = false;   ///< she is on, or in the tail
@@ -680,6 +681,7 @@ namespace CB::feature::controller::dragon {
 
         /// @note Near a dragon but not on it, and not just off it: the climb isn't asked, so nothing reaches her graph, hands or body.
         if (!s.on && !tail) return {};
+        if (a.order != lc::ClimbOrder::None && a.order != lc::ClimbOrder::LetGo) s.target = a.to;
         const lc::HoldClimbOut o = s.climb->Update(a);
         s.hold = o.on;
         Show(s, o, s.on || tail);
@@ -747,14 +749,17 @@ namespace CB::feature::controller::dragon {
         }
         if (const double now = Now(); now - s.loggedAt >= 0.1 && s.lines < 3000) {
             s.loggedAt = now, ++s.lines;
-            const auto  h     = HoldNow(s, o.on);
+            const auto  stage = s.climb->Stage();
+            /// @note Flying or catching she has no hold yet (`on` is -1): the one she goes to is shown.
+            const int   shown = stage == lc::ClimbStage::Flying || stage == lc::ClimbStage::Catching ? s.target : o.on;
+            const auto  h     = HoldNow(s, shown);
             const auto  actor = s.dragon.get();
             LOG_INFO("dragon: {} hold {} '{}' at ({:.0f}, {:.0f}, {:.0f}) skin z {:.2f}, {:.0f}/s, led {:.3f} s; feet ({:.0f}, {:.0f}, {:.0f}) want ({:.0f}, {:.0f}, {:.0f}), "
                      "{:.0f} off; her v ({:.0f}, {:.0f}, {:.0f}), heading {:.2f}; hands {:.2f} {:.2f}; the dragon {:.0f} from her",
                      s.climb->Stage() == lc::ClimbStage::Moving ? "moving from" : s.climb->Stage() == lc::ClimbStage::Catching ? "catching"
                      : s.climb->Stage() == lc::ClimbStage::Flying                                                     ? "flying to"
-                                                                                                                       : "on", o.on,
-                     o.on >= 0 ? s.holds->bones[s.holds->holds[o.on].bone] : std::string("-"), h ? h->at.x : 0.0f, h ? h->at.y : 0.0f, h ? h->at.z : 0.0f,
+                                                                                                                       : "on", shown,
+                     shown >= 0 && shown < static_cast<int>(s.holds->holds.size()) ? s.holds->bones[s.holds->holds[shown].bone] : std::string("-"), h ? h->at.x : 0.0f, h ? h->at.y : 0.0f, h ? h->at.z : 0.0f,
                      h ? h->skin.z : 0.0f, h ? Len(h->velocity) : 0.0f, s.frame, feet.x, feet.y, feet.z, o.feet.x, o.feet.y, o.feet.z, Len(Sub(o.feet, feet)),
                      out.velocity.x, out.velocity.y, out.velocity.z, o.heading, o.hands[0].weight, o.hands[1].weight,
                      actor ? actor->GetPosition().GetDistance({ feet.x, feet.y, feet.z }) : -1.0f);
