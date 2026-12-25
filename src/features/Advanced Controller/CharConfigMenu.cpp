@@ -27,6 +27,7 @@
 #include <features/Advanced Input/History.h>
 #include <features/Advanced Input/Timeline.h>
 #include "features/Hand IK/HandIk.h"
+#include "features/Hand IK/HandIkBend.h"
 #include <features/Camera/CameraLock.h>
 #include <features/Camera/CameraRules.h>
 #include <features/Camera/CameraTracks.h>
@@ -399,6 +400,10 @@ namespace CB::feature::controller::config {
             ch |= ImGuiMCP::SliderFloat("... and to a top", &t.topOn, 0.0f, 1.0f, "%.2f");
             ch |= ImGuiMCP::SliderFloat("Hold back from the lip", &t.inset, -10.0f, 20.0f, "%.1f");
             if (ch) hands::Set(t);
+            if (float bend = handik::ElbowBend(); ImGuiMCP::SliderAngle("A holding elbow keeps a bend of", &bend, 0.0f, 30.0f, "%.0f deg")) {
+                handik::SetElbowBend(bend);
+                LOG_INFO("hands tuning: a holding elbow keeps {:.0f} deg", bend * 57.29578f);
+            }
             handik::ArmTuning a  = handik::Arms();
             bool              ac = false;
             ac |= ImGuiMCP::Checkbox("Arms go round her body", &a.on);
@@ -406,15 +411,14 @@ namespace CB::feature::controller::config {
             ac |= ImGuiMCP::SliderFloat("Room for the arm's own thickness", &a.arm.thick, 0.0f, 10.0f, "%.1f");
             ac |= ImGuiMCP::SliderFloat("The elbow swings no faster than (rad/s)", &a.arm.fast, 1.0f, 30.0f, "%.1f");
             ac |= ImGuiMCP::SliderAngle("The collarbone gives up to", &a.arm.collar, 0.0f, 40.0f, "%.0f deg");
-            ac |= ImGuiMCP::SliderAngle("A holding elbow keeps a bend of", &a.leastBend, 0.0f, 30.0f, "%.0f deg");
             if (ac) handik::SetArms(a);
             if (ImGuiMCP::Button("Reset hands")) hands::Set(hands::Tuning{}), handik::SetArms({});
             if (ImGuiMCP::Button("Log the hands' values")) {
                 LOG_INFO("hands tuning: reach {:.0f} ahead, {:.0f} aside, keep {:.0f}, walk {:.0f}, least {:.2f}, swing {:.2f}, palm to a wall {:.2f}, "
                          "to a top {:.2f}, inset {:.1f}",
                          t.solver.grab, t.solver.grabSide, t.solver.keep, t.solver.walk, t.solver.least, t.solver.swing, t.faceOn, t.topOn, t.inset);
-                LOG_INFO("arms tuning: {}, body {:.2f}, thick {:.1f}, fast {:.1f}, collarbone {:.2f}, least elbow bend {:.0f} deg", a.on ? "on" : "off", a.body,
-                         a.arm.thick, a.arm.fast, a.arm.collar, a.leastBend * 57.29578f);
+                LOG_INFO("arms tuning: {}, body {:.2f}, thick {:.1f}, fast {:.1f}, collarbone {:.2f}", a.on ? "on" : "off", a.body, a.arm.thick, a.arm.fast,
+                         a.arm.collar);
             }
             ImGuiMCP::TextDisabled("Tops come from the affordance ring, walls from a few rays out of each shoulder. Needs Advanced Locomotion.");
         }

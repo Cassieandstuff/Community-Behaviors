@@ -42,10 +42,6 @@ namespace CB::feature::handik {
     struct ArmTuning {
         bool  on   = true;
         float body = 1.0f;   ///< her body's size, against her own ragdoll's: more for heavy armour
-        /// @brief The least bend an elbow keeps while its hand holds something, radians from straight (the user: climbers keep a little
-        ///        bend, and it reads as effort). 12 degrees: plainly bent on a ledge or a dragon, and the hand comes up at most some 1.5
-        ///        units short of a hold at full stretch, within the palm's own thickness.
-        float leastBend = 0.2094395f;
         hky::locomotion::ArmTunables arm;
     };
     ArmTuning Arms();

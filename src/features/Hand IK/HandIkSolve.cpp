@@ -1,6 +1,7 @@
 #include "PCH.h"
 
 #include "features/Hand IK/HandIk.h"
+#include "features/Hand IK/HandIkBend.h"
 
 #include "core/debug/Settings.h"
 
@@ -205,7 +206,7 @@ namespace CB::feature::handik {
         /// @brief The least bend for `character` now: the setting's, the player's less by her clip's HandIkStraight.
         float LeastBend(const ::hkbCharacter* character)
         {
-            float least = Arms().leastBend;
+            float least = ElbowBend();
             if (const RE::Actor* actor = platform::game::ActorOf(character); actor && actor->IsPlayerRef())
                 if (const auto straight = platform::anim::PlayerFloat(kStraightSlot)) least *= 1.0f - std::clamp(*straight, 0.0f, 1.0f);
             return least;
@@ -254,6 +255,40 @@ namespace CB::feature::handik {
             pose.SetModelRotation(w, wristRot);
             pose.Update();
             return true;
+        }
+
+        /// @brief The engine driver's hands (hkbHandIkControlsModifier's non-blendable tracks, world space) brought within a reach that keeps
+        ///        the elbow bent (SoftReach, LeastBend): after the collarbone has turned, which moves the shoulder. The driver aims the palm,
+        ///        so the forearm's length runs to it (handOffsetLS). Her data lets the elbow go to 180 degrees.
+        void SoftenTargets(const ::hkbCharacter& character, ::hkbGeneratorOutput& output)
+        {
+            const ::hkbCharacterSetup*   setup    = character.m_setup.val();
+            const ::hkbCharacterData*    data     = setup ? setup->m_data.val() : nullptr;
+            const ::hkbHandIkDriverInfo* info     = data ? data->m_handIkDriverInfo.val() : nullptr;
+            const ::hkaSkeleton*         skeleton = setup ? setup->m_animationSkeleton.val() : nullptr;
+            if (!info || !skeleton || !output.isValid(::hkbGeneratorOutput::TRACK_POSE)) return;
+            const float least = LeastBend(&character);
+            if (least <= 1.0e-4f) return;
+            const ::hkQsTransform& wfm   = output.accessWorldFromModel();
+            const ik::Quat         wr    = ik::Normalized(Q(wfm.m_rotation));
+            const ik::Vec3         at    = V(wfm.m_translation);
+            const float            scale = wfm.m_scale.getQuad().m128_f32[0];
+            std::optional<Pose>    pose;
+            for (int i = 0; i < 2 && i < info->m_hands.getSize(); ++i) {
+                const int track = ::hkbGeneratorOutput::TRACK_HAND_IK_CONTROLS_NON_BLENDABLE_0 + i;
+                if (!output.isValid(track) || output.getTrackHeader(track).m_onFraction <= 0.0f) continue;
+                auto& c = *static_cast<::hkbHandIkControlData*>(output.getTrackData(track));
+                if (!(c.m_transformOnFraction > 0.0f && c.m_transformOnFraction <= 1.0f)) continue;
+                const auto&     arm = info->m_hands[i];
+                const ::hkInt16 s = arm.m_shoulderIndex, e = arm.m_elbowIndex, w = arm.m_wristIndex;
+                if (!pose) pose.emplace(*skeleton, output, scale);
+                if (!pose->Valid(s) || !pose->Valid(e) || !pose->Valid(w)) continue;
+                const ik::Vec3 palm  = pose->Position(w) + ik::Rotate(pose->Rotation(w), V(arm.m_handOffsetLS) * pose->Scale());
+                const ik::Vec3 from  = at + ik::Rotate(wr, pose->Position(s));
+                const ik::Vec3 to    = SoftReach(from, V(c.m_targetPosition), ik::Length(pose->Position(e) - pose->Position(s)),
+                                                 ik::Length(palm - pose->Position(e)), least);
+                c.m_targetPosition.set(to.x, to.y, to.z, 0.0f);
+            }
         }
 
         void LogOnce(const ::hkbHandIkDriverInfo* info, const ::hkaSkeleton& skeleton)
@@ -539,40 +574,6 @@ namespace CB::feature::handik {
             bool                         m_any   = false;
             mutable std::vector<std::pair<::hkInt16, ik::Quat>> m_turned;
         };
-
-        /// @brief The engine driver's hands (hkbHandIkControlsModifier's non-blendable tracks, world space) brought within a reach that keeps
-        ///        the elbow bent (SoftReach, LeastBend): after the collarbone has turned, which moves the shoulder. The driver aims the palm,
-        ///        so the forearm's length runs to it (handOffsetLS). Her data lets the elbow go to 180 degrees.
-        void SoftenTargets(const ::hkbCharacter& character, ::hkbGeneratorOutput& output)
-        {
-            const ::hkbCharacterSetup*   setup    = character.m_setup.val();
-            const ::hkbCharacterData*    data     = setup ? setup->m_data.val() : nullptr;
-            const ::hkbHandIkDriverInfo* info     = data ? data->m_handIkDriverInfo.val() : nullptr;
-            const ::hkaSkeleton*         skeleton = setup ? setup->m_animationSkeleton.val() : nullptr;
-            if (!info || !skeleton || !output.isValid(::hkbGeneratorOutput::TRACK_POSE)) return;
-            const float least = LeastBend(&character);
-            if (least <= 1.0e-4f) return;
-            const ::hkQsTransform& wfm   = output.accessWorldFromModel();
-            const ik::Quat         wr    = ik::Normalized(Q(wfm.m_rotation));
-            const ik::Vec3         at    = V(wfm.m_translation);
-            const float            scale = wfm.m_scale.getQuad().m128_f32[0];
-            std::optional<Pose>    pose;
-            for (int i = 0; i < 2 && i < info->m_hands.getSize(); ++i) {
-                const int track = ::hkbGeneratorOutput::TRACK_HAND_IK_CONTROLS_NON_BLENDABLE_0 + i;
-                if (!output.isValid(track) || output.getTrackHeader(track).m_onFraction <= 0.0f) continue;
-                auto& c = *static_cast<::hkbHandIkControlData*>(output.getTrackData(track));
-                if (!(c.m_transformOnFraction > 0.0f && c.m_transformOnFraction <= 1.0f)) continue;
-                const auto&     arm = info->m_hands[i];
-                const ::hkInt16 s = arm.m_shoulderIndex, e = arm.m_elbowIndex, w = arm.m_wristIndex;
-                if (!pose) pose.emplace(*skeleton, output, scale);
-                if (!pose->Valid(s) || !pose->Valid(e) || !pose->Valid(w)) continue;
-                const ik::Vec3 palm  = pose->Position(w) + ik::Rotate(pose->Rotation(w), V(arm.m_handOffsetLS) * pose->Scale());
-                const ik::Vec3 from  = at + ik::Rotate(wr, pose->Position(s));
-                const ik::Vec3 to    = SoftReach(from, V(c.m_targetPosition), ik::Length(pose->Position(e) - pose->Position(s)),
-                                                 ik::Length(palm - pose->Position(e)), least);
-                c.m_targetPosition.set(to.x, to.y, to.z, 0.0f);
-            }
-        }
 
         void DriveHands(const ::hkbContext& context, ::hkbGeneratorOutput& output)
         {
