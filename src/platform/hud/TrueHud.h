@@ -26,6 +26,7 @@ namespace CB::platform::hud {
 
     /// @brief CB's widget types with TrueHUD, unique within this plugin's widgets.
     constexpr std::uint32_t kTargetMarker = 0x4342544D;   ///< 'CBTM', symbol CB_TargetMarker
+    constexpr std::uint32_t kPrompt = 0x43425052;   ///< 'CBPR', symbol CB_Prompt
 
     /// @brief TrueHUD's API, connected (and the widget library loaded) on the first call; nullptr without TrueHUD.
     /// @pre   Main thread, at or after SKSE's kDataLoaded.
