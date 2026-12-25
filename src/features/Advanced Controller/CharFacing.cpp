@@ -751,7 +751,7 @@ namespace CB::feature::controller {
             caps = cf.caps;
             /// @note On a beam the stick means a way along it (or a turn on the spot), whatever it points at between.
             if (rail::On()) {
-                rail::Steer(pos, gait == Gait::Sprint, s, in, caps);
+                rail::Steer(pos, gait == Gait::Sprint, s, in, caps, in.haveStick ? deflection : 0.0f);
                 /// @note And pushed at a wall she stops at it, as at a beam's end.
                 if (!rail::Riding()) wall::Steer(in, caps);
                 hang::Steer(s, in);

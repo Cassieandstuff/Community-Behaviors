@@ -70,7 +70,8 @@ namespace CB::feature::controller::rail {
 
     /// @brief The player's frame: turns the stick into the way along the rail it means, or with it pushed off the side into a
     ///        turn on the spot, and keeps the model's velocity along the rail.
-    void Steer(const RE::NiPoint3& at, bool sprint, move::State& state, move::Input& in, move::Caps& caps);
+    /// @param deflection the stick's own length, 0 to 1 (StickAxes): `in` has it as 1 once the intent has read it. Below 0: `in`'s.
+    void Steer(const RE::NiPoint3& at, bool sprint, move::State& state, move::Input& in, move::Caps& caps, float deflection = -1.0f);
 
     /// @brief The stick as the player holds it, before Steer.
     bool Stick(bool& pushing, float& heading);

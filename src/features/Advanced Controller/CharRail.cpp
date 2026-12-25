@@ -583,7 +583,7 @@ namespace CB::feature::controller::rail {
         return true;
     }
 
-    void Steer(const RE::NiPoint3& pos, bool sprint, move::State& state, move::Input& in, move::Caps& caps)
+    void Steer(const RE::NiPoint3& pos, bool sprint, move::State& state, move::Input& in, move::Caps& caps, float deflection)
     {
         State&           s = S();
         std::scoped_lock lock(s.lock);
@@ -592,7 +592,8 @@ namespace CB::feature::controller::rail {
         s.ring.Push(Now(), hers ? in.stickX : 0.0f, hers ? in.stickY : 0.0f);
         s.pushing = hers && !in.turnInPlace;
         if (s.pushing) s.stick = std::atan2(in.stickX, in.stickY);
-        s.stickX = s.pushing ? in.stickX : 0.0f, s.stickY = s.pushing ? in.stickY : 0.0f;
+        const float length = deflection >= 0.0f ? (std::min)(deflection, 1.0f) : (std::min)(std::hypot(in.stickX, in.stickY), 1.0f);
+        s.stickX = s.pushing ? std::sin(s.stick) * length : 0.0f, s.stickY = s.pushing ? std::cos(s.stick) * length : 0.0f;
         if (!s.rail) return;
         const lc::Rail&    rail = *s.rail;
         const ph::Vec3     feet{ pos.x, pos.y, pos.z };

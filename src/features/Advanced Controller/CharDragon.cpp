@@ -73,7 +73,10 @@ namespace CB::feature::controller::dragon {
         constexpr float kStuckOff = 150.0f, kStuckFor = 0.25f;
         /// @brief How often the room under the hold she is on is looked at (step seconds); how far down her feet find ground to step off onto;
         ///        how far another hold may be to move on to when the room goes (a reach, SkinHoldTunables::reach).
-        constexpr double kRoomEvery = 0.25;
+        constexpr double kRoomEvery = 0.1;
+        /// @brief How long the room has to be gone, without a break, before she acts on it (step seconds): a branch or a roof crossing the ray
+        ///        for a step is no loss of room. And how slow the hold must be for her to step off onto the ground (units/s).
+        constexpr float  kNoRoomFor = 0.3f, kStepOffBelow = 300.0f;
         /// @brief Below this the stick asks no move on a dragon: a centred stick's drift.
         constexpr float  kStickDead = 0.35f;
         /// @brief Room is looked for from this far above a hold down: a hold just under the ground's surface is under the ground, not over it.
@@ -186,6 +189,8 @@ namespace CB::feature::controller::dragon {
             hp::Vec3                     lastWant;
             bool                         haveWant = false;
             double                       roomAt = 0.0;      ///< when the room under the hold she is on is next looked at (step clock)
+            float                        noRoom = 0.0f;     ///< seconds in a row it has had none: acted on only past kNoRoomFor
+            bool                         noRoomTold = false;   ///< the log has said she stays on with nowhere better
             /// @brief shoutStop is sent again every kStopEvery till this (steady seconds), till a traversal clip plays: a graph in a blend
             ///        drops an event, and nothing else leaves the shout state.
             double                       stopUntil = -1.0, stopNext = -1.0;
@@ -977,7 +982,7 @@ namespace CB::feature::controller::dragon {
                 float near_ = 1.0e9f;
                 for (int i = 0; i < static_cast<int>(s.holds->holds.size()); ++i) {
                     const auto h = HoldNow(s, i);
-                    if (!h || h->skin.z < kBack) continue;
+                    if (!h || h->skin.z < kBack || (room && !room(h->at))) continue;
                     if (const float d = Len(Sub(h->at, feet)); d < near_) near_ = d, best = i;
                 }
                 if (best < 0) LOG_INFO("dragon: the attach key, but none of its {} holds faces up", s.holds->holds.size());
@@ -1003,18 +1008,19 @@ namespace CB::feature::controller::dragon {
                 LOG_INFO("dragon: {} hold {} on '{}' (in the bone at ({:.1f}, {:.1f}, {:.1f}), size {:.0f}, weight {:.2f}); her feet at ({:.0f}, {:.0f}, {:.0f})",
                          put ? "the attach key puts her on" : word >= 0 ? "the shout takes her to" : "she catches", a.to, s.holds->bones[h.bone], h.at.x, h.at.y, h.at.z, h.size, h.weight, feet.x, feet.y, feet.z);
                 s.on = true, s.throwAsked = false, g_on.store(true), Collide(c, s, true);
-                s.putting = put, s.putAt = s.clock, s.stuck = 0.0f, s.haveWant = false;
+                s.putting = put, s.putAt = s.clock, s.stuck = 0.0f, s.haveWant = false, s.noRoom = 0.0f, s.noRoomTold = false;
             }
         } else if (s.throwAsked) {
             a.order = lc::ClimbOrder::LetGo;
         } else if (!held && (jump || sneak)) {
             a.order = lc::ClimbOrder::LetGo;
         } else if (const auto on = s.climb->Stage() == lc::ClimbStage::Holds && !held && room && s.clock >= s.roomAt ? HoldNow(s, s.hold) : std::nullopt;
-                   on && !room(on->at)) {
-            /// @note The room under her hold went while she is on it (the dragon came down on something): onto the ground under her feet if
-            ///       there is one, else on to the nearest hold in reach that has room, else she lets go. Not held off it, then dropped.
-            s.roomAt = s.clock + kRoomEvery;
-            const bool ground = world.CastRay({ feet.x, feet.y, feet.z + 50.0f }, { feet.x, feet.y, feet.z - kStepDown }, scenery).has_value();
+                   on && (s.roomAt = s.clock + kRoomEvery, s.noRoom = room(on->at) ? 0.0f : s.noRoom + static_cast<float>(kRoomEvery)) >= kNoRoomFor) {
+            /// @note The room under her hold gone for kNoRoomFor without a break (the dragon came down on something): onto the ground under
+            ///       her feet if there is one and the hold is slow, else on to the nearest hold in reach that has room; with neither she stays on
+            ///       (the stuck check lets her go if something really holds her).
+            const bool ground = Len(on->velocity) < kStepOffBelow &&
+                                world.CastRay({ feet.x, feet.y, feet.z + 50.0f }, { feet.x, feet.y, feet.z - kStepDown }, scenery).has_value();
             int   best  = -1;
             float near_ = kRoomReach;
             if (!ground)
@@ -1024,12 +1030,14 @@ namespace CB::feature::controller::dragon {
                     if (!h || h->skin.z < -kCeiling) continue;
                     if (const float d = Len(Sub(h->at, on->at)); d < near_ && room(h->at)) near_ = d, best = i;
                 }
-            if (best >= 0) {
-                a.order = lc::ClimbOrder::Go, a.to = best;
-                LOG_INFO("dragon: no room under hold {} any more; on to hold {} on '{}', {:.0f} away", s.hold, best, s.holds->bones[s.holds->holds[best].bone], near_);
-            } else {
-                a.order = lc::ClimbOrder::LetGo;
-                LOG_INFO("dragon: no room under hold {} any more; she {}", s.hold, ground ? "steps off onto the ground" : "lets go: no hold near has room");
+            if (ground) {
+                a.order = lc::ClimbOrder::LetGo, s.noRoom = 0.0f;
+                LOG_INFO("dragon: no room under hold {} for {:.1f} s; she steps off onto the ground", s.hold, kNoRoomFor);
+            } else if (best >= 0) {
+                a.order = lc::ClimbOrder::Go, a.to = best, s.noRoom = 0.0f, s.noRoomTold = false;
+                LOG_INFO("dragon: no room under hold {} for {:.1f} s; on to hold {} on '{}', {:.0f} away", s.hold, kNoRoomFor, best, s.holds->bones[s.holds->holds[best].bone], near_);
+            } else if (!std::exchange(s.noRoomTold, true)) {
+                LOG_INFO("dragon: no room under hold {}, and no hold near has room: she stays on", s.hold);
             }
         } else if (!held && s.climb->Stage() == lc::ClimbStage::Holds && Len(ask.stick) > 0.0f) {
             ask.on                  = s.hold;
