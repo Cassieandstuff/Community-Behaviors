@@ -152,9 +152,12 @@ namespace CB::feature::controller::npcmoves {
             return ph::Vec3{ d.x * by, d.y * by, d.z * by };
         };
         if (o.has) return m.does = Motion::Do::Carry, m.velocity = toward(o.feet), m.air = true, m;
+        /// @note A let-go (a drop) sets `took` and `freed` at once, the body still in the air: the link is made only once it stands again,
+        ///       so the landing is judged where it lands (the review).
         if (r->next >= r->spots.size() && r->run->Stage() == lc::ParkourStage::Free) {
+            if (!grounded) return m.does = Motion::Do::Own, m.velocity = o.freed ? o.velocity : velocity, m.air = true, m;
             LOG_INFO("travel: {} made the link's {} move(s), at {}", r->name, r->spots.size(), At(feet));
-            return m.does = Motion::Do::Done, m.velocity = o.freed ? o.velocity : velocity, m;
+            return m.does = Motion::Do::Done, m.velocity = velocity, m;
         }
         if (o.freed) return m.does = Motion::Do::Own, m.velocity = o.velocity, m;
         return m.does = r->run->Stage() == lc::ParkourStage::Hanging ? Motion::Do::Wait : Motion::Do::Own, m.velocity = velocity, m;
