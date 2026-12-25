@@ -536,7 +536,9 @@ namespace CB::feature::controller::dragon {
             if (bone < 0 || bone >= static_cast<int>(s.bones.size()) || !s.bones[bone] || bone >= static_cast<int>(s.pose.size())) return std::nullopt;
             hp::Vec3              v;
             const lc::SkinHoldNow h = Lead(s, id, s.frame, v);
-            return lc::ClimbHold{ h.at, h.skin, s.pose[bone].rotation, v };
+            /// @note The spine's way to the head where the hold is near the spine (moves' crawl: her head goes that way); moves tests the facing.
+            const lc::SkinSpinePlace spine = lc::SpinePlace(*s.holds, s.pose, h);
+            return lc::ClimbHold{ h.at, h.skin, s.pose[bone].rotation, v, spine.off <= lc::SkinHoldTunables{}.spineNear ? spine.ahead : hp::Vec3{} };
         }
 
         /// @brief `slot` to `to`, the one it held let go of on the game thread: it may be the last hold on a dragon's 3D.
