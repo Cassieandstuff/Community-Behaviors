@@ -3,6 +3,7 @@
 #include "CharGround.h"
 
 #include <core/debug/Settings.h>
+#include <hky/locomotion/Planes.h>
 #include <Physics/Utilities/CharacterControl/StateMachine/hkpCharacterContextAccess.h>
 #include <platform/hooks/hookslib.h>
 #include <platform/hooks/Live.h>
@@ -31,11 +32,10 @@
 /// @brief Step 4 of the character controller spec: the proxy's constraint planes, replacing Bethesda's
 ///        processConstraintsCallback for the managed controller (the player's proxy).
 /// @note Ported from the matched bhkCharProxyController::processConstraintsCallback (CB-SDK's Bethesda tree), with
-///       the spec's rules in place of its per-contact walkability, TryStep and wall planes: blocking follows the
-///       contact normal only (M1/M2) and walkability comes from one floor query per callback. No wall planes: a steep
-///       face blocks along its own normal, and the ground states' grip (their slide) is what keeps the
-///       character off it; a vertical plane once met a ledge lip's sloped one in a horizontal line and hung a jump
-///       there. Its gameplay side effects (hurtful
+///       the spec's rules in place of its per-contact walkability, TryStep and wall planes: HKY's JudgePlanes
+///       (locomotion/Planes.h) says what becomes of each contact, walkability from one floor query a step (published at
+///       the support check, before the integrate, and read by every callback in it).
+///       Its gameplay side effects (hurtful
 ///       bodies, character pushes and collision handler, footstep material, support body, orientation controller, the
 ///       animated-static and stuck-quad flags) are kept.
 /// @warning The callback also runs inside the proxy's checkSupport, which is the call whose bit 9 / m_onlyWallContacts
@@ -46,6 +46,7 @@ namespace CB::feature {
     namespace {
 
         namespace ch  = CB::feature::controller;
+        namespace lc  = hky::locomotion;
         platform::physics::QueryTag kFloorTag{ "char.planes.floor" };
 
         using Process = platform::hooks::Override<&::bhkCharProxyController::processConstraintsCallback>;
@@ -54,13 +55,7 @@ namespace CB::feature {
         constexpr ::hkUint32 kStuckQuad        = 1u << 5;
         constexpr ::hkUint32 kAnimStaticContact = 0x20000000u;
         constexpr ::hkUint32 kOtherSneakPass   = 0x08000000u;
-        constexpr float        kAntiCreep        = 5.7700005f;   ///< Bethesda's extraDown on walkable contacts
-        constexpr float        kSteepMinZ        = 1.0e-3f;
-        constexpr float        kPenetrationScale = 1.25f;
         constexpr int          kMaxPoints        = 64;
-
-        /// @brief How a contact's plane is treated after the layer rules.
-        enum class Kind : std::uint8_t { Block, Zeroed, Character };
 
         /// @brief Bethesda's flatten, as the matched callback does it: z = 0, then normalize3IfNotZero.
         void Flatten(::hkVector4& plane)
@@ -171,14 +166,11 @@ namespace CB::feature {
                 }
             }
 
-            const float keep       = proxy->m_keepDistance;
-            const float perch      = hull.radius * tun.perchFraction;
-            const float moveLimit  = ::g_fMoveLimitMass;
             const ::bhkCollisionFilter* filter = ::bhkCollisionFilter::s_singleton;
 
-            std::array<Kind, kMaxPoints> kind{};
-            bool animStatic = false;
-            int  zeroed = 0, characters = 0;
+            /// @note What becomes of each contact is HKY's (locomotion/Planes.h), Behavior Kit's proxy judging by the same rule;
+            ///       what follows from it (the planes in Havok's own math, hurtful bodies, pushes, footsteps) is done here.
+            std::array<lc::PlaneContact, kMaxPoints> contacts{};
             for (int i = 0; i < numPoints; i++) {
                 ::hkpSurfaceConstraintInfo& c     = input.m_constraints[i];
                 const ::hkpRootCdPoint&     point = manifold[i];
@@ -186,106 +178,85 @@ namespace CB::feature {
                 const ::hkUint32           layer = point.m_rootCollidableB->getCollisionFilterInfo() & 0x7f;
                 if ((ctrl.m_flags & 0x210000) == 0x210000 && ::bhkCharacterController::IsHurtfulBody(body))
                     ctrl.ProcessHurtfulBody(body, &point.m_contact);
-                animStatic |= (layer == 2);
-                /// @note M3: no static friction; the anti-creep extraDown is granted below to supporting contacts only
-                ///       (Bethesda's 0.577 on animated statics is dropped with the rest).
+                /// @note M3: no static friction; the anti-creep extraDown goes to supporting contacts only (Bethesda's
+                ///       0.577 on animated statics is dropped with the rest).
                 c.m_staticFriction          = 0.0f;
                 c.m_extraUpStaticFriction   = 0.0f;
                 c.m_extraDownStaticFriction = 0.0f;
-                kind[i] = Kind::Block;
 
+                lc::PlaneContact&  pc = contacts[i];
+                const ::hkVector4& n  = point.m_contact.getSeparatingNormal();
+                const ::hkVector4& at = point.m_contact.getPosition();
+                pc.normal   = { n(0), n(1), n(2) };
+                pc.distance = n(3);
+                pc.position = { at(0), at(1), at(2) };
+                pc.body     = reinterpret_cast<std::uintptr_t>(point.m_rootCollidableB);
+                pc.layer    = layer;
+                pc.rigid    = body != nullptr;
                 if (body) {
+                    pc.dynamic = ::bhkIsDynamicMotionType(body->getMotionType());
+                    if (pc.dynamic) pc.mass = body->getMass();
                     if (layer == ch::kCharControllerLayer) {
-                        /// @note M9: another character blocks as a flattened plane and never supports.
-                        kind[i] = Kind::Character;
                         ::bhkCharacterController* other = ::bhkCharacterController::GetControllerFromCollidable(body);
+                        pc.controller                     = other != nullptr;
                         if (other) {
-                            Flatten(c.m_plane);
                             ctrl.PushCharacter(other, point.m_contact);
-                            if (auto* handler = ::bhkCharacterCollisionHandler::s_singleton)
-                                handler->HandleCharacterCollision(&ctrl, other);
+                            if (auto* handler = ::bhkCharacterCollisionHandler::s_singleton) handler->HandleCharacterCollision(&ctrl, other);
                         }
-                    } else if (::bhkIsDynamicMotionType(body->getMotionType())) {
-                        /// @note M10: a light body neither blocks nor supports; a heavy one blocks and Havok's object
-                        ///       interaction pushes it. Bethesda's forced up normal (standing on clutter) is gone.
-                        if (body->getMass() < moveLimit) {
-                            Zero(c);
-                            kind[i] = Kind::Zeroed;
-                        }
-                    } else if (layer != 2 && layer != 4 && layer != 5 && layer != 6) {
-                        if (haveCapsules && !ctrl.IsFlagSet(5)) {
-                            ::hkVector4 toA, toB;
-                            toA.setSub4(point.m_contact.getPosition(), capsuleTopA);
-                            toB.setSub4(point.m_contact.getPosition(), capsuleTopB);
-                            if (toA.lengthSquared3().getReal() < capsuleRadiusSq || toB.lengthSquared3().getReal() < capsuleRadiusSq)
-                                ctrl.m_flags |= kStuckQuad;
-                        }
+                    } else if (!pc.dynamic && layer != 2 && layer != 4 && layer != 5 && layer != 6 && haveCapsules && !ctrl.IsFlagSet(5)) {
+                        ::hkVector4 toA, toB;
+                        toA.setSub4(point.m_contact.getPosition(), capsuleTopA);
+                        toB.setSub4(point.m_contact.getPosition(), capsuleTopB);
+                        if (toA.lengthSquared3().getReal() < capsuleRadiusSq || toB.lengthSquared3().getReal() < capsuleRadiusSq)
+                            ctrl.m_flags |= kStuckQuad;
                     }
-                } else if (filter && layer < 64 && (filter->m_sensorField & (1ull << layer))) {
-                    Zero(c);
-                    kind[i] = Kind::Zeroed;
-                } else if (layer == 14) {
-                    if (ctrl.IsFlagSet(16)) c.m_velocity.set(0.0f, 0.0f, 0.0f, 0.0f);
-                } else if (layer == ch::kCharControllerLayer) {
-                    ::bhkCharacterController* other =
-                        ::bhkCharacterController::GetControllerFromCollidable(static_cast<const ::hkpWorldObject*>(point.m_rootCollidableB->getOwner()));
-                    if (other && (other->m_flags & kOtherSneakPass)) {
-                        Zero(c);
-                        kind[i] = Kind::Zeroed;
-                    } else {
-                        Flatten(c.m_plane);
-                        kind[i] = Kind::Character;
+                } else {
+                    pc.sensor = filter && layer < 64 && (filter->m_sensorField & (1ull << layer));
+                    if (!pc.sensor && layer == ch::kCharControllerLayer) {
+                        const ::bhkCharacterController* other =
+                            ::bhkCharacterController::GetControllerFromCollidable(static_cast<const ::hkpWorldObject*>(point.m_rootCollidableB->getOwner()));
+                        pc.controller = other != nullptr;
+                        pc.sneakPass  = other && (other->m_flags & kOtherSneakPass);
                     }
-                }
-                if (kind[i] == Kind::Zeroed) ++zeroed;
-                if (kind[i] == Kind::Character) ++characters;
-            }
-
-            /// @note M11 (Jolt): two penetrating contacts on one body with opposing normals are an internal edge or a
-            ///       pinch; the shallower is dropped so the pair cannot lock the character in place.
-            int penetration = 0;
-            const float deep = -kPenetrationScale * keep;
-            for (int i = 0; i < numPoints; i++) {
-                if (kind[i] != Kind::Block) continue;
-                const ::hkContactPoint& ci = manifold[i].m_contact;
-                if (!(ci.getSeparatingNormal()(3) < deep)) continue;
-                for (int j = i + 1; j < numPoints; j++) {
-                    if (kind[j] != Kind::Block || manifold[j].m_rootCollidableB != manifold[i].m_rootCollidableB) continue;
-                    const ::hkContactPoint& cj = manifold[j].m_contact;
-                    if (!(cj.getSeparatingNormal()(3) < deep) || ci.getSeparatingNormal().dot3(cj.getSeparatingNormal()).getReal() >= 0.0f) continue;
-                    const int shallow = ci.getSeparatingNormal()(3) > cj.getSeparatingNormal()(3) ? i : j;
-                    Zero(input.m_constraints[shallow]);
-                    kind[shallow] = Kind::Zeroed;
-                    ++penetration;
-                    if (shallow == i) break;
                 }
             }
 
-            /// @note Support is the floor query's verdict; the contacts inside the supporting region (under the feet, by
-            ///       position) are the ones it is "on": they carry the anti-creep friction, the footstep material, the
-            ///       support body and the orientation controller's notice, as Bethesda's walkable contacts did.
-            /// @note The anti-creep friction scales with the verdict's support, so near the max slope it no longer holds
-            ///       the body against the slide it is meant to give way to.
+            lc::PlaneRules rules;
+            rules.characterLayer = ch::kCharControllerLayer;
+            rules.moveLimit      = ::g_fMoveLimitMass;
+            rules.keepDistance   = proxy->m_keepDistance;
+            rules.perchFraction  = tun.perchFraction;
+            rules.footTolerance  = tun.footTolerance;
+            rules.antiCreepOff   = ctrl.IsFlagSet(3);
+            rules.stillPlatforms = ctrl.IsFlagSet(16);
+            std::array<lc::PlaneVerdict, kMaxPoints> verdicts{};
+            const auto count  = static_cast<std::size_t>(numPoints);
+            const lc::PlanesJudged judged = lc::JudgePlanes({ contacts.data(), count }, ch::SdkBody(hull), supported, verdict.support, rules, { verdicts.data(), count });
+
+            /// @note Support is the floor query's verdict; the contacts it is "on" carry the anti-creep friction, the
+            ///       footstep material, the support body and the orientation controller's notice, as Bethesda's walkable
+            ///       contacts did.
             int support = 0;
-            if (supported) {
-                for (int i = 0; i < numPoints; i++) {
-                    if (kind[i] != Kind::Block) continue;
-                    const ::hkpRootCdPoint& point = manifold[i];
-                    const ::hkVector4&     pos   = point.m_contact.getPosition();
-                    if (point.m_contact.getSeparatingNormal()(2) <= kSteepMinZ || ch::SupportAxisDistSq(hull, pos(0), pos(1)) > perch * perch
-                        || std::fabs(pos(2) - hull.feetZ) > tun.footTolerance)
-                        continue;
-                    if (!ctrl.IsFlagSet(3)) input.m_constraints[i].m_extraDownStaticFriction = kAntiCreep * verdict.support;
-                    ++support;
-                    if (!ctrl.IsFlagSet(16) && ctrl.m_orientationCtrl) ctrl.m_orientationCtrl->OnSupportContact(point);
-                    ctrl.UpdateContactMaterial(point);
-                    if (ctrl.IsFlagSet(16)) ctrl.SetSupportBody(::hkpGetRigidBody(point.m_rootCollidableB));
+            for (int i = 0; i < numPoints; i++) {
+                ::hkpSurfaceConstraintInfo& c = input.m_constraints[i];
+                const lc::PlaneVerdict&     v = verdicts[i];
+                if (v.kind == lc::PlaneKind::Zeroed) {
+                    Zero(c);
+                    continue;
                 }
-                if (!support && ctrl.IsFlagSet(16) && verdict.supportBody)
-                    ctrl.SetSupportBody(::hkpGetRigidBody(verdict.supportBody));
+                if (v.flatten) Flatten(c.m_plane);
+                if (v.still) c.m_velocity.set(0.0f, 0.0f, 0.0f, 0.0f);
+                if (!v.support) continue;
+                const ::hkpRootCdPoint& point = manifold[i];
+                c.m_extraDownStaticFriction   = v.extraDown;
+                ++support;
+                if (!ctrl.IsFlagSet(16) && ctrl.m_orientationCtrl) ctrl.m_orientationCtrl->OnSupportContact(point);
+                ctrl.UpdateContactMaterial(point);
+                if (ctrl.IsFlagSet(16)) ctrl.SetSupportBody(::hkpGetRigidBody(point.m_rootCollidableB));
             }
+            if (supported && !support && ctrl.IsFlagSet(16) && verdict.supportBody) ctrl.SetSupportBody(::hkpGetRigidBody(verdict.supportBody));
 
-            if (animStatic) ctrl.m_flags |= kAnimStaticContact;
+            if (judged.animStatic) ctrl.m_flags |= kAnimStaticContact;
             else            ctrl.m_flags &= ~kAnimStaticContact;
             /// @note UpdatePhysics' kSupport = (surface SUPPORTED && !m_onlyWallContacts) || bit 9: supported ground sets bit 9,
             ///       anything else (steep ground included) marks the contacts as walls so a SUPPORTED solve there cannot
@@ -298,7 +269,7 @@ namespace CB::feature {
             ctrl.m_supportCount     = support;
             ctrl.m_supportNorm.set(verdict.groundNx, verdict.groundNy, verdict.groundNz, 0.0f);
 
-            Log(numPoints, zeroed, characters, penetration, support, verdict, ctrl.m_flags);
+            Log(numPoints, judged.zeroed, judged.characters, judged.penetration, support, verdict, ctrl.m_flags);
         }
 
         /// @note Last = innermost: observers (the contact probe) still wrap it. It replaces Bethesda's callback.

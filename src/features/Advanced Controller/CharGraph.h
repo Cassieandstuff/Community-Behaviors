@@ -59,6 +59,15 @@ namespace CB::feature::controller {
     }
 
     template <class A>
+    bool GetGraphFloat4(const A& actor, std::string_view name, hky::runtime::Float4& out)
+    {
+        hky::runtime::Variable v = hky::runtime::Float4{};
+        if (!platform::physics::GameGraph(GraphActor(actor)).GetVariable(name, v)) return false;
+        out = std::get<hky::runtime::Float4>(v);
+        return true;
+    }
+
+    template <class A>
     bool SetGraphBool(const A& actor, std::string_view name, bool value)
     {
         return platform::physics::GameGraph(GraphActor(actor)).SetVariable(name, hky::runtime::Variable{ value });

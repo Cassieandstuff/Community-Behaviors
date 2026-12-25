@@ -33,7 +33,7 @@ namespace CB::feature::controller::rail {
 
     /// @brief Whether parkour keeps her now: on a rail, or hanging. The dodge is refused meanwhile: it would throw her off.
     /// @note  The way down off a rail is the careful trigger (CharCareful.h) held as the stick pushes off its side or end (Grow); off a hold,
-    ///        the same with the stick away from the wall (the ground states' hang step). Sprint was it until 2026-12-21. Any thread.
+    ///        only Sneak (hang::Step). Any thread.
     bool Keeps();
 
     /// @brief Whether she is on something that does not rest her, with the stick held, and the leap from it is to be taken as if Jump were
@@ -70,10 +70,13 @@ namespace CB::feature::controller::rail {
 
     /// @brief The player's frame: turns the stick into the way along the rail it means, or with it pushed off the side into a
     ///        turn on the spot, and keeps the model's velocity along the rail.
-    void Steer(const RE::NiPoint3& at, bool sprint, move::State& state, move::Input& in, move::Caps& caps);
+    /// @param deflection unused now: the stick's length is CharStick's (stick::Note); kept for the one caller until the deletion.
+    void Steer(const RE::NiPoint3& at, bool sprint, move::State& state, move::Input& in, move::Caps& caps, float deflection = -1.0f);
 
     /// @brief The stick as the player holds it, before Steer.
     bool Stick(bool& pushing, float& heading);
+    /// @brief As stick::Axes (CharStick.h), which it forwards to until the deletion. @return whether she pushes it
+    bool StickAxes(float& x, float& y);
 
     /// @brief The launch numbers the query and the leaps share: the ground states set them each step.
     void SetLaunch(const hky::locomotion::LaunchTunables& t);

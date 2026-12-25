@@ -2,6 +2,8 @@
 
 #include "Scenes.h"
 
+#include "features/Sequence/SequenceModifier.h"
+
 #include <platform/game/Character.h>
 #include <platform/thread/Thread.h>
 
@@ -50,6 +52,8 @@ namespace CB::feature::sequencer {
             bool                aligned  = false;
             bool                released = false;
             bool                ending   = false;
+            float               clipTime = 0.0f;   ///< `clock`'s clip, as SetClip last gave it
+            std::vector<std::pair<float, std::string>> annotations;   ///< `clock`'s animation's
         };
 
         struct Registry {
@@ -140,6 +144,20 @@ namespace CB::feature::sequencer {
             scene.aligned = true;
         }
 
+        /// @brief An actor's packet of scene `id` came back: a failed one ends the scene for all.
+        /// @note  The graph's thread.
+        void OnReply(std::uint32_t id, RE::FormID ref, const loc::SeqReply& reply)
+        {
+            if (reply.outcome == loc::SeqReply::Outcome::Done) {
+                LOG_INFO("[sequencer] scene {}: {:08X} done", id, ref);
+                return;
+            }
+            LOG_INFO("[sequencer] scene {}: {:08X} failed at step {} ({})", id, ref, reply.step, reply.why);
+            Registry&        r = R();
+            std::scoped_lock guard(r.lock);
+            if (const auto it = r.scenes.find(id); it != r.scenes.end() && !it->second.ending) EndLater(it->second, id, true);
+        }
+
     }  // namespace
 
     RE::TESObjectREFR* RefOf(const ::hkbCharacter* character)
@@ -157,9 +175,10 @@ namespace CB::feature::sequencer {
         return Find(ref, &me) ? me->role : std::string(hky::relay::kSelfRole);
     }
 
-    bool StartScene(const std::vector<SceneMember>& members, const hky::compile::SharedBehavior& shared, std::int32_t route)
+    bool StartScene(const std::vector<SceneMember>& members, const hky::compile::SharedBehavior& shared, std::string_view category)
     {
-        if (members.empty() || shared.routeVariable.empty()) return false;
+        const std::optional<std::int32_t> route = shared.RouteOf(category);
+        if (members.empty() || !route) return false;
         if (std::all_of(members.begin(), members.end(), [](const SceneMember& m) { return m.placed.has_value(); })) return false;
         std::uint32_t id = 0;
         {
@@ -199,9 +218,26 @@ namespace CB::feature::sequencer {
         bool refused = false;
         for (const SceneMember* m : order) {
             if (m->placed) continue;
-            m->ref->SetGraphVariableInt(routeVariable, route);
-            if (!m->lead)
-                if (auto* actor = m->ref->As<RE::Actor>()) Animate(actor, true);
+            auto* const actor = m->ref->As<RE::Actor>();
+            if (actor && shared.listener) {
+                const std::string& channel = shared.listener->channel;
+                if (!sequence::Listening(actor, channel, category)) {
+                    LOG_WARN("[sequencer] scene {}: {:08X} does not listen on '{}' for '{}'; the scene ends", id, actor->GetFormID(),
+                             channel, category);
+                    refused = true;
+                    break;
+                }
+                if (!m->lead) Animate(actor, true);
+                loc::SeqStep step{ std::string(category), 0.0, { { std::string(kRouteField), *route } } };
+                step.fields.insert(step.fields.end(), m->fields.begin(), m->fields.end());
+                /// @note The scene's id is the sender: a second packet of the same scene goes on from the step playing.
+                loc::SeqPacket packet{ id, { std::move(step) },
+                                       [id, ref = actor->GetFormID()](const loc::SeqReply& reply) { OnReply(id, ref, reply); } };
+                sequence::Send(actor, channel, std::move(packet));
+                continue;
+            }
+            m->ref->SetGraphVariableInt(routeVariable, *route);
+            if (!m->lead && actor) Animate(actor, true);
             if (!m->ref->NotifyAnimationGraph(enter)) {
                 LOG_WARN("[sequencer] scene {}: {:08X} refused '{}'; the scene ends", id, m->ref->GetFormID(), shared.enterEvent);
                 refused = true;
@@ -217,7 +253,8 @@ namespace CB::feature::sequencer {
             Finish(id, true);
             return false;
         }
-        LOG_INFO("[sequencer] scene {} started: {} participant(s), route {} = {}", id, members.size(), shared.routeVariable, route);
+        LOG_INFO("[sequencer] scene {} started: {} participant(s), '{}' (route {} = {})", id, members.size(), category,
+                 shared.routeVariable, *route);
         return true;
     }
 
@@ -289,6 +326,27 @@ namespace CB::feature::sequencer {
         if (!Find(ref, &me) || me->marked) return;
         me->mark   = mark;
         me->marked = true;
+    }
+
+    std::optional<SceneClock> ClockOf(RE::FormID ref)
+    {
+        Registry&        r = R();
+        std::scoped_lock guard(r.lock);
+        Member*          me    = nullptr;
+        const Scene*     scene = Find(ref, &me);
+        if (!scene || scene->ending) return std::nullopt;
+        return SceneClock{ scene->released, scene->clipTime, scene->annotations };
+    }
+
+    void SetClip(RE::FormID ref, float localTime, std::vector<std::pair<float, std::string>>* annotations)
+    {
+        Registry&        r = R();
+        std::scoped_lock guard(r.lock);
+        Member*          me    = nullptr;
+        Scene*           scene = Find(ref, &me);
+        if (!scene || scene->clock != ref) return;
+        scene->clipTime = localTime;
+        if (annotations && scene->annotations.empty()) scene->annotations = std::move(*annotations);
     }
 
     void Leave(RE::FormID ref)

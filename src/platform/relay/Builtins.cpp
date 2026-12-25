@@ -14,6 +14,7 @@
 // └─────────────────────────────────────────────────────────────────────────────────────────────┘
 #include "Relay.h"
 #include <PluginLogger.h>
+#include <core/debug/Settings.h>
 
 #include <hky/relay/DynamicClip.h>
 #include <hky/relay/History.h>
@@ -297,6 +298,23 @@ namespace CB::platform::relay {
             return Value::Int(ActorOf(c) && ActorOf(c)->IsInCombat() ? 1 : 0);
         }
 
+        /// VoiceTimer -> Float
+        /// @note Goes above 0 as a line's voice file starts and below it as it ends, NPC to NPC too (seen in play by CharTalk's log, 2026-12-21).
+        Value Prim_VoiceTimer(const EvalContext& c, std::span<const Value>) {
+            return Value::Float(ActorOf(c) ? ActorOf(c)->GetActorRuntimeData().voiceTimer : 0.0f);
+        }
+
+        /// DialogueEmotion -> Int   (RE::EmotionType)
+        /// @note The game sets it and its value just before the line's voice starts, and leaves both when it ends.
+        Value Prim_DialogueEmotion(const EvalContext& c, std::span<const Value>) {
+            return Value::Int(ActorOf(c) ? static_cast<std::int32_t>(ActorOf(c)->GetActorRuntimeData().emotionType) : 0);
+        }
+
+        /// DialogueEmotionValue -> Int   (0 to 100)
+        Value Prim_DialogueEmotionValue(const EvalContext& c, std::span<const Value>) {
+            return Value::Int(ActorOf(c) ? static_cast<std::int32_t>(ActorOf(c)->GetActorRuntimeData().emotionValue) : 0);
+        }
+
         // WeaponDrawn -> Bool   (weapons, spells or fists out; sheathing counts until they are away)
         Value Prim_WeaponDrawn(const EvalContext& c, std::span<const Value>) {
             return Value::Bool(ActorOf(c) && ActorOf(c)->AsActorState()->IsWeaponDrawn());
@@ -332,6 +350,11 @@ namespace CB::platform::relay {
                 if (named(i)) found = i;
             slots[name] = found;
             return found < 0 ? ::hkbVariableInfo::VARIABLE_TYPE_INVALID : static_cast<::hkbVariableInfo::VariableType>(infos[found].m_type);
+        }
+
+        /// @brief DebugEntry(id) -> Bool, asked each pass: the debug page changes it in play.
+        Value Prim_DebugEntry(const EvalContext&, std::span<const Value> a) {
+            return Value::Bool(!a.empty() && a[0].type == VType::String && a[0].str && core::debug::On(a[0].str));
         }
 
         /// @brief GraphVar(name) -> the variable, typed by its declaration: Bool, Int or Float (0.0 when unreadable).
@@ -454,6 +477,13 @@ namespace CB::platform::relay {
             if (a.empty()) return Value::Int(-2);
             const std::array<Value, 1> args{ a[0] };
             return Value::Int(c.Primitive(p, args).AsInt());
+        }
+
+        Value Fn_DebugOn(const EvalContext& c, std::span<const Value> a) {
+            static const PrimId p = LookupPrimitive("DebugEntry");
+            if (a.empty()) return Value::Bool(false);
+            const std::array<Value, 1> args{ a[0] };
+            return Value::Bool(c.Primitive(p, args).AsBool());
         }
 
         Value Fn_GraphVar(const EvalContext& c, std::span<const Value> a) {
@@ -592,6 +622,13 @@ namespace CB::platform::relay {
         Value Fn_IsSleeping   (const EvalContext& c, std::span<const Value>) { return Value::Bool(MoveFlagsOf(c) & kMB_Sleeping); }
         Value Fn_IsBleedingOut(const EvalContext& c, std::span<const Value>) { return Value::Bool(MoveFlagsOf(c) & kMB_BleedingOut); }
         Value Fn_IsFlying     (const EvalContext& c, std::span<const Value>) { return Value::Bool(MoveFlagsOf(c) & kMB_Flying); }
+        /// @note The player's conversation, from either side: NPCs talking among themselves (a scene) are not in it.
+        Value Fn_IsTalking(const EvalContext& c, std::span<const Value>) {
+            auto*       actor  = ActorOf(c);
+            const auto* topics = RE::MenuTopicManager::GetSingleton();
+            if (!actor || !topics || !topics->menuOpen) return Value::Bool(false);
+            return Value::Bool(actor->IsPlayerRef() || topics->speaker == actor->GetHandle());
+        }
 
         constinit std::atomic<bool (*)(const RE::Actor*)> g_motionMatching{ nullptr };
         Value Fn_IsMotionMatching(const EvalContext& c, std::span<const Value>) {
@@ -607,6 +644,18 @@ namespace CB::platform::relay {
         Value Fn_IsInCombat(const EvalContext& c, std::span<const Value>) {
             static const PrimId p = LookupPrimitive("CombatState");
             return Value::Bool(c.Primitive(p).AsInt() != 0);
+        }
+        Value Fn_IsSpeaking(const EvalContext& c, std::span<const Value>) {
+            static const PrimId p = LookupPrimitive("VoiceTimer");
+            return Value::Bool(c.Primitive(p).AsFloat() > 0.0f);
+        }
+        Value Fn_DialogueEmotion(const EvalContext& c, std::span<const Value>) {
+            static const PrimId p = LookupPrimitive("DialogueEmotion");
+            return Value::Int(c.Primitive(p).AsInt());
+        }
+        Value Fn_DialogueEmotionValue(const EvalContext& c, std::span<const Value>) {
+            static const PrimId p = LookupPrimitive("DialogueEmotionValue");
+            return Value::Int(c.Primitive(p).AsInt());
         }
 
         Value Fn_IsInInterior(const EvalContext& c, std::span<const Value>) {
@@ -703,8 +752,12 @@ namespace CB::platform::relay {
         RegisterPrimitive("GameTime",            V::Float,        {},         &Prim_GameTime);
         RegisterPrimitive("Mount",               V::Form,         {},         &Prim_Mount);
         RegisterPrimitive("CombatState",         V::Int,          {},         &Prim_CombatState);
+        RegisterPrimitive("VoiceTimer",          V::Float,        {},         &Prim_VoiceTimer);       // supports IsSpeaking()
+        RegisterPrimitive("DialogueEmotion",     V::Int,          {},         &Prim_DialogueEmotion);  // supports DialogueEmotion()
+        RegisterPrimitive("DialogueEmotionValue", V::Int,         {},         &Prim_DialogueEmotionValue);  // supports DialogueEmotionValue()
         RegisterPrimitive("WeaponDrawn",         V::Bool,         {},         &Prim_WeaponDrawn);      // supports IsWeaponDrawn()
         RegisterPrimitive("GraphVar",            V::Float,        kP_String,  &Prim_GraphVar);
+        RegisterPrimitive("DebugEntry",          V::Bool,         kP_String,  &Prim_DebugEntry);       // supports DebugOn()
         RegisterPrimitive("Global",              V::Float,        kP_Form,    &Prim_Global);
         RegisterPrimitive("FactionRank",         V::Int,          kP_Form,    &Prim_FactionRank); // supports FactionRank()
         RegisterPrimitive("Location",            V::Form,         {},         &Prim_Location);
@@ -720,6 +773,7 @@ namespace CB::platform::relay {
         bind("GameTime", &Fn_GameTime);
         bind("FactionRank", &Fn_FactionRank);
         bind("GraphVar", &Fn_GraphVar);
+        bind("DebugOn", &Fn_DebugOn);
         bind("Global", &Fn_Global);
         bind("Random", &Fn_Random);
 
@@ -736,6 +790,9 @@ namespace CB::platform::relay {
         bind("HasSpell", &Fn_HasSpell);
         bind("HasMagicEffect", &Fn_HasMagicEffect);
         bind("HasMagicEffectWithKeyword", &Fn_HasMagicEffectWithKeyword);
+        bind("IsSpeaking", &Fn_IsSpeaking);
+        bind("DialogueEmotion", &Fn_DialogueEmotion);
+        bind("DialogueEmotionValue", &Fn_DialogueEmotionValue);
         bind("IsFemale", &Fn_IsFemale);
         bind("IsChild", &Fn_IsChild);
         bind("IsUnique", &Fn_IsUnique);
@@ -751,6 +808,7 @@ namespace CB::platform::relay {
         bind("IsSleeping", &Fn_IsSleeping);
         bind("IsBleedingOut", &Fn_IsBleedingOut);
         bind("IsFlying", &Fn_IsFlying);
+        bind("IsTalking", &Fn_IsTalking);
         bind("IsInCombat", &Fn_IsInCombat);
         bind("IsWeaponDrawn", &Fn_IsWeaponDrawn);
         bind("IsInInterior", &Fn_IsInInterior);

@@ -5,6 +5,7 @@
 #include "core/serve/AnimationSetDataServer.h"
 #include "core/resolve/CacheKey.h"   // ReadCacheInput — the loose fallback base is an input of the cached asdsf
 #include "core/discover/BundleReader.h"
+#include "core/discover/PlannedBundles.h"
 #include "core/bootstrap/CompileGate.h"   // CB::EnsureCompiledAndArmed — lazy compile driven by the first open
 
 #include <hky/codec/format/AnimSetDataYaml.h>   // asd::ParseMovesetsYaml
@@ -135,7 +136,6 @@ namespace CB::core::serve {
         SetDataServeResult r;
 
         std::error_code ec;
-        const auto      order = hky::codec::ReadLoadOrder(loadOrderIni).value_or(hky::codec::LoadOrder{});
 
         // Gather (priority, delta) from BR .hky bundles ONLY — the primary format, each
         // bundle carrying a mod's behaviors AND its set-data together so the two stay
@@ -168,15 +168,14 @@ namespace CB::core::serve {
         std::vector<OpenBundle> modBundles;
         fs::path                masterBundle;   // Skyrim.hky path (dir or file), opened lazily
 
-        const fs::path pluginsRoot = dataDir / "community_behaviors" / "plugins";
-        if (fs::is_directory(pluginsRoot, ec)) {
-            for (fs::directory_iterator bi(pluginsRoot, ec), bend; !ec && bi != bend; bi.increment(ec)) {
-                const fs::path bundle = bi->path();
-                if (!HasExt(bundle.filename().string(), ".hky")) continue;
-                const std::string stem = PathKey(bundle.stem().string());  // "bfco" / "skyrim"
+        /// @note In the Resolver's order (PlannedBundles): a bundle the graphs leave out adds no set data either.
+        {
+            for (core::discover::PlannedBundle& planned : core::discover::PlannedBundles(dataDir, loadOrderIni)) {
+                const fs::path     bundle = planned.path;
+                const std::string& stem   = planned.stem;   // "bfco" / "skyrim"
                 if (stem == "skyrim") { masterBundle = bundle; continue; }  // base + char units, lazily
 
-                auto rd = BundleReader::Open(bundle);
+                auto rd = std::move(planned.reader);
                 if (!rd) { LOG_WARN("SetData: cannot read bundle '{}' — skipped.", bundle.string()); continue; }
 
                 // Roster additions (animationnames/<char>.txt) — collected even if the bundle
@@ -208,7 +207,7 @@ namespace CB::core::serve {
                                std::make_move_iterator(cs->animationNames.end()));
                 }
 
-                const int prio = order.Rank(stem);  // loadorder lists bare stems ("bfco")
+                const int prio = planned.rank;
 
                 asd::SingleFile delta;
                 std::string     warn;

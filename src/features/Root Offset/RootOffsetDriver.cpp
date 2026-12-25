@@ -3,6 +3,7 @@
 #include "features/Root Offset/RootOffsetDriver.h"
 
 #include "features/Advanced Controller/CharDebugHud.h"
+#include "features/Advanced Controller/CharDragon.h"
 #include "features/Advanced Controller/CharFeet.h"
 #include "features/Advanced Controller/CharHang.h"
 #include "features/Advanced Controller/CharMotionMatching.h"
@@ -92,18 +93,22 @@ namespace CB::feature::rootoffset {
         void Incline(const ::hkbCharacter& character, ::hkbGeneratorOutput& output)
         {
             const RE::Actor* actor = platform::game::ActorOf(&character);
+            /// @note On a dragon she lies along its skin (CharDragon.h, Tilt): the whole turn about her feet, in place of the lean.
+            const hky::physics::Quat lies  = actor && actor->IsPlayerRef() ? ch::dragon::Tilt() : hky::physics::Quat{};
+            const bool               lying = std::fabs(lies.w) < 0.99999f;
             const float      lean  = !actor ? 0.0f : actor->IsPlayerRef() ? ch::hang::Lean() : ch::travel::Lean(actor);
-            if (std::fabs(lean) < 1.0e-3f) return;
+            if (!lying && std::fabs(lean) < 1.0e-3f) return;
             const ::hkbCharacterSetup* setup    = character.m_setup.val();
             const ::hkaSkeleton*       skeleton = setup ? setup->m_animationSkeleton.val() : nullptr;
             const int                  bone     = skeleton ? RootBone(*skeleton) : -1;
             if (bone < 0 || !output.isValid(::hkbGeneratorOutput::TRACK_POSE) || bone >= output.getNumPoseLocal()) return;
             ::hkQsTransform& root = output.accessPoseLocal()[bone];
             /// @note About her right: from up toward ahead.
-            const ik::Quat r                = ik::Normalized(ik::AxisAngle({ 1.0f, 0.0f, 0.0f }, -lean) * Q(root.m_rotation));
+            const ik::Quat about            = lying ? ik::Quat{ lies.x, lies.y, lies.z, lies.w } : ik::AxisAngle({ 1.0f, 0.0f, 0.0f }, -lean);
+            const ik::Quat r                = ik::Normalized(about * Q(root.m_rotation));
             root.m_rotation.m_vec.getQuad() = _mm_setr_ps(r.x, r.y, r.z, r.w);
             static std::atomic<bool> logged{ false };
-            if (!logged.exchange(true)) LOG_INFO("root offset: she lies along a slope, {:.0f} deg", lean * 57.29578f);
+            if (!lying && !logged.exchange(true)) LOG_INFO("root offset: she lies along a slope, {:.0f} deg", lean * 57.29578f);
         }
 
         void OnRootGenerate(RootGenerate::Next next, ::hkbBehaviorGraph* self, const ::hkbContext& context, ::hkbGeneratorOutput& output, bool setCharacterPose,

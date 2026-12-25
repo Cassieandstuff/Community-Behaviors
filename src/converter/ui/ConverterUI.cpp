@@ -3,6 +3,7 @@
 
 #include "ui/ConverterUI.h"
 
+#include "core/debug/Choice.h"       // the rule for a choice in debug.ini, shared with the plugin
 #include "core/debug/DebugFlags.h"   // CB::core::debug::kFlags — the canonical plugin debug-flag registry (shared, dependency-free)
 
 #include "platform/Platform.h"
@@ -134,15 +135,6 @@ void IniSet(const fs::path& ini, const std::string& section, const std::string& 
 }
 
 void IniSetBool(const fs::path& ini, const std::string& section, const std::string& key, bool val) { IniSet(ini, section, key, val ? "true" : "false"); }
-
-/// @brief The hash debug.ini must carry to count: the same FNV-1a of settings.ini's bytes as core/debug/Settings.cpp's.
-std::string SettingsStamp(const fs::path& settingsIni) {
-    std::ifstream in(settingsIni, std::ios::binary);
-    const std::string bytes = in ? std::string(std::istreambuf_iterator<char>(in), {}) : std::string();
-    std::uint64_t h = 1469598103934665603ull;
-    for (const unsigned char c : bytes) h = (h ^ c) * 1099511628211ull;
-    return std::format("{:016x}", h);
-}
 
 bool IsPlayerKey(std::string_view section, std::string_view key) {
     for (const auto& p : CB::core::debug::kPlayerKeys)
@@ -317,7 +309,8 @@ static void DrawCompatibility(const CB::converter::LoadOrderPlan& plan) {
     namespace reg = CB::config::compat;
     if (!plan.ok || plan.compat.empty()) return;
     bool incompatible = false;
-    for (const auto& c : plan.compat) incompatible = incompatible || c.finding.entry->severity == reg::Severity::Incompatible;
+    for (const auto& c : plan.compat)
+        incompatible = incompatible || c.finding.entry->severity == reg::Severity::Incompatible || c.finding.entry->severity == reg::Severity::Banned;
     const std::string header = "Compatibility: " + std::to_string(plan.compat.size()) + " mod(s) CB does not coexist with";
     ImGui::SetNextItemOpen(incompatible, ImGuiCond_Once);
     if (!ImGui::CollapsingHeader(header.c_str())) return;
@@ -327,7 +320,8 @@ static void DrawCompatibility(const CB::converter::LoadOrderPlan& plan) {
     ImGui::BeginChild("compat", ImVec2(0, h), true);
     for (const auto& c : plan.compat) {
         const reg::Entry& e = *c.finding.entry;
-        const ImVec4 colour = e.severity == reg::Severity::Incompatible ? ImVec4(0.95f, 0.5f, 0.45f, 1.0f)
+        const ImVec4 colour = e.severity == reg::Severity::Banned       ? ImVec4(1.0f, 0.3f, 0.3f, 1.0f)
+                            : e.severity == reg::Severity::Incompatible ? ImVec4(0.95f, 0.5f, 0.45f, 1.0f)
                             : e.severity == reg::Severity::Warn         ? ImVec4(0.95f, 0.8f, 0.45f, 1.0f)
                                                                         : ImVec4(0.7f, 0.7f, 0.7f, 1.0f);
         ImGui::TextColored(colour, "[%.*s] %.*s", static_cast<int>(reg::SeverityName(e.severity).size()), reg::SeverityName(e.severity).data(),
@@ -340,6 +334,8 @@ static void DrawCompatibility(const CB::converter::LoadOrderPlan& plan) {
             else ImGui::TextWrapped("    %.*s", static_cast<int>(a.text.size()), a.text.data());
         }
         if (!off.empty()) ImGui::TextDisabled("    CB switches off: %s", off.c_str());
+        if (!e.instead.empty()) ImGui::TextWrapped("    Banned: the converter builds nothing while it is enabled. Instead: %.*s",
+                                                   static_cast<int>(e.instead.size()), e.instead.data());
     }
     ImGui::EndChild();
 }
@@ -495,7 +491,7 @@ void ConverterUI::DrawDebugTab() {
     namespace dbg = CB::core::debug;
     ImGui::TextUnformatted("The plugin's player settings, flags and debug list, as the game reads them at launch.");
     ImGui::TextDisabled("settings.ini is the build's (every update replaces it), player.ini the player's own, debug.ini the "
-                        "debug choices until the next update. Changes apply on the NEXT game launch.");
+                        "debug choices, each kept until an update changes its own default. Changes apply on the NEXT game launch.");
     ImGui::Separator();
 
     if (m_dataDir.empty()) {
@@ -508,30 +504,33 @@ void ConverterUI::DrawDebugTab() {
     const fs::path playerIni   = dir / "player.ini";
     const fs::path debugIni    = dir / "debug.ini";
     const fs::path markerDir   = fs::path(m_dataDir) / "community_behaviors";
-    /// @note The plugin's rule (core/debug/Settings.cpp): debug.ini counts only over the settings.ini it was written on.
-    const std::string stamp      = SettingsStamp(settingsIni);
-    const bool        debugValid = IniGet(debugIni, "Round", "sSettings") == stamp;
-
-    const auto read = [&](const std::string& section, const std::string& key) -> std::optional<bool> {
-        if (IsPlayerKey(section, key))
+    const auto held = [](const fs::path& ini, const std::string& section, const std::string& key) -> std::optional<std::string> {
+        const std::string v = IniGet(ini, section, key);
+        return v.empty() ? std::nullopt : std::optional<std::string>(v);
+    };
+    const auto shipped = [&](const std::string& section, const std::string& key, bool def) {
+        return held(settingsIni, section, key).value_or(def ? "true" : "false");
+    };
+    const auto read = [&](const std::string& section, const std::string& key, bool def) -> std::optional<bool> {
+        if (IsPlayerKey(section, key)) {
             if (const auto v = IniGetBool(playerIni, section, key)) return v;
-        if (!IsPlayerKey(section, key) && debugValid)
+        } else if (dbg::choice::Stands(held(debugIni, dbg::choice::kOverSection, dbg::choice::OverKey(section, key)), shipped(section, key, def))) {
             if (const auto v = IniGetBool(debugIni, section, key)) return v;
+        }
         return IniGetBool(settingsIni, section, key);
     };
-    const auto write = [&](const std::string& section, const std::string& key, bool on) {
+    /// @note A choice back at its default stays in the file here; the plugin clears it at the next launch.
+    const auto write = [&](const std::string& section, const std::string& key, bool on, bool def) {
         if (IsPlayerKey(section, key)) return IniSetBool(playerIni, section, key, on);
-        std::error_code ec;
-        if (!debugValid) fs::remove(debugIni, ec);
-        IniSet(debugIni, "Round", "sSettings", stamp);
         IniSetBool(debugIni, section, key, on);
+        IniSet(debugIni, dbg::choice::kOverSection, dbg::choice::OverKey(section, key), shipped(section, key, def));
     };
     const auto row = [&](const std::string& section, const std::string& key, const std::string& label, std::string_view help, bool def,
                          const std::string& id, const char* where) {
-        const std::optional<bool> set = read(section, key);
+        const std::optional<bool> set = read(section, key, def);
         const bool                on  = set.value_or(def);
         bool                      cur = on;
-        if (ImGui::Checkbox((label + "##" + id).c_str(), &cur) && cur != on) write(section, key, cur);
+        if (ImGui::Checkbox((label + "##" + id).c_str(), &cur) && cur != on) write(section, key, cur, def);
         if (!help.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", std::string(help).c_str());
         ImGui::SameLine();
         ImGui::TextDisabled("[%s, %s%s]", id.c_str(), where, set ? "" : ", default");

@@ -6,6 +6,8 @@
 #include "core/serve/ByteServe.h"
 #include "core/serve/conditions/Conditions.h"
 #include "core/bootstrap/Compat.h"
+#include "core/resolve/ComponentMessages.h"
+#include "platform/hooks/StandDown.h"
 #include "core/bootstrap/CompileGate.h"
 #include "core/bootstrap/LoadGate.h"
 #include "core/debug/DebugOverlay.h"
@@ -43,8 +45,6 @@
 #include <mutex>         // EnsureCompiledAndArmed one-shot latch
 #include <optional>      // AnimParallel: the pool it holds
 #include <process.h>   // _beginthreadex — large-stack warm-up thread
-
-#include "features/Dynamic Generators/Bindings.h"   // ListenForBindings — cb::bindings messages from other plugins
 
 namespace CB {
 
@@ -507,6 +507,14 @@ namespace CB {
         CB_ZONE(zone, "warm-up: init (bundles, scan, skeletons)");
         ApplyThreadSetting();           // before anything sizes a pool
         ApplySchemaCompilerSetting();   // configures SharedRegistry's dir — MUST precede Init's compile
+        /// @note The cache key and the declared components need every plugin's components: wait for the close
+        ///       (kInputLoaded, or the first wait on Init). Logged, to see what it costs.
+        {
+            const auto t0 = std::chrono::steady_clock::now();
+            CB::core::resolve::WaitComponentsClosed();
+            LOG_INFO("Community Behaviors: Init waited {:.0f} ms for other plugins' components",
+                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        }
         /// @note CachePresent runs even when a regen is forced: its first call fixes this launch's cache key (the inputs
         ///       as found now, before anything compiles).
         const bool cachePresent = g_resolver.CachePresent(std::filesystem::current_path() / "Data");
@@ -547,6 +555,14 @@ namespace CB {
     static void OnMessage(SKSE::MessagingInterface::Message* a_msg)
     {
         if (!a_msg) return;
+        /// @note Every plugin's load-time hooks are in by now, and nothing of the game has loaded: the last moment CB can
+        ///       still stand down whole (core/bootstrap/Compat.h).
+        if (a_msg->type == SKSE::MessagingInterface::kPostPostLoad) CB::core::bootstrap::compat::CheckInjectionSites();
+        if (CB::platform::hooks::StoodDown()) return;
+
+        /// @note The backstop: the first wait on Init (the archives' hook, after every plugin's kPostLoad and kPostPostLoad)
+        ///       normally closes the declarations first.
+        if (a_msg->type == SKSE::MessagingInterface::kInputLoaded) CB::core::resolve::CloseComponents();
 
         if (a_msg->type == SKSE::MessagingInterface::kPostLoad) {
             CB::core::bootstrap::compat::Postflight();
@@ -570,6 +586,7 @@ namespace CB {
             CB::core::debug::InstallTrace();   // arm [Debug] bRuntimeTrace before the present hook is live
             CB::core::debug::Install();         // DebugOverlay SMF HUD element + menu toggle
             CB::platform::hooks::RecheckTakeover(); // every plugin has hooked by now: hand back what they patched
+            CB::core::bootstrap::compat::CheckInjectionSites(true);   // a mod that hooked after kPostPostLoad
             /// @note CB's own Havok classes, before any behavior loads (the first actor graph loads after the menu).
             if (const auto* schema = hky::schema::SharedRegistry())
                 CB::platform::classes::RegisterAll(*schema);
@@ -593,8 +610,9 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
     PluginLogger::Init("CommunityBehaviors", "Community Behaviors");
     /// @note Settings may already have been read during static initialization, with no log to say so.
     CB::core::debug::LogPending();
-    /// @note Before the first FlagOn of any hook or feature: a mod found here switches the flags it clashes with off.
-    CB::core::bootstrap::compat::Preflight();
+    /// @note Before the first FlagOn of any hook or feature: a mod found here switches the flags it clashes with off. A
+    ///       banned one stands CB down: nothing below is installed, and SKSE carries on without CB.
+    if (CB::core::bootstrap::compat::Preflight() == CB::core::bootstrap::compat::Verdict::StandDown) return true;
     CB::g_mainThreadId = ::GetCurrentThreadId();   // main thread — for the compile-gate thread diagnostic
     LOG_INFO("Community Behaviors v{} loading — runtime behavior compiler.",
              SKSE::PluginDeclaration::GetSingleton()->GetVersion().string("."));
@@ -686,6 +704,8 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
             CloseHandle(reinterpret_cast<HANDLE>(h));
         } else {
             LOG_ERROR("Community Behaviors: failed to spawn Init thread — running Init synchronously (load may stall).");
+            /// @note Init waits for the components to close, and on this thread nothing later could close them: close now.
+            CB::core::resolve::CloseComponents();
             CB::InitThread(nullptr);   // fallback: correctness over responsiveness
         }
     }
@@ -696,7 +716,8 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
         return false;
     }
     messaging->RegisterListener(CB::OnMessage);
-    CB::feature::dynamic::ListenForBindings(*messaging);
+    /// @note Before any plugin's kPostLoad, when plugins send their components (<CB-Components.h>).
+    CB::core::resolve::ListenForComponents();
 
     LOG_INFO("Community Behaviors loaded.");
     return true;

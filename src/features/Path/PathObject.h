@@ -49,6 +49,8 @@ namespace CB::feature::path {
     /// @return false when the graph has no such variable, or it is not a POINTER
     /// @note  The object it replaces there, if CB's, is retired: freed a few seconds later.
     bool Write(const ::hkbContext& context, std::string_view variable, std::shared_ptr<const hky::locomotion::Path> path);
+    /// @brief Makes `object` that value, whatever class of CB's it is: one a graph was loaded with, or any other that outlives the graph.
+    bool Put(const ::hkbContext& context, std::string_view variable, ::hkReferencedObject* object);
     /// @brief The value of the POINTER variable `variable` in `context`'s graph; null when none, or not a path.
     const PathObject* Read(const ::hkbContext& context, std::string_view variable);
 

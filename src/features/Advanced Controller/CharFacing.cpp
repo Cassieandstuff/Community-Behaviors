@@ -11,6 +11,11 @@
 #include "CharDebugHud.h"
 #include "CharMovementTuning.h"
 #include "CharFacing.h"
+#include "CharDragon.h"
+#include "CharPresses.h"
+#include "CharStick.h"
+#include "CharItemReach.h"
+#include "CharMoves.h"
 #include "CharGround.h"
 #include "CharComponents.h"
 #include "CharMovementModel.h"
@@ -113,7 +118,29 @@ namespace CB::feature::controller {
             bool                          lastSpinning = false;
             Slope       slope;
             EngineSpeed engineSpeed;
+            /// @brief The engine's speed for each gait once it last held steady (SettledEngine), the last frame's, and how many frames it held.
+            std::array<float, 4> engineSettled{};
+            float                engineLast   = 0.0f;
+            int                  engineSteady = 0;
         };
+
+        /// @brief The speed the engine's cap is going to: while it climbs (0.18 s from a stand to a run), the speed it last settled at for this
+        ///        gait; else where it is. For the search only (WalkAhead.h's WalkNow::caps, pose-node): told the climbing cap, it read her as
+        ///        staying slow and picked a run loop before every run start. The model still steps with the cap where it is.
+        float SettledEngine(Driven& d, Gait gait, float engine)
+        {
+            constexpr float kSteady = 0.5f;   ///< units/s a frame: no more change than this is the cap holding
+            constexpr int   kFrames = 3;
+            const auto      g       = (std::min)(static_cast<std::size_t>(gait), d.engineSettled.size() - 1);
+            const bool      rising  = engine > d.engineLast + kSteady;
+            /// @note Never a stand's 0: the engine may keep the gait while she stands, and the start from a stand is what it is kept for.
+            if (std::fabs(engine - d.engineLast) <= kSteady) {
+                if (++d.engineSteady >= kFrames && engine >= 1.0f) d.engineSettled[g] = engine;
+            } else
+                d.engineSteady = 0;
+            d.engineLast = engine;
+            return rising && d.engineSettled[g] > engine ? d.engineSettled[g] : engine;
+        }
         /// @brief Every driven actor's state, by FormID (the player today; a ridden horse next).
         /// @note  Each actor's frame runs on one movement job at a time, so only that actor's frame touches its entry: the
         ///        lock guards the table, not the entries. Map nodes are stable, so an entry's reference outlives later
@@ -748,16 +775,28 @@ namespace CB::feature::controller {
             component::Apply(*player, cf);
             in   = cf.input;
             caps = cf.caps;
-            /// @note On a beam the stick means a way along it (or a turn on the spot), whatever it points at between.
-            if (rail::On()) {
-                rail::Steer(pos, gait == Gait::Sprint, s, in, caps);
+            const bool newMoves = moves::New();
+            /// @note The stick as she holds it, before anything steers it (CharStick.h), and the press count's start (CharPresses.h): the dragon
+            ///       and the new parkour read both, whatever parkour is on.
+            stick::Note(in, in.haveStick ? deflection : 0.0f);
+            presses::Register();
+            /// @note On a beam the stick means a way along it (or a turn on the spot), whatever it points at between. The old parkour's: with the
+            ///       new one (CharMoves.h) none of these is asked (old-parkour-goes.md, controller's lines).
+            if (rail::On() && !newMoves) {
+                rail::Steer(pos, gait == Gait::Sprint, s, in, caps, in.haveStick ? deflection : 0.0f);
                 /// @note And pushed at a wall she stops at it, as at a beam's end.
                 if (!rail::Riding()) wall::Steer(in, caps);
                 hang::Steer(s, in);
                 through::Steer(s, in);
+            } else if (newMoves && !itemreach::Leads()) {
+                /// @note On a beam the new parkour's (CharMoves.h, beams.md): the stick a way along it or a turn on the spot. While an item leads her a
+                ///       beam gives no stick, as the rail gave none.
+                moves::BeamSteer(pos, gait == Gait::Sprint, s, in, caps);
             }
             move::Step(s, in, caps, cf.profile, pos.x, pos.y, deltaTime);
-            if (rail::On()) hang::Face(s, heading, deltaTime), through::Face(s, heading, deltaTime);
+            if (rail::On() && !newMoves) hang::Face(s, heading, deltaTime), through::Face(s, heading, deltaTime);
+            if (float on = 0.0f; dragon::Heading(on)) s.yaw = on, s.yawRate = 0.0f;
+            else if (newMoves && moves::Heading(on)) s.yaw = on, s.yawRate = 0.0f;
             /// @note The capsule turns the body: the movement model's facing (speed-gated: it turns with the ground covered),
             ///       which the animation follows and never drives. The graph scales it (CBMotionModifier turnRateScale: an
             ///       attack or a state may hold the facing still).
@@ -786,7 +825,12 @@ namespace CB::feature::controller {
             Face(out, heading, s.yaw, speed > 0.5f ? std::atan2(s.vx, s.vy) : kNoDirection, deltaTime);
             es = EngineSpeed{ true, engineFull, speed, engineDir, out->angles[2] };
 
-            move::Publish(player->GetFormID(), move::Snapshot{ s, in, caps, cf.profile, pos.x, pos.y });
+            /// @note The search is told the speed she is going to (SettledEngine), the model stepped with the cap where it is.
+            move::Caps aheadCaps = caps;
+            /// @note By the engine's own gait and speeds: the cap is proportional to the engine's speed whatever the intent and the rules made of
+            ///       the gait. Under a unit (a stand's first frame) it is left as it is.
+            if (const float settled = SettledEngine(d, toggle, engineFull); engineFull >= 1.0f) aheadCaps.forward = caps.forward * settled / engineFull;
+            move::Publish(player->GetFormID(), move::Snapshot{ s, in, aheadCaps, cf.profile, pos.x, pos.y });
             /// @note Diagnostic: twice a second while moving or asked to move, the model's inputs and output (a stick held
             ///       at no speed is a stall).
             static auto lastDiag = std::chrono::steady_clock::now();

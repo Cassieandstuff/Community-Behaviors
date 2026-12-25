@@ -10,6 +10,13 @@
 
 namespace CB::platform::game {
 
+    /// @brief Runs an action on its source actor: the idle tree picks what it does, and its event goes to the graph. The
+    ///        player's presses and an AI's choices all come through here (TESActionData::Process, ActorMediator's queue).
+    /// @param action `flags` bit 0: only a test of whether it could run, nothing is sent (the AI looks before it asks)
+    /// @return whether the graph took it
+    /// @note  It may call itself once more for the same action.
+    bool ActorMediator_RunAction(void* mediator, RE::TESActionData* action);
+
     /// @brief Subtracts `damage` from `actor`'s Health: every source of health damage funnels here (weapon and arrow
     ///        hits, hostile magic, reflected damage, falls, drowning and water damage).
     /// @note Scales `damage` by the difficulty multiplier first (with `dontAdjustDifficulty`, only when that lowers

@@ -3,17 +3,18 @@
 #include "features/Path/PathWalk.h"
 
 #include "features/Advanced Controller/CharComponents.h"
+#include "features/Advanced Controller/CharFooted.h"
 #include "features/Advanced Controller/CharGround.h"
 #include "features/Advanced Controller/CharMovementModel.h"
-#include "features/Advanced Controller/CharNodes.h"
-#include "features/Advanced Controller/CharRail.h"
+#include "features/Advanced Controller/CharCells.h"
 #include "features/Advanced Controller/CharSpeedProfile.h"
 #include "features/Advanced Controller/CharSprint.h"
-#include "features/Advanced Controller/CharThrough.h"
 
+#include <platform/hooks/Override.h>
 #include <platform/physics/GameWorld.h>
 #include <platform/profile/Profile.h>
 
+#include <BSHavok/bhkCharProxyController.h>
 #include <Physics/Collide/Agent/Collidable/hkpCollidable.h>
 
 #include <PluginLogger.h>
@@ -73,23 +74,11 @@ namespace CB::feature::path::walk {
             }
         }
 
-        /// @brief The navmesh of where she is: nodes::World::floor, the interior's own indoors; without that field `own`, which is only outside.
-        /// @note  A template so that this builds with and without the nav-ai topic, whose field it is. Once that has landed: `world.floor.get()`.
-        template <class World>
-        const hky::nav::NavWorld* FloorOf(const World& world)
-        {
-            if constexpr (requires { world.floor.get(); }) return world.floor.get();
-            else return world.own.get();
-        }
         /// @brief The way on foot: none of our jumps and climbs, and room she only fits crouched when `low`.
-        /// @note  The same for nav-ai's NavQuery: without it every way may go through low room.
-        template <class Nav>
-        hky::nav::PathResult OnFoot(const Nav& nav, const ph::Vec3& from, const ph::Vec3& to, bool low)
+        hky::nav::PathResult OnFoot(const hky::nav::NavWorld& nav, const ph::Vec3& from, const ph::Vec3& to, bool low)
         {
             constexpr ph::Vec3 kReach{ 40.0f, 40.0f, 24.0f };
-            if constexpr (requires { nav.FindPath(from, to, kReach, { .links = 0, .crouches = low, .crawls = low }); })
-                return nav.FindPath(from, to, kReach, { .links = 0, .crouches = low, .crawls = low });
-            else return nav.FindPath(from, to, kReach, 0);
+            return nav.FindPath(from, to, kReach, { .links = 0, .crouches = low, .crawls = low });
         }
 
         bool Leading(RE::Actor& actor) { return g_on.load(std::memory_order_acquire) && actor.IsPlayerRef(); }
@@ -100,14 +89,19 @@ namespace CB::feature::path::walk {
             namespace move = ch::move;
             move::Input&       in = f.input;
             const RE::NiPoint3 at = actor.GetPosition();
-            /// @note Her speed as the model has it: the actor's own trails it by a frame.
+            /// @note Her speed as the model has it, and her body's own velocity, which trails it by the ground spring: she is braked for the second.
             move::Snapshot    snap;
             ch::sprint::State toggle;
             lc::WayWalk::In   now;
             now.pushing = in.haveStick && !in.turnInPlace, now.stick = std::atan2(in.stickX, in.stickY);
-            now.footed  = !ch::rail::Keeps() && !ch::through::Busy() && !in.airborne;
+            now.footed  = !ch::OffFeet() && !in.airborne;
             now.feet    = { at.x, at.y, at.z }, now.facing = actor.GetAngleZ();
             now.speed   = move::Current(snap) ? std::hypot(snap.state.vx, snap.state.vy) : 0.0f;
+            if (auto* const cc = actor.GetCharController()) {
+                ::hkVector4 v;
+                reinterpret_cast<::bhkCharacterController*>(cc)->GetLinearVelocityImpl(v);
+                now.going = { v(0) * ph::kHavokToGame, v(1) * ph::kHavokToGame, 0.0f };
+            }
             now.walk = ch::speed::Standing(&actor, lc::Gait::Walk), now.run = ch::speed::Standing(&actor, lc::Gait::Run);
             now.hurry      = ch::sprint::Current(toggle) && toggle.wanted;
             const auto out = With([&](Hers& w) {
@@ -141,9 +135,15 @@ namespace CB::feature::path::walk {
         With([&](Hers& w) {
             w.walk.Begin();
             w.walk.Rest();
+            w.walk.Keep(true);
             w.body = body, w.turn = turn;
             ++w.prepared;
         });
+    }
+
+    void Arrive()
+    {
+        With([](Hers& w) { w.walk.Keep(false); });
     }
 
     void Hold(const lc::Stand& to)
@@ -168,7 +168,7 @@ namespace CB::feature::path::walk {
         Now              out;
         out.at = w.walk.State(), out.there = w.walk.There(), out.broke = w.walk.Broke(), out.why = w.walk.Why();
         out.pushing = w.pushing && Clock() - w.ledAt < 0.25;
-        out.to = w.walk.To(), out.left = w.walk.Left();
+        out.to = w.walk.To(), out.left = w.walk.Left(), out.turn = w.walk.Turn();
         return out;
     }
 
@@ -218,6 +218,17 @@ namespace CB::feature::path::walk {
         return w.walk.Corners();
     }
 
+    std::uint32_t Pin(const RE::Actor& actor, const ph::Vec3& at)
+    {
+        const RE::NiPoint3 feet = actor.GetPosition();
+        const float        dx = at.x - feet.x, dy = at.y - feet.y;
+        lc::Stand          here;
+        here.feet = { feet.x, feet.y, feet.z };
+        /// @note Right on top of it there is no way to face.
+        here.facing = std::hypot(dx, dy) > 10.0f ? std::atan2(dx, dy) : actor.GetAngleZ();
+        return With([&](Hers& w) { return w.walk.Pin(here) ? w.walk.Turn() : 0u; });
+    }
+
     void Let(std::uint32_t turn)
     {
         With([&](Hers& w) {
@@ -242,9 +253,10 @@ namespace CB::feature::path::walk {
         lc::StandWorld by{ world, ch::SceneryFilter(*hull.collidable), { ph::ShapeRef(ph::ShapeRef{}, &live), up, ch::ReadHullShape(hull).other }, {}, {} };
         /// @note Loose things (layer 4, the items themselves among them) are pushed aside and reached over: they are in no one's way.
         by.filter.ignoreLayers |= 1ull << 4;
-        /// @note Without a navmesh under her she goes straight.
-        const auto known = ch::nodes::Known();
-        if (const auto* nav = known ? FloorOf(*known) : nullptr) {
+        /// @note Without a navmesh under her she goes straight. The floor is CharCells' (D1c): the interior's own navmesh indoors, our
+        ///       tiles outside; held until FindStandWay is done with it.
+        const auto floor = ch::cells::FloorAt(q->ask.body.feet);
+        if (const auto* nav = floor.get()) {
             by.nearest = [nav](const ph::Vec3& at, const ph::Vec3& reach) { return nav->Nearest(at, reach); };
             by.path    = [nav](const ph::Vec3& from, const ph::Vec3& to, bool low) {
                 hky::nav::PathResult found = OnFoot(*nav, from, to, low);
@@ -263,5 +275,23 @@ namespace CB::feature::path::walk {
         }
         With([&](Hers& w) { w.walk.Answer(q->turn, std::move(way)); });
     }
+
+    namespace {
+
+        using CheckSupport = platform::hooks::Override<&::bhkCharProxyController::CheckSupportImpl>;
+
+        /// @brief Her physics step: once a step, inside UpdatePhysics, where the world may be asked.
+        /// @note  Its own subscription, so that the way is found whatever else of hers is on.
+        void OnCheckSupport(CheckSupport::Next next, ::bhkCharacterController* self)
+        {
+            next(self);
+            if (!g_asks.load(std::memory_order_acquire) || !self) return;
+            /// @note Not while she rides: her own body is not the one that walks then.
+            if (ch::IsManaged(*self) && ch::IsPlayer(self) && ch::IsControlled(self)) Solve(ch::GetHull(*self));
+        }
+
+        [[maybe_unused]] const bool s_solve = CheckSupport::Subscribe(&OnCheckSupport, platform::hooks::Priority::First, "PathWalk");
+
+    }  // namespace
 
 }  // namespace CB::feature::path::walk

@@ -241,4 +241,53 @@ namespace CB::platform::hooks {
                  st.live.size() - restored - lost, st.live.size(), wrapped, restored, lost);
     }
 
+    std::size_t HandBackTakeover()
+    {
+        State&      st     = Takeover();
+        std::size_t handed = 0, behind = 0;
+        for (const auto& in : st.live) {
+            if (std::memcmp(reinterpret_cast<const void*>(in.at), in.jump.data(), 5) == 0) {
+                REL::safe_write(in.at, in.original.data(), in.original.size());
+                ++handed;
+                continue;
+            }
+            if (std::memcmp(reinterpret_cast<const void*>(in.at), in.original.data(), 5) == 0) continue;   // handed back already
+            LOG_WARN("havok runtime: {} stays behind another plugin's entry detour ({}) — CB's matched body runs it, with no subscriber",
+                     in.name, ModuleOf(in.at));
+            ++behind;
+        }
+        FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+        LOG_INFO("havok runtime: stand-down — {} of {} functions handed back to vanilla, {} behind another plugin's detour", handed,
+                 st.live.size(), behind);
+        return behind;
+    }
+
+    std::vector<std::string> ForeignPatches()
+    {
+        std::vector<std::string> out;
+        for (const auto& in : Takeover().live) {
+            const bool ours = std::memcmp(reinterpret_cast<const void*>(in.at), in.jump.data(), 5) == 0;
+            const bool tail = std::memcmp(reinterpret_cast<const void*>(in.at + 5), in.body.data(), in.body.size()) == 0;
+            if (ours && tail) continue;
+            std::string where;
+            if (!ours) {
+                /// @note A detour's entry is `jmp rel32` (MinHook, SKSE's branch): name what it reaches.
+                const auto* p = reinterpret_cast<const std::uint8_t*>(in.at);
+                std::uintptr_t dst = 0;
+                if (p[0] == 0xE9) {
+                    std::int32_t disp;
+                    std::memcpy(&disp, p + 1, 4);
+                    dst = in.at + 5 + disp;
+                    const auto* stub = reinterpret_cast<const std::uint8_t*>(dst);
+                    if (stub[0] == 0xFF && stub[1] == 0x25 && stub[2] == 0 && stub[3] == 0 && stub[4] == 0 && stub[5] == 0)
+                        std::memcpy(&dst, stub + 6, 8);
+                }
+                where = dst ? "entry detour to " + ModuleOf(dst) : "entry rewritten";
+            }
+            if (!tail) where += (where.empty() ? "" : "; ") + DescribePatch(in);
+            out.push_back(std::string(in.name) + ": " + where);
+        }
+        return out;
+    }
+
 }  // namespace CB::platform::hooks
