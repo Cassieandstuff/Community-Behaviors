@@ -166,10 +166,10 @@ namespace CB::feature::face {
             bool close   = true;  ///< within fLodDistance:LOD: modifiers and expressions
         };
         /// @note The same test as the game's: from the face manager's camera, 10 units of slack, and everything counts as near
-        ///       in a menu that pauses the game or for a head with flag 0x40. Ours, because the request flag lifts its limits.
+        ///       in a menu that pauses the game or for a head with flag 0x40. A head with flag 0x80 gets no shapes. Ours, because the request flag lifts all of these.
         Reach ReachOf(RE::BSFaceGenNiNode& head)
         {
-            constexpr std::uint16_t kAlwaysNear = 0x40;
+            constexpr std::uint16_t kAlwaysNear = 0x40, kNoShapes = 0x80;
             static const auto       setting     = [](const char* name, float otherwise) {
                 auto* const ini   = RE::INISettingCollection::GetSingleton();
                 auto* const value = ini ? ini->GetSetting(name) : nullptr;
@@ -177,6 +177,7 @@ namespace CB::feature::face {
             };
             static const float talking = setting("fTalkingDistance:LOD", 2000.0f), close = setting("fLodDistance:LOD", 500.0f);
 
+            if (head.GetRuntimeData().flags & kNoShapes) return { false, false };
             const auto* const ui      = RE::UI::GetSingleton();
             const auto* const manager = RE::BSFaceGenManager::GetSingleton();
             const auto* const camera  = manager ? reinterpret_cast<const RE::NiAVObject*>(manager->unk10) : nullptr;
@@ -425,19 +426,25 @@ namespace CB::feature::face {
 
         /// @brief How much is left of each of the game's own final values.
         struct Shares {
-            float expressions = 1.0f, modifiers = 1.0f, phonemes = 1.0f;
+            float expressions = 1.0f, modifiers = 1.0f, phonemes = 1.0f, custom = 1.0f;
+
+            [[nodiscard]] bool All() const { return expressions >= 1.0f && modifiers >= 1.0f && phonemes >= 1.0f && custom >= 1.0f; }
         };
 
         /// @brief The game's pass with its own values cut down, for the call only: the engine keeps them between frames, so
         ///        anything written into them for longer would stay after the clip.
+        /// @note  Under the lock their writers take, so that putting them back can't undo a reset from another thread. The same
+        ///        thread may take it again.
         void PassWithShares(ApplyMorphs::Next next, RE::BSFaceGenNiNode* head, bool reset, const Shares& shares)
         {
             auto* const data = head->GetRuntimeData().animationData.get();
-            if (!data) return next(head, reset);
-            const std::array<std::pair<RE::BSFaceGenKeyframeMultiple*, float>, 3> frames{
-                { { &data->expression3, shares.expressions }, { &data->modifier3, shares.modifiers }, { &data->phoneme3, shares.phonemes } }
-            };
-            std::array<std::vector<float>, 3> kept;
+            if (!data || shares.All()) return next(head, reset);
+            const std::array<std::pair<RE::BSFaceGenKeyframeMultiple*, float>, 4> frames{ { { &data->expression3, shares.expressions },
+                                                                                            { &data->modifier3, shares.modifiers },
+                                                                                            { &data->phoneme3, shares.phonemes },
+                                                                                            { &data->custom3, shares.custom } } };
+            std::array<std::vector<float>, 4> kept;
+            RE::BSSpinLockGuard               lock(data->lock);
             for (std::size_t i = 0; i < frames.size(); ++i) {
                 const auto& [frame, share] = frames[i];
                 if (!frame->values || share >= 1.0f) continue;
@@ -479,43 +486,57 @@ namespace CB::feature::face {
             std::vector<float>                                    weights;
             std::vector<std::pair<RE::BSGeometry*, const Files*>> parts;
             float                                                 share = 1.0f;
+            bool                                                  known = false;
             bool                                                  again = false;  ///< the head has to be shaped once more after this
             Reach                                                 reach;
             /// @note Adding to a head that was not started over would add on top of the last pass.
-            const bool fresh = reset || (head->GetRuntimeData().flags & kShapeNow) != 0;
+            const bool asked = (head->GetRuntimeData().flags & kShapeNow) != 0;
+            const bool fresh = reset || asked;
+            /// @note The game's pass never runs under our lock: every other head's would wait for it.
             {
                 State&           s = S();
                 std::scoped_lock lock(s.lock);
                 const auto       it = s.faces.find(id);
-                if (it == s.faces.end()) return next(head, reset);
-                Face& face         = it->second;
-                reach              = ReachOf(*head);
-                const auto* ui     = RE::UI::GetSingleton();
-                const bool  paused = ui && ui->numPausesGame > 0;
-                const float passed = paused ? 0.0f : (std::min)(std::chrono::duration<float>(from - face.shaped).count(), 0.1f);
-                face.shaped        = from;
-                bool alive         = false;
-                weights.reserve(face.shapes.size());
-                for (Value& each : face.shapes) {
-                    weights.push_back(Weight(each.value, each.age += passed));
-                    alive |= Left(each.age) > 0.0f;
-                }
-                share = GameShare(face.game.value, face.game.age += passed);
-                alive |= Left(face.game.age) > 0.0f;
-                again = !fresh || (alive && reach.talking);
-                if (alive && reach.talking && fresh)
-                    EachPart(*head, [&](RE::BSGeometry& part) {
-                        const auto known = s.parts.find(part.name.data());
-                        if (known == s.parts.end()) face.missing = true;
-                        else if (!known->second.empty()) parts.emplace_back(&part, &known->second);
-                    });
-                if (!alive && fresh) {
-                    s.faces.erase(it);
-                    g_faces.store(static_cast<int>(s.faces.size()), std::memory_order_release);
+                known = it != s.faces.end();
+                if (known) {
+                    Face& face         = it->second;
+                    reach              = ReachOf(*head);
+                    const auto* ui     = RE::UI::GetSingleton();
+                    const bool  paused = ui && ui->numPausesGame > 0;
+                    const float passed = paused ? 0.0f : (std::min)(std::chrono::duration<float>(from - face.shaped).count(), 0.1f);
+                    face.shaped        = from;
+                    bool alive         = false;
+                    weights.reserve(face.shapes.size());
+                    for (Value& each : face.shapes) {
+                        weights.push_back(Weight(each.value, each.age += passed));
+                        alive |= Left(each.age) > 0.0f;
+                    }
+                    share = GameShare(face.game.value, face.game.age += passed);
+                    alive |= Left(face.game.age) > 0.0f;
+                    again = !fresh || (alive && reach.talking);
+                    if (alive && reach.talking && fresh)
+                        EachPart(*head, [&](RE::BSGeometry& part) {
+                            const auto found = part.name.data() ? s.parts.find(part.name.data()) : s.parts.end();
+                            if (found == s.parts.end()) face.missing |= part.name.data() != nullptr;
+                            else if (!found->second.empty()) parts.emplace_back(&part, &found->second);
+                        });
+                    /// @note Out of reach nothing of ours shows, so what is old there is over: it must not show on the way back.
+                    const bool over = !alive || (!reach.talking && std::chrono::duration<float>(from - face.written).count() > kHoldSeconds + kEaseSeconds);
+                    if (over && fresh) {
+                        s.faces.erase(it);
+                        g_faces.store(static_cast<int>(s.faces.size()), std::memory_order_release);
+                    }
                 }
             }
 
-            PassWithShares(next, head, reset, { reach.close ? share : 0.0f, reach.close ? share : 0.0f, reach.talking ? share : 0.0f });
+            if (!known) return next(head, reset);
+
+            /// @note Without the request flag the game keeps to its own limits, and clears the face itself out of reach.
+            if (!asked && !reach.talking) next(head, reset);
+            else {
+                const float close = !asked || reach.close ? share : 0.0f, talking = !asked || reach.talking ? share : 0.0f;
+                PassWithShares(next, head, reset, { close, close, talking, asked && !reach.close ? 0.0f : 1.0f });
+            }
             if (!parts.empty()) {
                 const auto shaping = Clock::now();
                 for (const auto& [part, files] : parts) AddShapes(*part, *files, weights);
