@@ -3,6 +3,7 @@
 #include "CharTravel.h"
 #include <hky/locomotion/Path.h>
 #include "CharHang.h"
+#include "CharMoves.h"
 #include "CharRail.h"
 #include "CharWall.h"
 #include "CharHands.h"
@@ -1030,7 +1031,8 @@ namespace CB::feature {
                 ch::surface::SetAhead(actorId, ahead);
             }
             /// @note The player's affordance ring surveys one leg of this path a step.
-            if (ch::affordance::On() && ch::IsPlayer(self))
+            /// @note Not with the new parkour (CharMoves.h): it reads the world its own way.
+            if (ch::affordance::On() && ch::IsPlayer(self) && !ch::moves::New())
             {
                 const float facing = std::atan2(tangent.x, tangent.y);
                 ch::affordance::Survey(hull, path.at.data(), kPathPoints, kPathStep, facing);

@@ -12,6 +12,7 @@
 #include "CharMovementTuning.h"
 #include "CharFacing.h"
 #include "CharDragon.h"
+#include "CharMoves.h"
 #include "CharGround.h"
 #include "CharComponents.h"
 #include "CharMovementModel.h"
@@ -750,16 +751,22 @@ namespace CB::feature::controller {
             in   = cf.input;
             caps = cf.caps;
             /// @note On a beam the stick means a way along it (or a turn on the spot), whatever it points at between.
-            if (rail::On()) {
+            /// @note With the new parkour (CharMoves.h) the rail only keeps the stick (StickAxes, read by the dragon and the moves): it is
+            ///       never entered then, so Steer turns nothing; the wall, the hang and the opening are not asked.
+            const bool newMoves = moves::New();
+            if (rail::On() || newMoves) {
                 rail::Steer(pos, gait == Gait::Sprint, s, in, caps, in.haveStick ? deflection : 0.0f);
-                /// @note And pushed at a wall she stops at it, as at a beam's end.
-                if (!rail::Riding()) wall::Steer(in, caps);
-                hang::Steer(s, in);
-                through::Steer(s, in);
+                if (!newMoves) {
+                    /// @note And pushed at a wall she stops at it, as at a beam's end.
+                    if (!rail::Riding()) wall::Steer(in, caps);
+                    hang::Steer(s, in);
+                    through::Steer(s, in);
+                }
             }
             move::Step(s, in, caps, cf.profile, pos.x, pos.y, deltaTime);
-            if (rail::On()) hang::Face(s, heading, deltaTime), through::Face(s, heading, deltaTime);
+            if (rail::On() && !newMoves) hang::Face(s, heading, deltaTime), through::Face(s, heading, deltaTime);
             if (float on = 0.0f; dragon::Heading(on)) s.yaw = on, s.yawRate = 0.0f;
+            else if (newMoves && moves::Heading(on)) s.yaw = on, s.yawRate = 0.0f;
             /// @note The capsule turns the body: the movement model's facing (speed-gated: it turns with the ground covered),
             ///       which the animation follows and never drives. The graph scales it (CBMotionModifier turnRateScale: an
             ///       attack or a state may hold the facing still).

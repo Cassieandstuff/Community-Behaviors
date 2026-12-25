@@ -6,6 +6,7 @@
 #include "CharFeet.h"
 #include "CharGround.h"
 #include "CharHang.h"
+#include "CharMoves.h"
 #include "CharJumpTakeoff.h"
 #include "CharMotionMatching.h"
 #include "CharPoseQuery.h"
@@ -843,10 +844,10 @@ namespace CB::feature {
             const auto* body    = reinterpret_cast<const ::bhkCharacterController*>(cc);
             /// @note A pending wind-up counts too (the player's): the jump starts then play from their first frame.
             const bool  jumping = cc && (cc->context.currentState == RE::hkpCharacterStateType::kJumping || (body->m_flags & ch::kJumping) != 0 ||
-                                        (player->IsPlayerRef() && (ch::takeoff::Pending() || ch::hang::Busy())));
+                                        (player->IsPlayerRef() && (ch::takeoff::Pending() || ch::hang::Busy() || (ch::moves::New() && ch::moves::On()))));
             /// @note On her way to a hold she is off the ground from the first step: her stick is not asked then, and waiting for kAirDebounce read her as
             ///       one who stands, so a turn on the spot played in mid leap.
-            const bool  holds   = player->IsPlayerRef() && ch::hang::Holding();
+            const bool  holds   = player->IsPlayerRef() && (ch::hang::Holding() || (ch::moves::New() && ch::moves::On()));
             m.airFor            = in.airborne ? m.airFor + dt : 0.0f;
             const bool air      = jumping || (in.airborne && (m.airFor >= kAirDebounce || vz <= -kFallingSpeed));
             io[kMovementMode]   = air ? 1 : 0;

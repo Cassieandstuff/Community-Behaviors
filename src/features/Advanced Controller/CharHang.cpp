@@ -828,8 +828,18 @@ namespace CB::feature::controller::hang {
         LOG_INFO("hang: {} for a lip at ({:.0f}, {:.0f}, {:.0f}), {}, {:.2f} s away", leap.wall ? "goes up the wall" : "leaps", leap.lip.at.x, leap.lip.at.y, leap.lip.at.z, leap.lip.wall ? "a wall under it" : "nothing under it", leap.airTime);
     }
 
-    std::uint32_t JumpPresses() { return Presses::Get().Jumps(); }
-    std::uint32_t SneakPresses() { return Presses::Get().Sneaks(); }
+    /// @note Each registers the count as well: its frame hook does so only while parkour is on, and the dragon and the new parkour read them
+    ///       with it off. It counts from the first call.
+    std::uint32_t JumpPresses()
+    {
+        Presses::Get().Register();
+        return Presses::Get().Jumps();
+    }
+    std::uint32_t SneakPresses()
+    {
+        Presses::Get().Register();
+        return Presses::Get().Sneaks();
+    }
 
     bool Grab(const Hull& hull, const ph::Vec3& velocity, float from, float dt, bool leftEdge)
     {

@@ -7,6 +7,7 @@
 #include "CharFall.h"
 #include "CharGround.h"
 #include "CharHang.h"
+#include "CharMoves.h"
 #include "CharIntent.h"
 #include "CharItemReach.h"
 #include "CharStride.h"
@@ -1169,6 +1170,44 @@ namespace CB::feature {
             t.overX = leap.overX * leap.overSpeed / kGameUnitsPerHavok, t.overY = leap.overY * leap.overSpeed / kGameUnitsPerHavok;
         }
 
+        /// @brief The player's step on the new parkour (CharMoves.h, the debug choice): asked every step, on the ground too. Returns whether it
+        ///        ran the step. @note Has: in the air to the engine, no gravity, no fall counted, any jump waiting dropped. Off: on at its
+        ///        velocity, on her feet where it says she stands and there is floor, else falling from here.
+        bool MovesStep(::bhkCharacterController& c, Track& t, const ch::Hull& hull, const ch::FloorVerdict& fv, float dt)
+        {
+            const ::hkVector4 v0 = c.m_outVelocity;
+            const auto        mv = ch::moves::Step(c, hull, { v0(0) * kGameUnitsPerHavok, v0(1) * kGameUnitsPerHavok, v0(2) * kGameUnitsPerHavok },
+                                                   t.mode != Mode::Airborne, dt);
+            if (mv.does == ch::moves::Does::None) return false;
+            const float vx = mv.velocity.x / kGameUnitsPerHavok, vy = mv.velocity.y / kGameUnitsPerHavok, vz = mv.velocity.z / kGameUnitsPerHavok;
+            if (mv.does == ch::moves::Does::Has) {
+                if (t.mode != Mode::Airborne) EnterAirborne(c, t, AirEntry::Launched, fv, 0.0f);
+                if (t.windup >= 0.0f) ch::takeoff::End();
+                t.windup = -1.0f, t.route.launch.waiting = -1.0f;
+                DropGather(c, t);
+                t.hanging = t.leaping = t.leapHold = false;
+                c.m_flags &= ~ch::kJumping;
+                c.m_outVelocity.set(vx, vy, vz, 0.0f);
+                t.airTime = 0.0f, c.m_fallTime = 0.0f;
+                RebaseFall(c, t, HeightGame(c), 0.0f, "on a move");
+                return true;
+            }
+            if (mv.stands && ch::Supported(fv)) {
+                EnterGrounded(c, t, Mode::Grounded, "off a move, on her feet", fv, 0.0f);
+                SetSupportFrom(c, fv);
+                t.vx = vx, t.vy = vy;
+                GroundStep(c, t, fv, dt);
+                return true;
+            }
+            if (t.mode != Mode::Airborne) EnterAirborne(c, t, AirEntry::Launched, fv, 0.0f);
+            c.m_outVelocity.set(vx, vy, vz, 0.0f);
+            t.airTime = 0.0f, c.m_fallTime = 0.0f;
+            RebaseFall(c, t, HeightGame(c), 0.0f, "off a move");
+            t.entry = AirEntry::Launched, t.ground = {}, t.ax = t.ay = 0.0f;
+            AirStep(c, t, dt, false);
+            return true;
+        }
+
         /// @brief The player's step from the moment she has a hold (CharHang.h) until she is off it. Returns whether it ran the step.
         /// @note  No gravity and no fall: the hang says where her feet are, and the step's velocity takes them there. What she fell before the catch
         ///        is forgiven, and a fall after it counts from here.
@@ -1190,6 +1229,8 @@ namespace CB::feature {
                     return true;
                 }
             }
+            /// @note The new parkour, next: with it chosen none of the old hang's catches below runs for her.
+            if (ch::moves::New()) return MovesStep(c, t, hull, fv, dt);
             /// @note On the way down after a jump or off a wall, a hold of ours within reach is caught (traversal-cell-build.md step 4d).
             /// @note Careful off an edge (traversal-hfw.md P1.6): down to hang from it through the graph, the step she walked off on; or, the graph
             ///       not taking it, she falls and the edge is caught below (Grab, walked off included: the careful catch of the edge she left).
@@ -1303,7 +1344,7 @@ namespace CB::feature {
         /// @note  As while she hangs: in the air to the engine, nothing pulling, and no fall in it. Out of the far side she falls from there.
         bool ThroughStep(::bhkCharacterController& c, Track& t, const ch::Hull& hull, const ch::FloorVerdict& fv, float dt)
         {
-            if (!ch::through::Busy()) return false;
+            if (ch::moves::New() || !ch::through::Busy()) return false;
             hky::physics::Vec3 v;
             const auto         does = ch::through::Step(hull, dt, v);
             if (t.mode != Mode::Airborne) EnterAirborne(c, t, AirEntry::Jumped, fv, 0.0f), c.m_flags |= ch::kJumping;
@@ -1397,7 +1438,7 @@ namespace CB::feature {
         ///        up onto a fence. Returns whether it ran the step (she leapt).
         bool Parkour(::bhkCharacterController& c, Track& t, const ch::Hull& hull, const ch::FloorVerdict& fv, int want, float dt)
         {
-            if (!ch::rail::On() || !hull.valid) return false;
+            if (!ch::rail::On() || ch::moves::New() || !hull.valid) return false;
             ch::rail::SetLaunch(ch::launch::Tunables(c, hull, LaunchSpeed(c), JumpWindup(true)));
             const auto actor = ch::ManagedActor(c);
             if (!actor) return false;
@@ -1729,6 +1770,7 @@ namespace CB::feature {
                 t.sliding    = false;
                 t.leaping    = t.leapHold = t.hanging = false;
                 if (ch::IsPlayer(&c)) ch::rail::Leave("the engine took her", 0.0f), ch::hang::Leave("the engine took her"), ch::through::Leave("the engine took her");
+                if (ch::IsPlayer(&c) && ch::moves::New()) ch::moves::Lose("the engine took her");
                 if (t.windup >= 0.0f && ch::IsPlayer(&c)) ch::takeoff::End();
                 DropGather(c, t);
                 CancelCharge(t, "vanilla state resync");
@@ -1797,7 +1839,7 @@ namespace CB::feature {
                 /// @note Led to an item, the stick is not hers: nothing is vaulted or leapt on the way for having been pointed at.
                 if (ch::itemreach::Leads()) pushing = false;
                 ch::intent::Note(pushing, stick, gx, gy);
-                if (ch::rail::On()) ch::stride::Going(hull, gx, gy, pushing, stick, c.m_stepHeight * kGameUnitsPerHavok);
+                if (ch::rail::On() && !ch::moves::New()) ch::stride::Going(hull, gx, gy, pushing, stick, c.m_stepHeight * kGameUnitsPerHavok);
             }
             /// @note The walk assumes the pogo, which every ground state runs on a valid hull.
             const bool shadowed = WalkShadowOn() && pogo && ch::IsPlayer(&c);
@@ -1874,7 +1916,7 @@ namespace CB::feature {
                         if (ch::Supported(fv)) SetSupportFrom(c, fv);
                         GroundStep(c, t, fv, dt, true);
                     } else if (player && Parkour(c, t, hull, fv, want, dt)) {
-                    } else if (player && ch::launch::On() && hull.valid && !ch::rail::Riding() && SolvedLaunch(c, t, hull, fv, want, dt)) {
+                    } else if (player && ch::launch::On() && hull.valid && !ch::moves::New() && !ch::rail::Riding() && SolvedLaunch(c, t, hull, fv, want, dt)) {
                     } else {
                         if (want == ::HK_CHARACTER_JUMPING && t.windup < 0.0f && t.route.launch.waiting < 0.0f) {
                             t.windup = JumpWindup(player);
@@ -1905,7 +1947,7 @@ namespace CB::feature {
                     if (fv.supportHits == 0 && !pogo) Stick(c, fv.stickDz);
                     EnterGrounded(c, t, Mode::Grounded, hky::locomotion::Name(land.change), fv, vz);
                     /// @note At once, not at the next reading: a run carries her off a fence's top in three steps.
-                    if (ch::IsPlayer(&c)) {
+                    if (ch::IsPlayer(&c) && !ch::moves::New()) {
                         ch::spots::Landed(hull, t.leapAimed);
                         if (const auto actor = ch::ManagedActor(c)) ch::rail::Enter(hull, actor->GetAngleZ(), true);
                     }
@@ -2008,11 +2050,14 @@ namespace CB::feature {
             if (controller->m_flags & kChaseOrRagdoll) {
                 /// @note A ragdoll (knocked down, a death) on a dragon: she is off it now, not pulled back to it when she gets up.
                 if (ch::IsPlayer(controller) && ch::dragon::On()) ch::dragon::Lose(*controller, "a ragdoll");
+                if (ch::IsPlayer(controller) && ch::moves::New() && ch::moves::On()) ch::moves::Lose("a ragdoll");
                 return false;
             }
             if (!controller->GetHavokWorld()) return false;
             /// @note On a dragon (CharDragon.h) she is ours, whatever the graph plays: the climb's clips, or Whirlwind Sprint's dash that pulls her on.
             if (ch::IsPlayer(controller) && ch::dragon::On()) return true;
+            /// @note On a move of the new parkour likewise: its clips may move her root, and the move says where she goes.
+            if (ch::IsPlayer(controller) && ch::moves::New() && ch::moves::On()) return true;
             /// @note While the graph moves the player, vanilla's OnGround takes the velocity the graph's motion asks for as
             ///       the step's; the Grounded spring (locomotion::kGroundHalflife) would lag it.
             const auto  actor = ch::ManagedActor(*controller);
