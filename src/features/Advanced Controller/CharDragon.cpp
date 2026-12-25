@@ -110,6 +110,7 @@ namespace CB::feature::controller::dragon {
         struct Seen {
             RE::ActorHandle dragon;
             std::string     path;    ///< its body's .nif, under meshes
+            const char*     source = "";   ///< where that came from (BodyPath)
             float           distance = 0.0f;
         };
 
@@ -248,19 +249,32 @@ namespace CB::feature::controller::dragon {
             std::atomic<double> m_at{ -1.0 };
         };
 
-        /// @brief The body's .nif of `actor`'s race skin, under meshes; dragon.nif when it names none.
-        std::string BodyPath(RE::Actor& actor)
+        /// @brief The .nif of the body `actor` is drawn with, under meshes, and where that came from (for the log).
+        /// @note  First what it wears now: the biped's body object, its part model, else its addon's for its sex. Vanilla's dragon script
+        ///        equips the snow, tundra, forest and boss bodies as armor (SkinDragonTundra ...), and a mod replaces those, so the race's
+        ///        skin is not what is seen (the user's GoT Dragons). Then the base's skin, the race's, and dragon.nif last.
+        std::string BodyPath(RE::Actor& actor, const char*& source)
         {
+            const auto model = [](const char* m) { return m && *m ? std::string(m) : std::string(); };
             std::string path;
-            auto*       base = actor.GetActorBase();
-            auto*       skin = base && base->skin ? base->skin : actor.GetRace() ? actor.GetRace()->skin : nullptr;
-            if (skin)
+            const int   sex = actor.GetActorBase() ? static_cast<int>(actor.GetActorBase()->GetSex()) & 1 : 0;
+            if (const auto& biped = actor.GetBiped(false)) {
+                const RE::BIPOBJECT& body = biped->objects[RE::BIPED_OBJECTS::kBody];
+                if (body.part) path = model(body.part->GetModel()), source = "the body it wears";
+                if (path.empty() && body.addon) path = model(body.addon->bipedModels[sex].GetModel()), source = "the body addon it wears";
+            }
+            const auto fromSkin = [&](RE::TESObjectARMO* skin, const char* where) {
+                if (!path.empty() || !skin) return;
                 for (auto* addon : skin->armorAddons)
-                    if (addon && addon->bipedModels[0].GetModel() && *addon->bipedModels[0].GetModel()) {
-                        path = addon->bipedModels[0].GetModel();
-                        break;
+                    if (addon && !(path = model(addon->bipedModels[sex].GetModel())).empty()) {
+                        source = where;
+                        return;
                     }
-            if (path.empty()) path = "Actors\\Dragon\\Character Assets\\Dragon.nif";
+            };
+            auto* base = actor.GetActorBase();
+            fromSkin(base ? base->skin : nullptr, "its base's skin");
+            fromSkin(actor.GetRace() ? actor.GetRace()->skin : nullptr, "its race's skin");
+            if (path.empty()) path = "Actors\\Dragon\\Character Assets\\Dragon.nif", source = "none named: dragon.nif";
             return "meshes\\" + path;
         }
 
@@ -277,13 +291,19 @@ namespace CB::feature::controller::dragon {
                     const auto actor = handle.get();
                     if (!actor || actor->IsDead() || !actor->Get3D() || !actor->HasKeyword(key)) continue;
                     const float d = actor->GetPosition().GetDistance(at);
-                    if (d < kNear && (!best || d < best->distance)) best = Seen{ handle, BodyPath(*actor), d };
+                    if (d < kNear && (!best || d < best->distance)) {
+                        const char* source = "";
+                        std::string path = BodyPath(*actor, source);
+                        best             = Seen{ handle, std::move(path), source, d };
+                    }
                 }
             }
             State& s   = S();
             bool   known = true;
             {
                 std::scoped_lock lock(s.lock);
+                if (best && (!s.seen || s.seen->dragon != best->dragon || s.seen->path != best->path))
+                    LOG_INFO("dragon: {} is drawn with '{}' ({})", best->dragon.get() ? best->dragon.get()->GetDisplayFullName() : "?", best->path, best->source);
                 if (best) known = s.models.contains(best->path);
                 /// @note A dragon no longer near, and she isn't on it: its 3D is let go of here, on the game thread.
                 if (!s.on && s.root && (!best || best->dragon != s.dragon)) {
@@ -321,7 +341,8 @@ namespace CB::feature::controller::dragon {
                                                return nullptr;
                                            }
                                            auto holds = std::make_shared<lc::SkinHolds>(lc::FindSkinHolds(mesh));
-                                           LOG_INFO("dragon: '{}': {} points, {} bones, {} holds", path, mesh.points.size(), holds->bones.size(), holds->holds.size());
+                                           LOG_INFO("dragon: '{}': {} points, {} bones, {} holds; its points centre {:.0f} from their bones (a few hundred: the holds are off the body)", path,
+                                                    mesh.points.size(), holds->bones.size(), holds->holds.size(), lc::SkinBoneSpread(mesh));
                                            return holds;
                                            } catch (const std::exception& e) {
                                                LOG_WARN("dragon: '{}' failed: {}", path, e.what());
