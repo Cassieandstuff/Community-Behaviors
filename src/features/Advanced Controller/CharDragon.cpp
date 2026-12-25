@@ -152,6 +152,7 @@ namespace CB::feature::controller::dragon {
             double                       stopUntil = -1.0, stopNext = -1.0;
             /// @brief The pull TakesShout decided as it held the dash back: which word, to which hold, when (steady seconds; < 0: none).
             int                          pullWord = -1, pullHold = -1;
+            RE::ActorHandle              pullDragon;   ///< the dragon whose hold `pullHold` is
             float                        pullSeconds = 0.0f;
             double                       pullAt = -1.0;
             double                       putAt = 0.0;
@@ -563,7 +564,10 @@ namespace CB::feature::controller::dragon {
         std::scoped_lock lock(s.lock);
         auto*            player = RE::PlayerCharacter::GetSingleton();
         const auto       dragon = s.seen ? s.seen->dragon.get() : RE::NiPointer<RE::Actor>{};
-        if (s.on || !player || !dragon || !s.holds || s.pose.empty() || dragon->GetPosition().GetDistance(player->GetPosition()) > PullRange()) return false;
+        /// @note The holds and pose are s.dragon's till the next Bind: only for the one seen is the hold the right dragon's.
+        if (s.on || !player || !dragon || !s.holds || s.pose.empty() || s.dragon != s.seen->dragon ||
+            dragon->GetPosition().GetDistance(player->GetPosition()) > PullRange())
+            return false;
         /// @note Decided here, before the dash is held back: with no hold in reach the shout stays vanilla's (the user's), not spent for nothing.
         auto* ctrl = reinterpret_cast<::bhkCharacterController*>(player->GetCharController());
         if (!ctrl || !IsProxy(*ctrl)) return false;
@@ -579,7 +583,7 @@ namespace CB::feature::controller::dragon {
             LOG_INFO("dragon: Whirlwind Sprint ({}), but none of its {} holds can be reached from here: vanilla's dash", name, s.holds->holds.size());
             return false;
         }
-        s.pullWord = word, s.pullHold = r.hold, s.pullSeconds = r.seconds, s.pullAt = Now();
+        s.pullWord = word, s.pullHold = r.hold, s.pullSeconds = r.seconds, s.pullAt = Now(), s.pullDragon = s.dragon;
         s.stopUntil = Now() + 1.5, s.stopNext = Now() + kStopEvery;
         LOG_INFO("dragon: Whirlwind Sprint's dash ({}) is the pull onto the dragon, not vanilla's: word {} to hold {} in {:.2f} s (cost {:.2f}), coming in along ({:.2f}, {:.2f}, {:.2f})",
                  name, word + 1, r.hold, r.seconds, r.cost, r.side.x, r.side.y, r.side.z);
@@ -716,7 +720,7 @@ namespace CB::feature::controller::dragon {
                 }
                 if (best < 0) LOG_INFO("dragon: the attach key, but none of its {} holds faces up", s.holds->holds.size());
                 else a.order = lc::ClimbOrder::Put, a.to = best, put = true;
-            } else if (word >= 0 && s.pullHold >= 0 && s.pullHold < static_cast<int>(s.holds->holds.size())) {
+            } else if (word >= 0 && s.pullDragon == s.dragon && s.pullHold >= 0 && s.pullHold < static_cast<int>(s.holds->holds.size())) {
                 /// @note Whirlwind Sprint pulls her onto it (the user's, 2026-12-24), to the hold TakesShout found as it held the dash back
                 ///       (traversal's WarpSkinHold: where it will be then, never a ceiling then, room under it, her way clear of the body), by
                 ///       moves' Fly over the word's time. Shortcut: the nearest dragon, not the one nearest the crosshair.
