@@ -356,9 +356,10 @@ namespace CB::feature::controller::travel {
             }
             if (t.asked || now < t.askAt) return;
             const Why why = t.gaveUp ? Why::Else : t.way.Going() && t.blocked ? Why::Round : Why::On;
-            /// @note Our tiles don't hold both ends yet: they will once those cells are built, or they are too far off.
+            /// @note Our tiles don't hold both ends yet: they will once those cells are built, or they are too far off. Until then nothing of
+            ///       ours holds them waiting: their AI has them (the review).
             if (!cells::RouteWorld(t.feet, goal)) {
-                t.askAt = now + kAgain;
+                t.askAt = now + kAgain, t.waits = false;
                 return;
             }
             lc::WayAsk ask;
