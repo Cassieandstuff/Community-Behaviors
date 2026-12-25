@@ -19,6 +19,7 @@
 #include <hky/codec/format/AnimationYamlLoader.h>  // native animation YAML (in a .hky) -> AnimationDef
 #include <hky/codec/format/LoadOrderText.h>
 #include <hky/merge/LoadPlan.h>                    // hky::merge::PlanLoadOrder (the shared load-order plan)
+#include "core/discover/PlannedBundles.h"
 #include <hky/compile/AnimationCompiler.h>         // hky::anim::CompileAnimation (native anim -> loose .hkx)
 #include <hky/codec/motion/RootMotion.h>           // ResolveRootMotion — a unit's actor motion (record or folded root)
 #include <hky/interface/MasterTable.h>          // hky::codec::formid::BuildMasterTable (ordered master table)
@@ -422,22 +423,10 @@ namespace CB {
         ///       `rig:` (see BonesFor), never "the first skeleton under the actor folder" — that picked
         ///       _1stperson/skeletonfirst for the 3rd-person character ('_' sorts before 'c').
         {
-            const fs::path pluginsRoot = dataDir / "community_behaviors" / "plugins";
             struct RankedBundle { std::string stem; int rank = 0; BundleReader reader; };
             std::vector<RankedBundle> bundles;
-            {
-                std::error_code me;
-                if (fs::is_directory(pluginsRoot, me))
-                    for (fs::directory_iterator bi(pluginsRoot, me), bend; !me && bi != bend; bi.increment(me)) {
-                        if (!HasExt(bi->path().filename().string(), ".hky")) continue;
-                        const std::string stem = PathKey(bi->path().stem().string());
-                        if (plan.dropped.count(stem)) continue;
-                        auto br = BundleReader::Open(bi->path());
-                        if (!br) continue;
-                        const auto rit = plan.rank.find(stem);
-                        bundles.push_back({ stem, rit != plan.rank.end() ? rit->second : 0, std::move(*br) });
-                    }
-            }
+            for (core::discover::PlannedBundle& b : core::discover::PlannedBundles(dataDir, loadOrderIni))
+                if (BundleReader* br = b.Reader()) bundles.push_back({ b.stem, b.rank, std::move(*br) });
             std::sort(bundles.begin(), bundles.end(), [](const RankedBundle& a, const RankedBundle& b) {
                 return a.rank != b.rank ? a.rank < b.rank : a.stem < b.stem;
             });
