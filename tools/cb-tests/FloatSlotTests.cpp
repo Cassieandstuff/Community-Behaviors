@@ -25,6 +25,11 @@ void RunFloatSlotTests()
     Check(!pa::SlotValue(data, 3, 1.0f, 1), "an unwritten slot gives nothing");
     Check(!pa::SlotValue(data, 3, 1.0f, 3) && !pa::SlotValue(data, 3, 1.0f, -1), "a slot the track does not hold gives nothing");
     Check(!pa::SlotValue(data, 3, 0.0f, 0) && !pa::SlotValue(nullptr, 3, 1.0f, 0), "a track nothing generated gives nothing");
+
+    Check(pa::NameInScope("Face:jawOpen", "Face") == "jawOpen", "a scope's slot gives its name");
+    Check(pa::NameInScope("Face:jawOpen", "face").empty() && pa::NameInScope("Faces:jawOpen", "Face").empty(),
+          "a scope is compared exactly");
+    Check(pa::NameInScope("Face", "Face").empty() && pa::NameInScope("Face:", "Face").empty(), "a slot without a name gives nothing");
 }
 
 }  // namespace CB::config::tests

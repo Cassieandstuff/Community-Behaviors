@@ -3,6 +3,7 @@
 
 add_executable(cb-tests CbTests.cpp CompatTests.cpp QueryStatsTests.cpp FloatSlotTests.cpp TrackSmoothingTests.cpp
     "${CMAKE_CURRENT_SOURCE_DIR}/../../src/platform/physics/QueryStats.cpp")   # game-free: the plugin's query counters
+target_sources(cb-tests PRIVATE FaceValueTests.cpp)
 target_include_directories(cb-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../src")
 target_link_libraries(cb-tests PRIVATE config)
 

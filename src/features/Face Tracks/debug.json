@@ -1,0 +1,7 @@
+{
+  "entries": [
+    { "id": "logs.face-tracks", "group": "Logs", "kind": "log", "default": false,
+      "label": "face tracks",
+      "help": "Once a second while a clip drives a face: how many faces and shapes, what it cost, and the three strongest shapes. Read at launch." }
+  ]
+}

@@ -48,6 +48,18 @@ namespace CB::platform::anim {
             return *asked;
         }
 
+        struct ScopeRow {
+            std::string_view scope;
+            ScopeReader      reader = nullptr;
+        };
+
+        /// @note A function-local static: features register from their own static initializers, in any order.
+        std::vector<ScopeRow>& Scopes()
+        {
+            static auto* scopes = new std::vector<ScopeRow>;
+            return *scopes;
+        }
+
         const ::hkaSkeleton* SkeletonOf(const RE::BShkbAnimationGraph& graph)
         {
             const auto& character = reinterpret_cast<const ::hkbCharacter&>(graph.characterInstance);
@@ -88,6 +100,24 @@ namespace CB::platform::anim {
                 if (slot && name == slot) return i;
             }
             return -1;
+        }
+
+        /// @note The values are read before the names: nearly every frame of every actor writes no slot at all.
+        void ReadScopes(RE::Actor& actor, const ::hkaSkeleton& skeleton, const SlotTrack& track)
+        {
+            thread_local std::vector<ScopedFloat> written;
+            const int                             count = skeleton.m_floatSlots.getSize();
+            for (const ScopeRow& row : Scopes()) {
+                written.clear();
+                for (int i = 0; i < count; ++i) {
+                    const auto value = SlotValue(track.data, track.count, track.onFraction, i);
+                    if (!value) continue;
+                    const char* slot = skeleton.m_floatSlots[i].cString();
+                    const auto  name = slot ? NameInScope(slot, row.scope) : std::string_view{};
+                    if (!name.empty()) written.push_back({ name, *value });
+                }
+                row.reader(actor, written);
+            }
         }
 
         bool DebugOn()
@@ -132,11 +162,16 @@ namespace CB::platform::anim {
         void OnApply(ApplyFloatSlots::Next next, RE::BShkbAnimationGraph* graph, ::hkbGeneratorOutput* output)
         {
             next(graph, output);
-            if (!graph || !output || !IsPlayersThirdPerson(*graph)) return;
+            if (!graph || !output || !graph->holder) return;
+            const bool players = graph->holder == RE::PlayerCharacter::GetSingleton();
+            if (players && !IsPlayersThirdPerson(*graph)) return;
             const ::hkaSkeleton* skeleton = SkeletonOf(*graph);
             if (!skeleton) return;
 
             const SlotTrack track = TrackOf(*output);
+            if (graph->holder->Is(RE::FormType::ActorCharacter)) ReadScopes(*graph->holder, *skeleton, track);
+            if (!players) return;
+
             Asked&          asked = All();
             for (int id = 0; id < asked.count; ++id) {
                 const auto i     = static_cast<std::size_t>(id);
@@ -161,6 +196,11 @@ namespace CB::platform::anim {
         }
         asked.names[static_cast<std::size_t>(asked.count)] = name;
         return asked.count++;
+    }
+
+    void ReadSlotScope(std::string_view scope, ScopeReader reader)
+    {
+        if (reader && !scope.empty()) Scopes().push_back({ scope, reader });
     }
 
     std::optional<float> PlayerFloat(FloatSlotId id)
