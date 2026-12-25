@@ -1,6 +1,7 @@
 #include "PCH.h"
 
 #include "CharHang.h"
+#include "CharPresses.h"
 #include "CharTravel.h"
 #include "CharGraph.h"
 #include "CharMotionMatching.h"
@@ -48,41 +49,6 @@ namespace CB::feature::controller::hang {
         ///        first never matters. Step: a move off the hold is asked for or sent as the graph's step (a climb, a reach, a corner), and
         ///        the step has the graph: "she hangs" would cut it.
         enum class Told : std::uint8_t { Nothing, Wall, Hang, Step };
-
-        /// @brief Jump and Sneak as pressed, every device as mapped. In the air the game asks for neither.
-        class Presses final : public RE::BSTEventSink<RE::InputEvent*> {
-        public:
-            static Presses& Get()
-            {
-                static Presses s;
-                return s;
-            }
-            void Register()
-            {
-                if (m_registered.load(std::memory_order_acquire)) return;
-                auto* devices  = RE::BSInputDeviceManager::GetSingleton();
-                bool  expected = false;
-                if (devices && m_registered.compare_exchange_strong(expected, true)) devices->AddEventSink(this);
-            }
-            std::uint32_t Jumps() const { return m_jump.load(std::memory_order_relaxed); }
-            std::uint32_t Sneaks() const { return m_sneak.load(std::memory_order_relaxed); }
-
-            RE::BSEventNotifyControl ProcessEvent(RE::InputEvent* const* a_event, RE::BSTEventSource<RE::InputEvent*>*) override
-            {
-                auto* names = RE::UserEvents::GetSingleton();
-                for (RE::InputEvent* e = a_event && names ? *a_event : nullptr; e; e = e->next) {
-                    const RE::ButtonEvent* b = e->AsButtonEvent();
-                    if (!b || !b->IsDown()) continue;
-                    if (b->QUserEvent() == names->jump) m_jump.fetch_add(1, std::memory_order_relaxed);
-                    else if (b->QUserEvent() == names->sneak) m_sneak.fetch_add(1, std::memory_order_relaxed);
-                }
-                return RE::BSEventNotifyControl::kContinue;
-            }
-
-        private:
-            std::atomic<bool>          m_registered{ false };
-            std::atomic<std::uint32_t> m_jump{ 0 }, m_sneak{ 0 };
-        };
 
         struct State {
             std::mutex                   lock;
@@ -550,7 +516,7 @@ namespace CB::feature::controller::hang {
             /// @note Busy from the catch however it came (a leap to it, a grab on the way down, careful down): Leave ends only a busy hang, and
             ///       a grabbed one that was not went on after she left it, the graph showing her hanging as she walked (the 00:10 run).
             g_busy.store(true, std::memory_order_release), g_holding.store(true, std::memory_order_release);
-            s.phase = Phase::Hanging, s.was = lc::HangMove::Stay, s.since = Now(), s.jumps = Presses::Get().Jumps(), s.sneaks = Presses::Get().Sneaks();
+            s.phase = Phase::Hanging, s.was = lc::HangMove::Stay, s.since = Now(), s.jumps = presses::Jumps(), s.sneaks = presses::Sneaks();
             /// @note The leap step that brought her here lands: the graph goes on to the catch (TR_StepLeap's arrival 2, TR_OnCatch).
             if (std::exchange(s.leapSent, false)) TellGraph("TR_StepDone");
             return top;
@@ -610,7 +576,7 @@ namespace CB::feature::controller::hang {
             next(controller, deltaTime, out);
             RE::Actor* player = out ? PlayerOf(controller) : nullptr;
             if (!player || deltaTime <= 0.0f || !rail::On()) return;
-            Presses::Get().Register();
+            presses::Register();
             Told        want = Told::Nothing, told = Told::Nothing;
             float       at   = 0.0f;
             lc::HangAsk  ask;
@@ -828,18 +794,9 @@ namespace CB::feature::controller::hang {
         LOG_INFO("hang: {} for a lip at ({:.0f}, {:.0f}, {:.0f}), {}, {:.2f} s away", leap.wall ? "goes up the wall" : "leaps", leap.lip.at.x, leap.lip.at.y, leap.lip.at.z, leap.lip.wall ? "a wall under it" : "nothing under it", leap.airTime);
     }
 
-    /// @note Each registers the count as well: its frame hook does so only while parkour is on, and the dragon and the new parkour read them
-    ///       with it off. It counts from the first call.
-    std::uint32_t JumpPresses()
-    {
-        Presses::Get().Register();
-        return Presses::Get().Jumps();
-    }
-    std::uint32_t SneakPresses()
-    {
-        Presses::Get().Register();
-        return Presses::Get().Sneaks();
-    }
+    /// @note The count lives in CharPresses now, outside the old parkour: these forward to it until the deletion, then go.
+    std::uint32_t JumpPresses() { return presses::Jumps(); }
+    std::uint32_t SneakPresses() { return presses::Sneaks(); }
 
     bool Grab(const Hull& hull, const ph::Vec3& velocity, float from, float dt, bool leftEdge)
     {
@@ -998,7 +955,7 @@ namespace CB::feature::controller::hang {
         std::scoped_lock lock(s.lock);
         if (s.phase != Phase::Hanging || !hull.valid) return lc::HangMove::Drop;
         KeepRound(s, in);
-        const std::uint32_t jumps = Presses::Get().Jumps(), sneaks = Presses::Get().Sneaks();
+        const std::uint32_t jumps = presses::Jumps(), sneaks = presses::Sneaks();
         in.jump = jumps != std::exchange(s.jumps, jumps), in.sneak = sneaks != std::exchange(s.sneaks, sneaks);
         if (const bool ours = known && OursHere(*known, s.lip.at); known && known != s.on && s.hang.On(HoldsIn(*known, ours))) {
             if (!s.on) LOG_INFO("hang: {} ({})", s.hang.Hands().Known() ? "has a hold to go along" : "no hold known to go along", ours ? "our tiles' holds" : "the node graph's");

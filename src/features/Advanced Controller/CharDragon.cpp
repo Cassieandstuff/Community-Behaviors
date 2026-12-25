@@ -1,6 +1,8 @@
 #include "PCH.h"
 
 #include "CharDragon.h"
+#include "CharPresses.h"
+#include "CharStick.h"
 
 #include "CharMotionMatching.h"
 #include "CharGraph.h"
@@ -30,16 +32,7 @@
 #include <string>
 #include <vector>
 
-/// @note Declared here, not by CharHang.h and CharRail.h: those bring Holds.h, whose Hold clashes with Hop.h's, which SkinHolds.h brings.
-namespace CB::feature::controller::hang {
-    std::uint32_t JumpPresses();
-    std::uint32_t SneakPresses();
-}
-namespace CB::feature::controller::rail {
-    bool Stick(bool& pushing, float& heading);
-    bool StickAxes(float& x, float& y);
-}
-/// @note Declared here as the two above (Advanced Input/Timeline.h): game seconds, which stand still while the game is paused.
+/// @note Declared here, not by Advanced Input/Timeline.h: game seconds, which stand still while the game is paused.
 namespace CB::feature::input {
     double GameClock();
 }
@@ -1030,7 +1023,7 @@ namespace CB::feature::controller::dragon {
         /// @brief The pull TakesShout decided, taken once within 0.3 s of it.
         const int word = s.pullAt >= 0.0 && Now() - s.pullAt <= 0.3 ? s.pullWord : -1;
         s.pullAt       = -1.0;
-        const std::uint32_t jumps = hang::JumpPresses(), sneaks = hang::SneakPresses();
+        const std::uint32_t jumps = presses::Jumps(), sneaks = presses::Sneaks();
         const bool          jump = jumps != std::exchange(s.jumps, jumps), sneak = sneaks != std::exchange(s.sneaks, sneaks);
         s.clock += dt;
         const bool tail = s.climb && !s.on && s.clock - s.freedAt < kTail;
@@ -1081,7 +1074,7 @@ namespace CB::feature::controller::dragon {
             /// @note With its length, as SkinAsk::stick has it, under a dead zone: a nearly centred or drifting stick moved her by whole
             ///       reaches, left and right in turn, as a full push (the fourth try between the shoulders).
             float      x = 0.0f, y = 0.0f;
-            const bool pushing = rail::StickAxes(x, y);
+            const bool pushing = stick::Axes(x, y);
             const float l      = std::hypot(x, y);
             ask.stick          = pushing && l >= kStickDead ? hp::Vec3{ x / (std::max)(l, 1.0f), y / (std::max)(l, 1.0f), 0.0f } : hp::Vec3{};
         }

@@ -12,6 +12,8 @@
 #include "CharMovementTuning.h"
 #include "CharFacing.h"
 #include "CharDragon.h"
+#include "CharPresses.h"
+#include "CharStick.h"
 #include "CharMoves.h"
 #include "CharGround.h"
 #include "CharComponents.h"
@@ -750,18 +752,19 @@ namespace CB::feature::controller {
             component::Apply(*player, cf);
             in   = cf.input;
             caps = cf.caps;
-            /// @note On a beam the stick means a way along it (or a turn on the spot), whatever it points at between.
-            /// @note With the new parkour (CharMoves.h) the rail only keeps the stick (StickAxes, read by the dragon and the moves): it is
-            ///       never entered then, so Steer turns nothing; the wall, the hang and the opening are not asked.
             const bool newMoves = moves::New();
-            if (rail::On() || newMoves) {
+            /// @note The stick as she holds it, before anything steers it (CharStick.h), and the press count's start (CharPresses.h): the dragon
+            ///       and the new parkour read both, whatever parkour is on.
+            stick::Note(in, in.haveStick ? deflection : 0.0f);
+            presses::Register();
+            /// @note On a beam the stick means a way along it (or a turn on the spot), whatever it points at between. The old parkour's: with the
+            ///       new one (CharMoves.h) none of these is asked (old-parkour-goes.md, controller's lines).
+            if (rail::On() && !newMoves) {
                 rail::Steer(pos, gait == Gait::Sprint, s, in, caps, in.haveStick ? deflection : 0.0f);
-                if (!newMoves) {
-                    /// @note And pushed at a wall she stops at it, as at a beam's end.
-                    if (!rail::Riding()) wall::Steer(in, caps);
-                    hang::Steer(s, in);
-                    through::Steer(s, in);
-                }
+                /// @note And pushed at a wall she stops at it, as at a beam's end.
+                if (!rail::Riding()) wall::Steer(in, caps);
+                hang::Steer(s, in);
+                through::Steer(s, in);
             }
             move::Step(s, in, caps, cf.profile, pos.x, pos.y, deltaTime);
             if (rail::On() && !newMoves) hang::Face(s, heading, deltaTime), through::Face(s, heading, deltaTime);

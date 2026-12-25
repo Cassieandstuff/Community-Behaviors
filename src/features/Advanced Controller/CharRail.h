@@ -70,12 +70,12 @@ namespace CB::feature::controller::rail {
 
     /// @brief The player's frame: turns the stick into the way along the rail it means, or with it pushed off the side into a
     ///        turn on the spot, and keeps the model's velocity along the rail.
-    /// @param deflection the stick's own length, 0 to 1 (StickAxes): `in` has it as 1 once the intent has read it. Below 0: `in`'s.
+    /// @param deflection unused now: the stick's length is CharStick's (stick::Note); kept for the one caller until the deletion.
     void Steer(const RE::NiPoint3& at, bool sprint, move::State& state, move::Input& in, move::Caps& caps, float deflection = -1.0f);
 
     /// @brief The stick as the player holds it, before Steer.
     bool Stick(bool& pushing, float& heading);
-    /// @brief The stick as held, in the world, with its length (0 to 1): Stick's heading is only its way. @return whether she pushes it
+    /// @brief As stick::Axes (CharStick.h), which it forwards to until the deletion. @return whether she pushes it
     bool StickAxes(float& x, float& y);
 
     /// @brief The launch numbers the query and the leaps share: the ground states set them each step.
