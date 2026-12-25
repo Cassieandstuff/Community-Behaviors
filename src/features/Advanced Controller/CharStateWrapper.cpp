@@ -1846,10 +1846,14 @@ namespace CB::feature {
             if (pogo && ch::RaiseLift(c, hull) != hull.lift) hull = ch::GetHull(c);
             ch::FloorVerdict fv = hull.valid ? ch::QueryFloor(kFloorTag, c, hull) : ch::FloorVerdict{};
             /// @note On a rail the rail is the floor where the rays slip past it.
-            if (fv.ground == ch::Ground::Airborne && t.mode != Mode::Airborne && ch::IsPlayer(&c)) {
-                /// @note A thin top the rays miss: the new parkour's beam gives the floor while it is on (beams.md), else the rail's.
-                if (ch::moves::New()) ch::moves::BeamStand(hull, fv);
-                else ch::rail::Stand(hull, fv);
+            if (fv.ground == ch::Ground::Airborne && ch::IsPlayer(&c)) {
+                /// @note A thin top the rays miss: the new parkour's beam gives the floor (beams.md), in the air too, before MovesStep reads it,
+                ///       so coming down from a hop onto a top a few units wide finds it. It answers in the air only coming down onto a thin top.
+                ///       A grounded verdict as she rises off it is not landed on (DecideGround's rise). Else the rail's, on the ground only.
+                if (ch::moves::New()) {
+                    if (hull.valid) ch::moves::BeamStand(hull, fv);
+                } else if (t.mode != Mode::Airborne)
+                    ch::rail::Stand(hull, fv);
             }
             const float        vz   = c.m_outVelocity(2);
             if (fv.ground != t.lastVerdict) {
