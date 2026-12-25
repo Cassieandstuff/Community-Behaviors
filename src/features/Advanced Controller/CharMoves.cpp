@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <mutex>
 #include <numbers>
@@ -55,6 +56,8 @@ namespace CB::feature::controller::moves {
         constexpr float kThere = 4.0f, kSettle = 0.15f;
         /// @brief The most her body is asked to go to catch up with the move (units/s).
         constexpr float kFastest = 2000.0f;
+        /// @brief An update of the run longer than this is told in the log (milliseconds).
+        constexpr double kSlow = 2.0;
         /// @brief The rays an update may cast besides the place graph's own test: the game stops answering picks once their time in a frame is
         ///        spent, her floor's among them.
         constexpr int   kRays = 48;
@@ -110,7 +113,34 @@ namespace CB::feature::controller::moves {
             static State s;
             return s;
         }
-        std::atomic<bool> g_on{ false };
+        std::atomic<bool>   g_on{ false };
+        /// @brief The game's clock at her last step: with none for kGone she is on nothing, whatever took her controller without a word.
+        std::atomic<double> g_stepped{ -1.0 };
+
+        /// @brief A save loaded ends her move: the game's clock stands still behind the loading screen, so the loaded game would carry it on.
+        class LoadEnds final : public RE::BSTEventSink<RE::TESLoadGameEvent> {
+        public:
+            static LoadEnds& Get()
+            {
+                static LoadEnds l;
+                return l;
+            }
+            void Register()
+            {
+                if (m_registered.load(std::memory_order_acquire)) return;
+                auto* events   = RE::ScriptEventSourceHolder::GetSingleton();
+                bool  expected = false;
+                if (events && m_registered.compare_exchange_strong(expected, true)) events->AddEventSink<RE::TESLoadGameEvent>(this);
+            }
+            RE::BSEventNotifyControl ProcessEvent(const RE::TESLoadGameEvent*, RE::BSTEventSource<RE::TESLoadGameEvent>*) override
+            {
+                Lose("a save was loaded");
+                return RE::BSEventNotifyControl::kContinue;
+            }
+
+        private:
+            std::atomic<bool> m_registered{ false };
+        };
 
         /// @brief Her capsule with her feet at `feet`, and the filter she looks at the scenery with.
         struct Body {
@@ -263,11 +293,11 @@ namespace CB::feature::controller::moves {
     }  // namespace
 
     bool New() { return core::debug::On("parkour.new-moves"); }
-    bool On() { return g_on.load(); }
+    bool On() { return g_on.load() && input::GameClock() - g_stepped.load() < kGone; }
 
     void Lose(const char* why)
     {
-        if (!On()) return;
+        if (!g_on.load()) return;
         State&           s = S();
         std::scoped_lock shown(s.shownLock);
         s.lose = why && *why ? why : "?";
@@ -304,6 +334,7 @@ namespace CB::feature::controller::moves {
         s.counted = true;
         if (!player || !hull.valid || dt <= 0.0f) return {};
         if (!s.run) Make(s);
+        LoadEnds::Get().Register();
 
         const hp::Vec3 feet{ hull.cx * k, hull.cy * k, hull.feetZ * k };
         const bool     had = s.has || s.settle;
@@ -319,6 +350,7 @@ namespace CB::feature::controller::moves {
         } else if (had && s.steppedAt >= 0.0 && now - s.steppedAt > kGone) Drop(s, "her steps stopped");
         else if (had && Len(Sub(feet, s.feet)) > kPut) Drop(s, "she was put elsewhere");
         s.steppedAt = now, s.feet = feet;
+        g_stepped.store(now);
         s.clock += dt;
 
         const auto off = [&](std::string why) {
@@ -327,7 +359,9 @@ namespace CB::feature::controller::moves {
             last.now = s.clock, last.dt = dt, last.feet = feet, last.velocity = velocity, last.heading = player->GetAngleZ(), last.grounded = true;
             Tell(s, s.run->Update(last).graph, false, {});
             Show(s, false, {});
-            return Out{ Does::Off, velocity, false };
+            if (!New()) s.cells.Clear();
+            /// @note On her feet if there is a floor: on a move her controller is in the air, whatever is under her.
+            return Out{ Does::Off, velocity, true };
         };
         if (had && !s.has && !s.settle) return off("she goes on by herself");
         if (!New()) return {};
@@ -364,7 +398,7 @@ namespace CB::feature::controller::moves {
         s.cells.Update(s.has ? s.want : feet, s.run->On());
         if (const bool built = s.cells.Here(feet); built != s.built) {
             s.built = built;
-            LOG_INFO("moves: the cell at {} is {}", At(feet), built ? "built: she can climb" : "not built yet: she just walks and jumps");
+            LOG_INFO("moves: the cell at {} is {}", At(feet), built ? "built: she can go to its holds" : "not built (indoors none is): no holds, only over or onto what stands ahead");
         }
 
         lc::ParkourRunAsk ask;
@@ -374,15 +408,20 @@ namespace CB::feature::controller::moves {
             const float l = (std::max)(std::hypot(x, y), 1.0f);
             ask.stick     = { x / l, y / l, 0.0f };
         }
-        ask.plays = motion::Plays(player->GetFormID());
+        /// @note A clip's motion only while one of the moves' own plays: the first ask for a clip reads and measures its file here.
+        ask.plays = motion::Plays(player->GetFormID(), false);
+        if (ask.plays.traversal && !ask.plays.clip.empty()) ask.plays.motion = motion::ClipMotionOf(ask.plays.clip);
         if (motion::Playing p; motion::PlayingOf(player->GetFormID(), p)) ask.hands = p.hands, ask.pointing = p.pointing;
 
         s.hull = hull, s.rays = 0, s.spent = false, s.fresh = true, s.front.reset();
         const lc::ParkourStage  was   = s.run->Stage();
         const int               from  = s.run->On();
+        const auto              began = std::chrono::steady_clock::now();
         const lc::ParkourRunOut o     = s.run->Update(ask);
+        const double            took  = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
         const lc::ParkourStage  stage = s.run->Stage();
         s.hull                        = {};
+        if (took > kSlow) LOG_INFO("moves: a look took {:.1f} ms ({} holds near, {} rays)", took, s.run->Nodes().size(), s.rays);
         if (s.spent) LOG_INFO("moves: more than {} rays in one look: the rest went by the cells alone", kRays);
 
         Answered(s, ask.plays, s.run->tunables.step.takes);
@@ -404,7 +443,7 @@ namespace CB::feature::controller::moves {
             LOG_INFO("moves: runs up the wall from {}: no hold in reach ({})", At(feet), Why(s));
         }
         if (jump && !o.took && !o.freed && stage == was && grounded && was == lc::ParkourStage::Free)
-            LOG_INFO("moves: Jump at {} is her plain jump: {}", At(feet), s.built ? Why(s) : std::string("her cell isn't built yet"));
+            LOG_INFO("moves: Jump at {} is her plain jump: {}", At(feet), (s.built ? std::string() : std::string("her cell isn't built, so no holds; ")) + Why(s));
         else if (jump && was == lc::ParkourStage::Hanging && stage == was) LOG_INFO("moves: Jump on hold {}: {}", from, Why(s));
 
         Tell(s, o.graph, o.leapt, ask.plays);
