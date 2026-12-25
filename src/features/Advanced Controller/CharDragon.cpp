@@ -88,6 +88,10 @@ namespace CB::feature::controller::dragon {
         constexpr float kLost = 600.0f, kLostFlying = 2000.0f;
         /// @brief How much more than her last speed times the step's time a gap must be, on top of kLost: a dragon speeding up in a hitch.
         constexpr float kGapSlack = 1.5f;
+        /// @brief The camera's goal: a new one is taken after it has been wanted this long (seconds), so a hold on the line doesn't flip it;
+        ///        at the head within kAtHead of its bone, back to the head past kAtHeadOut.
+        constexpr double kGoalMargin = 0.4;
+        constexpr float  kAtHead = 250.0f, kAtHeadOut = 350.0f;
         constexpr double kGapSince = 0.5;
         constexpr double kStopEvery = 0.15;
         /// @brief The most her velocity closes on where the climb has her, beyond the climb's own (units/s).
@@ -186,6 +190,11 @@ namespace CB::feature::controller::dragon {
             /// @brief For the camera (Framing): the bone she holds by and the one ahead of her, read by it in its own frame. Shown under
             ///        shownLock; let go of only on the game thread.
             RE::NiPointer<RE::NiAVObject> shownOnBone, shownAhead;
+            /// @brief For the camera's facing (Frame::goal): the dragon's 3D root, its head and its spine, and the goal now; a goal wanted
+            ///        holds kGoalMargin before it is taken. Under shownLock.
+            RE::NiPointer<RE::NiAVObject> shownBody, shownHead, shownSpine;
+            int                          goal = -1, goalWant = -1;
+            double                       goalWantAt = 0.0;
             float                        stuck = 0.0f;      ///< seconds her body has been far from where the climb has her: something holds it
             /// @brief Where the last step asked her feet to be: what is left of that once the step has moved her is how far off she really is
             ///        (the step's own way, the hold's speed times a step, is not).
@@ -701,15 +710,39 @@ namespace CB::feature::controller::dragon {
         {
             RE::NiAVObject* on = nullptr;
             RE::NiAVObject* ahead = nullptr;
+            int             want  = -1;
+            const auto      bone_ = [&](int i) { return i >= 0 && i < static_cast<int>(s.bones.size()) ? s.bones[i].get() : nullptr; };
             if (s.holds && hold >= 0 && hold < static_cast<int>(s.holds->holds.size())) {
                 const int bone = s.holds->holds[hold].bone;
-                if (bone >= 0 && bone < static_cast<int>(s.bones.size())) on = s.bones[bone].get();
-                const bool back = !s.pose.empty() && lc::SpinePlace(*s.holds, s.pose, lc::PlaceSkinHold(s.holds->holds[hold], s.pose)).crawl;
+                on             = bone_(bone);
+                const lc::SkinHoldNow placed = s.pose.empty() ? lc::SkinHoldNow{} : lc::PlaceSkinHold(s.holds->holds[hold], s.pose);
+                const bool back = !s.pose.empty() && lc::SpinePlace(*s.holds, s.pose, placed).crawl;
                 const int  pick = back ? s.headBone : s.spineBone;
-                if (pick >= 0 && pick < static_cast<int>(s.bones.size())) ahead = s.bones[pick].get();
+                ahead           = bone_(pick);
+                /// @note The camera's goal: on a flank, a leg or a wing the spine; on its back the head; at the head (with a margin out) on
+                ///       along the neck.
+                want = static_cast<int>(dragon::Goal::Spine);
+                if (back) {
+                    const bool  head = s.headBone >= 0 && s.headBone < static_cast<int>(s.pose.size());
+                    const float near_ = head ? Len(Sub(placed.at, s.pose[s.headBone].position)) : 1.0e9f;
+                    const float atHead = s.goal == static_cast<int>(dragon::Goal::Forward) ? kAtHeadOut : kAtHead;
+                    want = static_cast<int>(near_ < atHead ? dragon::Goal::Forward : dragon::Goal::Head);
+                }
             }
             SetShown(s.shownOnBone, on);
             SetShown(s.shownAhead, ahead ? ahead : on);
+            SetShown(s.shownBody, s.root.get());
+            SetShown(s.shownHead, bone_(s.headBone));
+            SetShown(s.shownSpine, bone_(s.spineBone));
+            if (want < 0) return;
+            const double now = Now();
+            if (want != s.goalWant) s.goalWant = want, s.goalWantAt = now;
+            if (want != s.goal && (s.goal < 0 || now - s.goalWantAt >= kGoalMargin)) {
+                static constexpr const char* kNames[] = { "the spine", "the head", "on along the neck" };
+                LOG_INFO("dragon: the camera faces {} (was {}), from hold {} on '{}'", kNames[want], s.goal >= 0 ? kNames[s.goal] : "nothing", hold,
+                         s.holds->bones[s.holds->holds[hold].bone]);
+                s.goal = want;
+            }
         }
 
         /// @brief What the frame and the graph read of the climb this step. @pre The lock is held.
@@ -725,8 +758,9 @@ namespace CB::feature::controller::dragon {
         {
             std::scoped_lock shown(s.shownLock);
             if (!s.shownOn) return;
-            s.shownOn = false, s.tilt = {}, s.hands = {};
+            s.shownOn = false, s.tilt = {}, s.hands = {}, s.goal = s.goalWant = -1;
             SetShown(s.shownOnBone, nullptr), SetShown(s.shownAhead, nullptr);
+            SetShown(s.shownBody, nullptr), SetShown(s.shownHead, nullptr), SetShown(s.shownSpine, nullptr);
         }
 
         /// @brief settings `[Dragon] fPullRange`: how near a dragon has to be for Whirlwind Sprint to pull her onto it; half a cell by default.
@@ -914,6 +948,8 @@ namespace CB::feature::controller::dragon {
         if (!s.shownOn || !s.shownOnBone || !s.shownAhead) return false;
         /// @note Only while her step shows it: when the step stops running with her on (a ragdoll, a death), the camera eases out by itself.
         out.on = s.shownOnBone, out.ahead = s.shownAhead, out.holds = On() && Now() - s.shownAt < 0.25;
+        out.body = s.shownBody, out.head = s.shownHead, out.spine = s.shownSpine;
+        out.goal = s.goal >= 0 ? static_cast<Goal>(s.goal) : Goal::None;
         return true;
     }
 

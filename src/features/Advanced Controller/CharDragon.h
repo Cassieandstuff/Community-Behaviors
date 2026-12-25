@@ -63,8 +63,13 @@ namespace CB::feature::controller::dragon {
 
     /// @brief What the camera frames of a climb (Camera.cpp's framing sources): the bone she holds by, to carry its anchor with the dragon, and
     ///        the part of the dragon ahead of her. Read their world placement in the camera's own frame, on the game thread.
+    /// @brief Where the camera faces on a dragon (Camera.cpp's climb facing): the spine from a flank, a leg or a wing; the head from its
+    ///        back; on along the neck (from the spine through the head) at the head.
+    enum class Goal { None = -1, Spine, Head, Forward };
     struct Frame {
         RE::NiPointer<RE::NiAVObject> on, ahead;
+        RE::NiPointer<RE::NiAVObject> body, head, spine;   ///< the dragon's 3D root (its frame), its head and its spine (NPC Spine2); may be null
+        Goal                          goal  = Goal::None;
         bool                          holds = false;   ///< she is on it, or on her way: else only easing out after she let go
     };
     /// @return false off a dragon (and after the tail once she let go)

@@ -205,6 +205,14 @@ namespace CB::feature::camera {
             float                 climbWeight = 0.0f;
             const void*           climbBone   = nullptr;
             rig::Vec3             climbLast;
+            /// @brief The climb's facing (CharDragon.h, Goal): its weight eased in and out, the way to the goal in the dragon's own frame
+            ///        (smoothed there), the yaw and pitch that gives, and the look stick's nudge off them.
+            float                 faceWeight = 0.0f;
+            rig::Vec3             goalLocal;
+            bool                  goalInit  = false;
+            float                 goalYaw   = 0.0f, goalPitch = 0.0f;
+            float                 faceNudgeYaw = 0.0f, faceNudgePitch = 0.0f;
+            bool                  faceTold  = false;
             int                   diags  = 0;
             Clock::time_point     last{};
             Clock::time_point     lastDiag{};
@@ -245,6 +253,42 @@ namespace CB::feature::camera {
             constexpr float kFaceHalflife = 0.35f;
             const float     k             = dt > 0.0f ? 1.0f - std::exp(-0.6931472f * dt / kFaceHalflife) : 0.0f;
             view.yaw                      = Wrap2Pi(view.yaw + WrapPi(goal - view.yaw) * k);
+        }
+
+        /// @brief Eases `view`'s pitch toward `goal` with the same half-life.
+        void EasePitchTo(rig::OrientationState& view, float goal, float dt)
+        {
+            constexpr float kFaceHalflife = 0.35f;
+            const float     k             = dt > 0.0f ? 1.0f - std::exp(-0.6931472f * dt / kFaceHalflife) : 0.0f;
+            view.pitch += (goal - view.pitch) * k;
+        }
+
+        /// @brief The climb's goal as a yaw and pitch for the view, from where she is (`her`): the way to it is taken into the dragon's own
+        ///        frame (its 3D root), smoothed there and turned back into the world, so the dragon's own turning passes straight through and a
+        ///        bone's flap or a bank only slowly. Nearly straight above or below, the last yaw stays (no spin about the vertical).
+        void StepClimbGoal(Live& l, const CB::feature::controller::dragon::Frame& f, const RE::NiPoint3& her, float dt)
+        {
+            using Goal = CB::feature::controller::dragon::Goal;
+            const RE::NiPoint3& head  = f.head->world.translate;
+            const RE::NiPoint3& spine = f.spine->world.translate;
+            const RE::NiPoint3  way   = f.goal == Goal::Forward ? head - spine : f.goal == Goal::Head ? head - her : spine - her;
+            if (way.Length() < 1.0f) return;
+            const RE::NiMatrix3& r     = f.body->world.rotate;
+            RE::NiPoint3         local = r.Transpose() * way;
+            local.Unitize();
+            constexpr float kGoalHalflife = 0.25f;
+            if (!l.goalInit) l.goalLocal = { local.x, local.y, local.z }, l.goalInit = true;
+            else
+                l.goalLocal = { rig::Damp(l.goalLocal.x, local.x, kGoalHalflife, dt), rig::Damp(l.goalLocal.y, local.y, kGoalHalflife, dt),
+                                rig::Damp(l.goalLocal.z, local.z, kGoalHalflife, dt) };
+            RE::NiPoint3 w = r * RE::NiPoint3(l.goalLocal.x, l.goalLocal.y, l.goalLocal.z);
+            const float  len   = w.Length();
+            const float  level = std::hypot(w.x, w.y);
+            if (len < 1.0e-4f) return;
+            constexpr float kLevelLeast = 0.25f;   ///< under this share level (some 75 degrees off it) the yaw stays
+            constexpr float kPitchMost  = 1.2f;    ///< inside the camera's own limit (kMaxPitch): never straight up or down
+            if (level > kLevelLeast * len) l.goalYaw = Wrap2Pi(std::atan2(w.x, w.y));
+            l.goalPitch = std::clamp(-std::atan2(w.z, level), -kPitchMost, kPitchMost);
         }
 
         double Seconds(Clock::time_point t) { return std::chrono::duration<double>(t.time_since_epoch()).count(); }
@@ -389,6 +433,7 @@ namespace CB::feature::camera {
                 l.seeded     = true;
                 l.zoomPinned = false;
                 l.blocking   = false;
+                l.faceWeight = 0.0f, l.goalInit = false, l.faceNudgeYaw = l.faceNudgePitch = 0.0f;
                 dt           = 0.0f;
                 if (++l.seeds <= 20)
                     LOG_INFO("camera: third person entered - yaw {:.1f} deg, pitch {:.1f} deg", l.view.yaw * 57.29578f, l.view.pitch * 57.29578f);
@@ -423,13 +468,49 @@ namespace CB::feature::camera {
                 return lock::Step(*player, dt, look.x, look.y, l.view.yaw);
             }();
             markers::Show(locked);
-            const bool        facingFight = locked.engaged && l.fightWeight > 0.05f;
+            /// @note On a dragon (the user, 03:20: it should always point toward the goal relative to the dragon and not really be allowed
+            ///       to rotate) the view eases to the climb's goal, and the look stick only nudges it, springing back, less than the lock's.
+            ///       Her moves are steered by this yaw, so up the stick is toward the goal: on its back along the spine to the head; on a
+            ///       flank or under a wing into the dragon, which the climb takes as up its skin toward the spine. Before the lock and the
+            ///       block: the lock takes no part while she climbs.
+            {
+                namespace dragon = CB::feature::controller::dragon;
+                dragon::Frame face;
+                const bool    goal = dragon::Framing(face) && face.holds && face.body && face.head && face.spine && face.goal != dragon::Goal::None;
+                const float   want = goal ? lock::Current().climbFacing : 0.0f;
+                l.faceWeight       = rig::Damp(l.faceWeight, want, 0.3f, dt);
+                if (goal) {
+                    const RE::NiPoint3 at = player->GetPosition();
+                    StepClimbGoal(l, face, { at.x, at.y, at.z + 120.0f }, dt);
+                } else if (l.faceWeight < 0.02f)
+                    l.goalInit = false;
+                if ((l.faceWeight > 0.02f) != l.faceTold) {
+                    l.faceTold = !l.faceTold;
+                    LOG_INFO("camera: {} the climb's goal", l.faceTold ? "faces" : "no longer faces");
+                }
+            }
+            const bool        climbFacing = l.faceWeight > 0.02f;
+            const bool        facingFight = !climbFacing && locked.engaged && l.fightWeight > 0.05f;
             /// @note Blocking (bBlockRecenter), the body keeps the heading it blocked at and the look stick turns it
             ///       (CharFacing faces BlockFacing); the camera eases in behind it. The lock wins over it, riding ends it.
-            const bool blocking = !facingFight && BlockRecenter() && !g_mountTaken.load(std::memory_order_relaxed) && player->IsBlocking();
+            const bool blocking = !climbFacing && !facingFight && BlockRecenter() && !g_mountTaken.load(std::memory_order_relaxed) && player->IsBlocking();
             if (blocking && !l.blocking) l.blockYaw = heading;
             l.blocking = blocking;
-            if (facingFight) {
+            if (climbFacing) {
+                /// @note Between on and off (and under fClimbFacing 1) the stick's share is the free look's, the rest the nudge's.
+                constexpr float kMaxNudgeYaw = 0.45f, kMaxNudgePitch = 0.3f, kNudgeReturn = 0.25f;
+                const float     w = std::clamp(l.faceWeight, 0.0f, 1.0f);
+                rig::StepOrientation(profile.orientation, l.view, { look.x * (1.0f - w), look.y * (1.0f - w), dt });
+                if (std::abs(look.x) > 0.05f) l.faceNudgeYaw = std::clamp(l.faceNudgeYaw + look.x * w * profile.orientation.speed * dt, -kMaxNudgeYaw, kMaxNudgeYaw);
+                else l.faceNudgeYaw = rig::Damp(l.faceNudgeYaw, 0.0f, kNudgeReturn, dt);
+                if (std::abs(look.y) > 0.05f)
+                    l.faceNudgePitch = std::clamp(l.faceNudgePitch - look.y * w * profile.orientation.speed * dt, -kMaxNudgePitch, kMaxNudgePitch);
+                else l.faceNudgePitch = rig::Damp(l.faceNudgePitch, 0.0f, kNudgeReturn, dt);
+                EaseYawTo(l.view, l.goalYaw + l.faceNudgeYaw, dt * w);
+                EasePitchTo(l.view, std::clamp(l.goalPitch + l.faceNudgePitch, -profile.orientation.maxPitch, profile.orientation.maxPitch), dt * w);
+                l.nudge = 0.0f;
+            } else if (facingFight) {
+                l.faceNudgeYaw = l.faceNudgePitch = 0.0f;
                 constexpr float kMaxNudge = 1.0f, kNudgeReturn = 0.3f;
                 rig::StepOrientation(profile.orientation, l.view, { 0.0f, look.y, dt });
                 if (std::abs(look.x) > 0.05f) l.nudge = std::clamp(l.nudge + look.x * profile.orientation.speed * dt, -kMaxNudge, kMaxNudge);

@@ -18,6 +18,7 @@
     { "section": "Camera", "key": "iLockGamepadKey", "default": "0" },
     { "section": "Camera", "key": "bTargetMarkers", "default": "true" },
     { "section": "Camera", "key": "fClimbFraming", "default": "1" },
+    { "section": "Camera", "key": "fClimbFacing", "default": "1" },
     { "section": "Camera", "key": "fPreferredDistance", "default": "330" },
     { "section": "Camera", "key": "bManualZoom", "default": "true" },
     { "section": "Camera", "key": "bFirstPerson", "default": "true" },
