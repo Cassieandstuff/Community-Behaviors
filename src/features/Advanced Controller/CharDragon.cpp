@@ -9,6 +9,7 @@
 #include <hky/locomotion/HoldClimb.h>
 #include <hky/locomotion/SkinHolds.h>
 #include <platform/physics/GameGraph.h>
+#include <platform/physics/GameWorld.h>
 #include <platform/thread/Thread.h>
 
 #include <BSHavok/bhkCharacterController.h>
@@ -467,6 +468,10 @@ namespace CB::feature::controller::dragon {
             return range;
         }
 
+        platform::physics::QueryTag kDragonTag{ "char.dragon" };
+        /// @brief How far under a hold the ground is looked for (units): past it, there is none in reach.
+        constexpr float kGroundReach = 400.0f;
+
         /// @brief The climb's words to the graph, on the game thread in the order they came: every variable, then the events.
         void Tell(lc::SeqOut words)
         {
@@ -603,8 +608,19 @@ namespace CB::feature::controller::dragon {
         if (!s.climb) s.climb.emplace([&s](int id) { return HoldNow(s, id); });
 
         const hp::Vec3 feet{ hull.cx * k, hull.cy * k, hull.feetZ * k };
+        /// @note Room for her body under a hold (traversal's rule: her feet hanging under her hands not below the ground): one ray down
+        ///       from it against the scenery, people left out, so the dragon's own bodies are never its ground (the second try's toe hold).
+        const platform::physics::GameWorld world(hull.world, kDragonTag);
+        const hp::QueryFilter              scenery = hull.collidable ? SceneryFilter(*hull.collidable) : hp::QueryFilter{};
+        lc::SkinGround                     ground;
+        if (hull.world && hull.collidable)
+            ground = [&world, &scenery](const hp::Vec3& at) -> std::optional<float> {
+                const auto hit = world.CastRay(at, { at.x, at.y, at.z - kGroundReach }, scenery);
+                return hit ? std::optional<float>(hit->point.z) : std::nullopt;
+            };
         lc::SkinAsk    ask;
         ask.pose = s.pose, ask.posePrev = s.posePrev, ask.dt = s.frame;
+        ask.ground = ground;
         ask.hands = Add(feet, { 0.0f, 0.0f, kHands }), ask.velocity = velocity;
         {
             bool  pushing = false;
@@ -641,6 +657,7 @@ namespace CB::feature::controller::dragon {
                 w.pose = s.pose, w.posePrev = s.posePrev, w.dt = s.frame;
                 w.hands = ask.hands, w.velocity = velocity;
                 w.seconds = kPullTime[std::clamp(word, 0, 2)], w.range = PullRange();
+                w.ground = ground;
                 const lc::SkinWarp r = lc::WarpSkinHold(*s.holds, w);
                 if (r.hold < 0) LOG_INFO("dragon: Whirlwind Sprint, but none of its {} holds can be reached from here", s.holds->holds.size());
                 else {
