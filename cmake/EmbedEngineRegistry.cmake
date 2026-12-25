@@ -26,8 +26,8 @@ string(ASCII 3 _escLb)
 string(ASCII 4 _escRb)
 string(ASCII 5 _sdkMark)
 # SDK_ROOT (the CB SDK submodule): its registry rows (Tools/cbmatch/registry.yaml, generated/ExeClasses.yaml) follow
-# engine.yaml's, each line marked. They own every SDK declaration: an engine.yaml row still spelled in CB::havok is
-# skipped, and an SDK row whose name engine.yaml already has yields to it. Their `header` paths are matched to the
+# engine.yaml's, each line marked. They own every SDK declaration: an engine.yaml row spelled in CB::havok fails,
+# and an SDK row whose name engine.yaml already has yields to it. Their `header` paths are matched to the
 # SDK tree by file name (the converted rows keep the old havok/ paths).
 set(_shipped "")
 set(_shippedTier "")
@@ -139,9 +139,9 @@ foreach(_l IN LISTS _lines)
     if(NOT _l MATCHES "^[ ]*-[ ]*{")
         continue()
     endif()
-    if(DEFINED SDK_ROOT AND NOT _fromSdk AND (_l MATCHES "@havok@CB@@" OR _l MATCHES "CB::havok"))
-        math(EXPR _skipped "${_skipped}+1")
-        continue()
+    if(NOT _fromSdk AND (_l MATCHES "@havok@CB@@" OR _l MATCHES "CB::havok"))
+        message(FATAL_ERROR "engine.yaml: a row spelled in CB::havok, the reimplementation the SDK replaced: name the"
+                            " SDK's declaration (global scope) or leave the row to the SDK's registry:\n  ${_l}")
     endif()
     if(_fromSdk)
         string(REPLACE "CB::havok::" "" _l "${_l}")
