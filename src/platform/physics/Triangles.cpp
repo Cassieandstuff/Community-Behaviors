@@ -105,6 +105,23 @@ namespace CB::platform::physics {
                     return;
                 }
                 case ::HK_SHAPE_BOX: return Box(*reinterpret_cast<const ::hkVector4*>(at(0x30)), *reinterpret_cast<const float*>(at(0x20)), frame);
+                /// @note Round leaves as closed solids, so the place graph's test knows them as it knows a box (a hand cart's wheels, a sign
+                ///       on its chains, a bottle; the user's first parkour try, stuck on a wheelbarrow her way had gone through). The radius is
+                ///       hkpConvexShape's (+0x20), the ends hkpCapsuleShape's and hkpCylinderShape's (+0x30, +0x40), a cylinder's own radius
+                ///       +0x28 (OPEN-HAVOK's cb-havok headers).
+                case ::HK_SHAPE_SPHERE: {
+                    const float r = *reinterpret_cast<const float*>(at(0x20));
+                    return Round({}, {}, r, r, frame);
+                }
+                case ::HK_SHAPE_CAPSULE: {
+                    const float r = *reinterpret_cast<const float*>(at(0x20));
+                    return Round(Of(*reinterpret_cast<const ::hkVector4*>(at(0x30))), Of(*reinterpret_cast<const ::hkVector4*>(at(0x40))), r, r, frame);
+                }
+                case ::HK_SHAPE_CYLINDER: {
+                    const float shell = *reinterpret_cast<const float*>(at(0x20));
+                    return Round(Of(*reinterpret_cast<const ::hkVector4*>(at(0x30))), Of(*reinterpret_cast<const ::hkVector4*>(at(0x40))),
+                                 *reinterpret_cast<const float*>(at(0x28)) + shell, shell, frame);
+                }
                 case ::HK_SHAPE_CONVEX_VERTICES: return Hull(at(0), frame);
                 case ::HK_SHAPE_CONVEX_TRANSLATE: {
                     Frame placed;
@@ -227,6 +244,44 @@ namespace CB::platform::physics {
                 for (const auto& q : kFaces) {
                     Add(p(q[0]), p(q[1]), p(q[2]));
                     Add(p(q[0]), p(q[2]), p(q[3]));
+                }
+            }
+
+            /// @brief A round leaf as a closed twelve-sided prism round the line from `a` to `b`, `radius` out and `past` beyond each end
+            ///        (a capsule's ends, a cylinder's shell); a sphere's line is a point, its prism as tall as it is wide. Wound outward.
+            ///        Havok units.
+            void Round(V3 a, V3 b, float radius, float past, const Frame& frame)
+            {
+                /// @note Thinner than a hand cart's wheel it stays unread, as before: a bottle or a critter (a fish, a dragonfly) never
+                ///       snags her, and a moving one made solid would have its cell read again as it swims.
+                constexpr float kLeast = 10.0f * kToHavok;
+                if (!(radius >= kLeast) || radius > 1.0e3f) {
+                    ++m_report.round, m_open = true;
+                    return;
+                }
+                const V3    line = b - a;
+                const float len  = std::sqrt(Dot(line, line));
+                const V3    u    = len > 1.0e-6f ? line * (1.0f / len) : V3{ 0.0f, 0.0f, 1.0f };
+                a = a - u * past, b = b + u * past;
+                const V3 side = std::fabs(u.z) < 0.9f ? V3{ 0.0f, 0.0f, 1.0f } : V3{ 1.0f, 0.0f, 0.0f };
+                V3       p1   = Cross(u, side);
+                p1            = p1 * (1.0f / std::sqrt(Dot(p1, p1)));
+                const V3 p2   = Cross(u, p1);
+                constexpr int kSides = 12;
+                std::array<V3, kSides> lo, hi;
+                for (int k = 0; k < kSides; ++k) {
+                    const float turn = 6.28318531f * static_cast<float>(k) / static_cast<float>(kSides);
+                    const V3    out  = (p1 * std::cos(turn) + p2 * std::sin(turn)) * radius;
+                    lo[k] = frame.Out(a + out), hi[k] = frame.Out(b + out);
+                }
+                for (int k = 0; k < kSides; ++k) {
+                    const int n = (k + 1) % kSides;
+                    Add(lo[k], lo[n], hi[n]);
+                    Add(lo[k], hi[n], hi[k]);
+                }
+                for (int k = 1; k + 1 < kSides; ++k) {
+                    Add(hi[0], hi[k], hi[k + 1]);
+                    Add(lo[0], lo[k + 1], lo[k]);
                 }
             }
 
