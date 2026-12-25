@@ -7,10 +7,8 @@
 #include "features/Advanced Controller/CharGround.h"
 #include "features/Advanced Controller/CharMovementModel.h"
 #include "features/Advanced Controller/CharNodes.h"
-#include "features/Advanced Controller/CharRail.h"
 #include "features/Advanced Controller/CharSpeedProfile.h"
 #include "features/Advanced Controller/CharSprint.h"
-#include "features/Advanced Controller/CharThrough.h"
 
 #include <platform/hooks/Override.h>
 #include <platform/physics/GameWorld.h>
