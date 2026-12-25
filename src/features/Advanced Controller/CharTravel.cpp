@@ -368,8 +368,6 @@ namespace CB::feature::controller::travel {
             std::vector<ph::Vec3>      taken;
             std::vector<lc::BusyPlace> busy;
             People().Taken(who, taken, &busy, now);
-            /// @note What is narrow and hers is hers, as anyone's is (Her): they come to the next place to it.
-            if (rail::Riding()) ask.by = kThere - 10.0f;
             std::erase_if(t.stuck, [&](const auto& s) { return s.second <= now; });
             std::vector<ph::Vec3> stuck;
             for (const auto& [at, until] : t.stuck) stuck.push_back(at);
