@@ -125,6 +125,7 @@ namespace CB::feature::controller::moves {
             return s;
         }
         std::atomic<bool>   g_on{ false };
+        std::atomic<bool>   g_beam{ false };   ///< she walks on a beam: her graph is in its moves
         /// @brief The game's clock at her last step: with none for kGone she is on nothing, whatever took her controller without a word.
         std::atomic<double> g_stepped{ -1.0 };
 
@@ -305,7 +306,9 @@ namespace CB::feature::controller::moves {
         void Drop(State& s, const std::string& why)
         {
             if (s.has || s.settle) LOG_INFO("moves: {} is over: {}", s.doing.empty() ? "her move" : s.doing, why);
+            else if (s.run && s.run->OnBeam()) LOG_INFO("moves: her beam is over: {}", why);
             if (s.run) s.run->Cancel();
+            g_beam.store(false);
             s.has = false, s.settle.reset(), s.stuck = 0.0f, s.asked.clear(), s.doing.clear();
             std::scoped_lock shown(s.shownLock);
             s.beam.reset(), s.beamWay = 0;
@@ -421,16 +424,19 @@ namespace CB::feature::controller::moves {
     }
 
     bool New() { return core::debug::On("parkour.new-moves"); }
-    bool On() { return g_on.load() && input::GameClock() - g_stepped.load() < kGone; }
+    /// @note Standing on a beam she has no move, but her graph is in its moves: with the old parkour chosen there she is asked for once more, or
+    ///       nothing would let it out.
+    bool On() { return (g_on.load() || (g_beam.load() && !New())) && input::GameClock() - g_stepped.load() < kGone; }
 
     void Lose(const char* why)
     {
-        if (!g_on.load()) return;
+        if (!g_on.load() && !g_beam.load()) return;
         State&           s = S();
         std::scoped_lock shown(s.shownLock);
         s.lose = why && *why ? why : "?";
         g_on.store(false);
         s.hands = {};
+        s.beam.reset(), s.beamWay = 0;
     }
 
     bool Heading(float& heading)
@@ -465,7 +471,7 @@ namespace CB::feature::controller::moves {
         LoadEnds::Get().Register();
 
         const hp::Vec3 feet{ hull.cx * k, hull.cy * k, hull.feetZ * k };
-        const bool     had = s.has || s.settle;
+        const bool     had = s.has || s.settle || s.run->OnBeam();
         std::string    lost;
         {
             std::scoped_lock shown(s.shownLock);
@@ -491,7 +497,7 @@ namespace CB::feature::controller::moves {
             /// @note On her feet if there is a floor: on a move her controller is in the air, whatever is under her.
             return Out{ Does::Off, velocity, true };
         };
-        if (had && !s.has && !s.settle) return off("she goes on by herself");
+        if (had && !s.has && !s.settle && !s.run->OnBeam()) return off("she goes on by herself");
         if (!New()) return {};
 
         /// @note The move's last place, which her body may still be short of by what it went round on the way.
@@ -550,6 +556,7 @@ namespace CB::feature::controller::moves {
         const lc::ParkourStage  stage = s.run->Stage();
         /// @brief She comes down on it: her fall takes her to its top by the next step, or her move has set her on it.
         std::optional<lc::Beam> beam = s.run->OnBeam();
+        g_beam.store(beam.has_value());
         if (o.freed && s.run->Step().arrival == lc::StepHold::Beam) beam = s.run->BeamAt(o.feet);
         else if (!beam && !o.has && !grounded && velocity.z <= 0.0f) {
             constexpr float kSoon = 4.0f;

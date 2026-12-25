@@ -39,7 +39,7 @@ namespace CB::feature::controller::moves {
     /// @pre   Asked before anything else reads a press of Jump: one it takes is answered with Has, one it doesn't is her plain jump.
     Out Step(::bhkCharacterController& c, const Hull& hull, const hky::physics::Vec3& velocity, bool grounded, float dt);
 
-    /// @brief Whether she is on a move or a hold.
+    /// @brief Whether she is on a move or a hold; with the old parkour chosen on a beam, until Step has let her graph out of it.
     bool On();
     /// @brief Her controller goes to something else (water, a mount, a ragdoll, a load): whatever she was doing is over. Any thread.
     void Lose(const char* why);
