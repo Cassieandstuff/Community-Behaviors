@@ -144,11 +144,13 @@ namespace CB::feature::combat {
         /// @brief Whether an attack now is ours: she holds on, one hand's weapon is out, and her graph has the Combat bundle's layer.
         /// @note  During a reach on a dragon as well, where TR_Holding is 0: the pose search keeps the press until she holds again, and the game's own
         ///        attack there would be the other side of the comparison.
+        /// @note  Only while the layer is awake: asleep (no DebugOn in this build, an older bundle) it hears no press, and neither attack would come.
         bool Ours(RE::PlayerCharacter* player)
         {
             if (!player || !player->Is3DLoaded() || !player->AsActorState()->IsWeaponDrawn() || !core::debug::On(kEntry)) return false;
-            std::int32_t holding = 0, weapon = 0, clip = 0;
-            return controller::GetGraphInt(player, "AT_HeldClip", clip) && controller::GetGraphInt(player, "TR_Holding", holding) && (holding != 0 || Riding()) &&
+            std::int32_t holding = 0, weapon = 0;
+            float        awake = 0.0f;
+            return controller::GetGraphFloat(player, "AT_HeldAwake", awake) && awake > 0.0f && controller::GetGraphInt(player, "TR_Holding", holding) && (holding != 0 || Riding()) &&
                    controller::GetGraphInt(player, "iRightHandType", weapon) && weapon >= 1 && weapon <= 4;
         }
 
@@ -258,7 +260,7 @@ namespace CB::feature::combat {
                     g_strike.stage = Stage::Plays;
                     LOG_INFO("held strike: ours plays, {:.2f} s after the press", now - g_strike.asked);
                 } else if (now - g_strike.asked > kAnswerTime) {
-                    LOG_INFO("held strike: the pose search picked no clip for the attack");
+                    LOG_INFO("held strike: no clip played for the attack: none lets her in, or she reached for longer than a press waits");
                     return End(player);
                 } else return;
             }
