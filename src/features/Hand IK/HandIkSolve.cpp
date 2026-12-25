@@ -1,6 +1,7 @@
 #include "PCH.h"
 
 #include "features/Hand IK/HandIk.h"
+#include "features/Hand IK/HandIkBend.h"
 
 #include "core/debug/Settings.h"
 
@@ -10,6 +11,7 @@
 #include <platform/hooks/Override.h>
 #include <platform/ik/Fabrik.h>
 #include <platform/ik/Math.h>
+#include <platform/anim/FloatSlots.h>
 
 #include <Common/Base/hkBase.h>
 #include <Animation/Animation/Rig/hkaSkeleton.h>
@@ -178,6 +180,38 @@ namespace CB::feature::handik {
             pose.SetModelRotation(sibling, ik::Normalized(to * ik::Conjugate(from) * pose.Rotation(sibling)));
         }
 
+        /// @brief A clip's float track (0 to 1) that lets the player's arm go straight on purpose (a dead hang): the least bend times one less it.
+        const platform::anim::FloatSlotId kStraightSlot = platform::anim::AskFloatSlot("HandIkStraight");
+
+        /// @brief `goal` brought within an arm's reach that keeps its elbow bent, from `shoulder`; `upper` and `fore` are the arm's lengths to
+        ///        the elbow and on to the point aimed. A goal at the arm's full length leaves it bent `least`; farther ones ease toward a
+        ///        reach that keeps 0.94 of that (1 - e^-x over the last gap, as wide as that gap again), so the elbow straightens smoothly to
+        ///        about `least` and holds there. The ease's width shrinks with `least` (as its square): toward 0 it goes straight smoothly.
+        /// @note  0.94: with the ease as wide as the gap it eases over, the bend at full length is `least` (1 / sqrt(1 + e^-2)).
+        ik::Vec3 SoftReach(ik::Vec3 shoulder, ik::Vec3 goal, float upper, float fore, float least)
+        {
+            if (least <= 1.0e-4f || upper <= 0.0f || fore <= 0.0f) return goal;
+            const float full  = upper + fore;
+            const float keep  = 0.94f * least;
+            const float cap   = std::sqrt(upper * upper + fore * fore + 2.0f * upper * fore * std::cos(keep));
+            const float soft  = (std::max)(full - cap, 1.0e-3f);
+            const float start = cap - soft;
+            const ik::Vec3 way = goal - shoulder;
+            const float    d   = ik::Length(way);
+            if (d <= start || d < 1.0e-4f) return goal;
+            const float to = start + soft * (1.0f - std::exp(-(d - start) / soft));
+            return shoulder + way * (to / d);
+        }
+
+        /// @brief The least bend for `character` now: the setting's, the player's less by her clip's HandIkStraight.
+        float LeastBend(const ::hkbCharacter* character)
+        {
+            float least = ElbowBend();
+            if (const RE::Actor* actor = platform::game::ActorOf(character); actor && actor->IsPlayerRef())
+                if (const auto straight = platform::anim::PlayerFloat(kStraightSlot)) least *= 1.0f - std::clamp(*straight, 0.0f, 1.0f);
+            return least;
+        }
+
         /// @brief Reaches one arm's wrist `fraction` of the way to `targetWS`.
         /// @return False when the data's bones are not a chain this pose holds.
         bool SolveArm(Pose& pose, const ::hkbHandIkDriverInfo::Hand& arm, const ::hkQsTransform& wfm, ik::Vec3 targetWS, float fraction)
@@ -193,6 +227,7 @@ namespace CB::feature::handik {
             const ik::Vec3 goal      = pose.Position(w) + (targetMS - handPoint) * fraction;
 
             const std::array<ik::Vec3, 3> joints{ pose.Position(s), pose.Position(e), pose.Position(w) };
+
             ik::Chain                     chain = ik::MakeChain(joints);
             const ik::Vec3                axis  = ik::Normalized(ik::Rotate(pose.Rotation(e), V(arm.m_elbowAxisLS)));
             if (!chain.hinges.empty() && ik::Dot(axis, axis) > 0.25f) {
@@ -219,6 +254,40 @@ namespace CB::feature::handik {
             pose.SetModelRotation(w, wristRot);
             pose.Update();
             return true;
+        }
+
+        /// @brief The engine driver's hands (hkbHandIkControlsModifier's non-blendable tracks, world space) brought within a reach that keeps
+        ///        the elbow bent (SoftReach, LeastBend): after the collarbone has turned, which moves the shoulder. The driver aims the palm,
+        ///        so the forearm's length runs to it (handOffsetLS). Her data lets the elbow go to 180 degrees.
+        void SoftenTargets(const ::hkbCharacter& character, ::hkbGeneratorOutput& output)
+        {
+            const ::hkbCharacterSetup*   setup    = character.m_setup.val();
+            const ::hkbCharacterData*    data     = setup ? setup->m_data.val() : nullptr;
+            const ::hkbHandIkDriverInfo* info     = data ? data->m_handIkDriverInfo.val() : nullptr;
+            const ::hkaSkeleton*         skeleton = setup ? setup->m_animationSkeleton.val() : nullptr;
+            if (!info || !skeleton || !output.isValid(::hkbGeneratorOutput::TRACK_POSE)) return;
+            const float least = LeastBend(&character);
+            if (least <= 1.0e-4f) return;
+            const ::hkQsTransform& wfm   = output.accessWorldFromModel();
+            const ik::Quat         wr    = ik::Normalized(Q(wfm.m_rotation));
+            const ik::Vec3         at    = V(wfm.m_translation);
+            const float            scale = wfm.m_scale.getQuad().m128_f32[0];
+            std::optional<Pose>    pose;
+            for (int i = 0; i < 2 && i < info->m_hands.getSize(); ++i) {
+                const int track = ::hkbGeneratorOutput::TRACK_HAND_IK_CONTROLS_NON_BLENDABLE_0 + i;
+                if (!output.isValid(track) || output.getTrackHeader(track).m_onFraction <= 0.0f) continue;
+                auto& c = *static_cast<::hkbHandIkControlData*>(output.getTrackData(track));
+                if (!(c.m_transformOnFraction > 0.0f && c.m_transformOnFraction <= 1.0f)) continue;
+                const auto&     arm = info->m_hands[i];
+                const ::hkInt16 s = arm.m_shoulderIndex, e = arm.m_elbowIndex, w = arm.m_wristIndex;
+                if (!pose) pose.emplace(*skeleton, output, scale);
+                if (!pose->Valid(s) || !pose->Valid(e) || !pose->Valid(w)) continue;
+                const ik::Vec3 palm  = pose->Position(w) + ik::Rotate(pose->Rotation(w), V(arm.m_handOffsetLS) * pose->Scale());
+                const ik::Vec3 from  = at + ik::Rotate(wr, pose->Position(s));
+                const ik::Vec3 to    = SoftReach(from, V(c.m_targetPosition), ik::Length(pose->Position(e) - pose->Position(s)),
+                                                 ik::Length(palm - pose->Position(e)), least);
+                c.m_targetPosition.set(to.x, to.y, to.z, 0.0f);
+            }
         }
 
         void LogOnce(const ::hkbHandIkDriverInfo* info, const ::hkaSkeleton& skeleton)
@@ -525,6 +594,7 @@ namespace CB::feature::handik {
             }
             ArmsAround arms(context, output);
             arms.Before();
+            SoftenTargets(*character, output);
             hands->drive(context, output, timestep, false);
             arms.After(timestep);
             static std::atomic<bool> logged{ false };

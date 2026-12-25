@@ -62,6 +62,9 @@ namespace CB::feature::controller {
                      seconds, w.frames, 1000.0 * w.frameSum / f, 1000.0 * w.frameMax, delta(LoadCounter::PredictPlayer) / f,
                      delta(LoadCounter::PredictNpc) / f, delta(LoadCounter::PredictNpcSkipped) / f, delta(LoadCounter::PredictMicros) / f / 1000.0,
                      static_cast<double>(calls) / f, static_cast<double>(nanos) / f / 1.0e6, managed, entries, PredictorStateCount());
+            LOG_INFO("load: predictions per frame that cast nothing ahead: {:.1f} standing, {:.1f} far NPCs; predicting on {:.1f} threads a second",
+                     delta(LoadCounter::PredictStill) / f, delta(LoadCounter::PredictFlat) / f,
+                     delta(LoadCounter::PredictThreadSeconds) / (std::max)(seconds, 1.0));
             LOG_INFO("load: queries per frame by tag: {}", platform::physics::FormatQueryWindows(queries, w.frames));
             std::string nonFinite;
             {

@@ -27,6 +27,7 @@
 #include <features/Advanced Input/History.h>
 #include <features/Advanced Input/Timeline.h>
 #include "features/Hand IK/HandIk.h"
+#include "features/Hand IK/HandIkBend.h"
 #include <features/Camera/CameraLock.h>
 #include <features/Camera/CameraRules.h>
 #include <features/Camera/CameraTracks.h>
@@ -207,7 +208,7 @@ namespace CB::feature::controller::config {
                 ImGuiMCP::TextDisabled("Two pushes the same way, each from rest (keys or stick).");
                 break;
             case loco::DodgeTrigger::Careful:
-                ImGuiMCP::TextDisabled("On a beam or hanging the two together go down: off it, or let go.");
+                ImGuiMCP::TextDisabled("On a beam the two together step down off it. Hanging they do nothing: only Sneak lets go.");
                 break;
             }
 
@@ -248,7 +249,7 @@ namespace CB::feature::controller::config {
             ImGuiMCP::TextColored(ImGuiMCP::ImVec4{ 1.0f, 0.47f, 0.0f, 1.0f }, "Parkour");
             bool parkour = rail::On();
             if (ImGuiMCP::Checkbox("Parkour (beams and ledges)", &parkour)) rail::SetOn(parkour);
-            ImGuiMCP::TextDisabled("On a ledge: the stick goes along it, or by hand to another in reach; at the wall it climbs, away from it goes down. Jump goes up to what is over her, or leaps on; Sneak, or the left trigger with the stick away from the wall, lets go.");
+            ImGuiMCP::TextDisabled("On a ledge: the stick goes along it, or by hand to another in reach; at the wall it climbs, away from it goes down. Jump goes up to what is over her, or leaps on; Sneak lets go.");
             bool foot = controller::motion::FreeFoot();
             if (ImGuiMCP::Checkbox("Lands on the free foot", &foot)) controller::motion::SetFreeFoot(foot);
             ImGuiMCP::TextDisabled("A jump comes down on the other foot than it pushed off with, as a stride does. Off: whichever clip is nearest. Saved to [Character] bFreeFoot.");
@@ -399,6 +400,10 @@ namespace CB::feature::controller::config {
             ch |= ImGuiMCP::SliderFloat("... and to a top", &t.topOn, 0.0f, 1.0f, "%.2f");
             ch |= ImGuiMCP::SliderFloat("Hold back from the lip", &t.inset, -10.0f, 20.0f, "%.1f");
             if (ch) hands::Set(t);
+            if (float bend = handik::ElbowBend(); ImGuiMCP::SliderAngle("A holding elbow keeps a bend of", &bend, 0.0f, 30.0f, "%.0f deg")) {
+                handik::SetElbowBend(bend);
+                LOG_INFO("hands tuning: a holding elbow keeps {:.0f} deg", bend * 57.29578f);
+            }
             handik::ArmTuning a  = handik::Arms();
             bool              ac = false;
             ac |= ImGuiMCP::Checkbox("Arms go round her body", &a.on);
@@ -407,7 +412,7 @@ namespace CB::feature::controller::config {
             ac |= ImGuiMCP::SliderFloat("The elbow swings no faster than (rad/s)", &a.arm.fast, 1.0f, 30.0f, "%.1f");
             ac |= ImGuiMCP::SliderAngle("The collarbone gives up to", &a.arm.collar, 0.0f, 40.0f, "%.0f deg");
             if (ac) handik::SetArms(a);
-            if (ImGuiMCP::Button("Reset hands")) hands::Set(hands::Tuning{}), handik::SetArms({});
+            if (ImGuiMCP::Button("Reset hands")) hands::Set(hands::Tuning{}), handik::SetArms({}), handik::SetElbowBend(handik::kElbowBend);
             if (ImGuiMCP::Button("Log the hands' values")) {
                 LOG_INFO("hands tuning: reach {:.0f} ahead, {:.0f} aside, keep {:.0f}, walk {:.0f}, least {:.2f}, swing {:.2f}, palm to a wall {:.2f}, "
                          "to a top {:.2f}, inset {:.1f}",
@@ -477,6 +482,10 @@ namespace CB::feature::controller::config {
             lockEdit |= ImGuiMCP::SliderFloat("Lock range", &ls.range, 500.0f, 6000.0f, "%.0f");
             lockEdit |= ImGuiMCP::SliderFloat("Full framing weight within", &ls.fullWeightAt, 0.0f, 3000.0f, "%.0f");
             lockEdit |= ImGuiMCP::SliderFloat("No framing weight beyond", &ls.zeroWeightAt, ls.fullWeightAt + 1.0f, 6000.0f, "%.0f");
+            lockEdit |= ImGuiMCP::SliderFloat("Climb framing", &ls.climbFraming, 0.0f, 1.0f, "%.2f");
+            ImGuiMCP::TextDisabled("On a dragon: frames her with the part of it ahead of her, and follows it smoothly. 0 is off.");
+            lockEdit |= ImGuiMCP::SliderFloat("Climb facing", &ls.climbFacing, 0.0f, 1.0f, "%.2f");
+            ImGuiMCP::TextDisabled("On a dragon: the view faces where she climbs to (the spine, then the head); the look stick only nudges it. 0 is off.");
             ImGuiMCP::TextDisabled("A flick of the look stick switches the target the body faces and attacks go at.");
             if (lockEdit) camera::lock::Set(ls);
             ImGuiMCP::TextDisabled("Engaged now: %s", camera::lock::Engaged() ? "yes" : "no");

@@ -591,6 +591,13 @@ namespace CB::platform::relay {
         Value Fn_IsSleeping   (const EvalContext& c, std::span<const Value>) { return Value::Bool(MoveFlagsOf(c) & kMB_Sleeping); }
         Value Fn_IsBleedingOut(const EvalContext& c, std::span<const Value>) { return Value::Bool(MoveFlagsOf(c) & kMB_BleedingOut); }
         Value Fn_IsFlying     (const EvalContext& c, std::span<const Value>) { return Value::Bool(MoveFlagsOf(c) & kMB_Flying); }
+        /// @note The player's conversation, from either side: NPCs talking among themselves (a scene) are not in it.
+        Value Fn_IsTalking(const EvalContext& c, std::span<const Value>) {
+            auto*       actor  = ActorOf(c);
+            const auto* topics = RE::MenuTopicManager::GetSingleton();
+            if (!actor || !topics || !topics->menuOpen) return Value::Bool(false);
+            return Value::Bool(actor->IsPlayerRef() || topics->speaker == actor->GetHandle());
+        }
 
         constinit std::atomic<bool (*)(const RE::Actor*)> g_motionMatching{ nullptr };
         Value Fn_IsMotionMatching(const EvalContext& c, std::span<const Value>) {
@@ -749,6 +756,7 @@ namespace CB::platform::relay {
         bind("IsSleeping", &Fn_IsSleeping);
         bind("IsBleedingOut", &Fn_IsBleedingOut);
         bind("IsFlying", &Fn_IsFlying);
+        bind("IsTalking", &Fn_IsTalking);
         bind("IsInCombat", &Fn_IsInCombat);
         bind("IsWeaponDrawn", &Fn_IsWeaponDrawn);
         bind("IsInInterior", &Fn_IsInInterior);

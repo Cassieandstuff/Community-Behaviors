@@ -5,6 +5,7 @@
 #include "CharTravel.h"
 #include "CharDebugHud.h"
 #include "CharHang.h"
+#include "CharMoves.h"
 #include "CharMotionMatching.h"
 #include "CharRail.h"
 
@@ -954,7 +955,7 @@ namespace CB::feature::controller::nodes {
         if (s.world != hull.world) s.world = hull.world, Reset(s), M().resend.store(true, std::memory_order_release);
         TakeMail(s, feet, now);
         ++s.step;
-        travel::Her(feet, rail::Riding() || hang::Holding());
+        travel::Her(feet, rail::Riding() || hang::Holding() || (moves::New() && moves::On()));
 
         if (s.job.valid() && s.job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             Done d = s.job.get();

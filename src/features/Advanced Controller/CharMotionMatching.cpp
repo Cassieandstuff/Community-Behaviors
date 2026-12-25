@@ -6,6 +6,7 @@
 #include "CharFeet.h"
 #include "CharGround.h"
 #include "CharHang.h"
+#include "CharMoves.h"
 #include "CharJumpTakeoff.h"
 #include "CharMotionMatching.h"
 #include "CharPoseQuery.h"
@@ -843,10 +844,10 @@ namespace CB::feature {
             const auto* body    = reinterpret_cast<const ::bhkCharacterController*>(cc);
             /// @note A pending wind-up counts too (the player's): the jump starts then play from their first frame.
             const bool  jumping = cc && (cc->context.currentState == RE::hkpCharacterStateType::kJumping || (body->m_flags & ch::kJumping) != 0 ||
-                                        (player->IsPlayerRef() && (ch::takeoff::Pending() || ch::hang::Busy())));
+                                        (player->IsPlayerRef() && (ch::takeoff::Pending() || ch::hang::Busy() || (ch::moves::New() && ch::moves::On()))));
             /// @note On her way to a hold she is off the ground from the first step: her stick is not asked then, and waiting for kAirDebounce read her as
             ///       one who stands, so a turn on the spot played in mid leap.
-            const bool  holds   = player->IsPlayerRef() && ch::hang::Holding();
+            const bool  holds   = player->IsPlayerRef() && (ch::hang::Holding() || (ch::moves::New() && ch::moves::On()));
             m.airFor            = in.airborne ? m.airFor + dt : 0.0f;
             const bool air      = jumping || (in.airborne && (m.airFor >= kAirDebounce || vz <= -kFallingSpeed));
             io[kMovementMode]   = air ? 1 : 0;
@@ -2057,7 +2058,7 @@ namespace CB::feature {
         return false;
     }
 
-    ps::StrideShape controller::motion::StrideShapeOf(const std::string& name)
+    std::optional<hky::anim::AnimationDef> controller::motion::AnimationOf(const std::string& name)
     {
         std::optional<core::resolve::LoadOrderReader> reader;
         {
@@ -2070,15 +2071,12 @@ namespace CB::feature {
             std::replace(path.begin(), path.end(), '\\', '/');
             const auto text = reader->nativeAnimation(path);
             if (!text) {
-                LOG_WARN("slopes: CB ships no animation unit for '{}'", name);
-                return {};
+                LOG_WARN("clips: CB ships no animation unit for '{}'", name);
+                return std::nullopt;
             }
-            std::string     why;
-            ps::StrideShape out = ps::MeasureStride(ea::AnimationYamlLoader::LoadFromString(*text, path), why);
-            if (!out.strides) LOG_WARN("slopes: '{}' has no stride: {}", name, why);
-            return out;
+            return ea::AnimationYamlLoader::LoadFromString(*text, path);
         } catch (const std::exception& e) {
-            LOG_WARN("slopes: '{}' could not be read: {}", name, e.what());
+            LOG_WARN("clips: '{}' could not be read: {}", name, e.what());
         }
         return {};
     }

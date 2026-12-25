@@ -1,5 +1,7 @@
 #pragma once
 
+#include <hky/layout/CBMotionMaterial.h>
+#include <hky/layout/CBMotionMaterialGroup.h>
 #include <hky/layout/CBMotionModifier.h>
 #include <hky/layout/CBMotionRule.h>
 #include <hky/layout/CBMotionRuleOutput.h>
@@ -41,6 +43,31 @@ namespace CB::feature::controller {
     };
     HKY_LAYOUT_CHECK(MotionRuleTag, hky::layout::CBMotionRuleTag);
 
+    /// @brief CBMotionMaterial: one row of the grip table.
+    struct MotionMaterial {
+        HK_DECLARE_POD_TYPE();
+        ::hkStringPtr m_material;   ///< +0x00, a material or group, as a rule file's group members are named
+        ::hkReal      m_grip;       ///< +0x08, its friction
+        ::hkUint32    m_pad;
+    };
+    HKY_LAYOUT_CHECK(MotionMaterial, hky::layout::CBMotionMaterial);
+
+    /// @brief CBMotionMaterialGroup: a named set of materials, as a rule file's `materialGroups` entry.
+    /// @note  Byte copies, as MotionRule's: the clone's rows share the loaded file's strings and arrays.
+    struct MotionMaterialGroup {
+        HK_DECLARE_POD_TYPE();
+        MotionMaterialGroup() = default;
+        MotionMaterialGroup(const MotionMaterialGroup& other) { std::memcpy(static_cast<void*>(this), &other, sizeof(*this)); }
+        MotionMaterialGroup& operator=(const MotionMaterialGroup& other)
+        {
+            std::memcpy(static_cast<void*>(this), &other, sizeof(*this));
+            return *this;
+        }
+        ::hkStringPtr          m_name;      ///< +0x00
+        ::hkArray<::hkStringPtr> m_members; ///< +0x08
+    };
+    HKY_LAYOUT_CHECK(MotionMaterialGroup, hky::layout::CBMotionMaterialGroup);
+
     /// @brief CBMotionRule: a movement rule, as the rule files state one, authored in the graph.
     /// @note  Byte copies, as the POD declaration promises: the clone's rows share the loaded file's strings and arrays.
     struct MotionRule {
@@ -74,10 +101,16 @@ namespace CB::feature::controller {
 
         ::hkReal                m_values[kValues];   ///< +0x50
         ::hkArray<MotionRule>   m_rules;             ///< +0x130 (after 4 bytes of padding)
+        ::hkReal                m_brace;             ///< +0x140, 0-1
+        ::hkArray<MotionMaterial>      m_materials;       ///< +0x148
+        ::hkArray<MotionMaterialGroup> m_materialGroups;  ///< +0x158
+        ::hkUint8                      m_tail[8];         ///< the schema's closing pad to 16 (size 0x170): the class itself aligns to 8
 
         /// @brief The finish constructor: the vtable on loaded bytes; serialized members stay as loaded.
         explicit MotionModifier(::hkFinishLoadedObjectFlag flag);
         MotionModifier(const MotionModifier& other);
+        /// @brief Drops what its rows were built into (the rule document, the grip table): a later node at this address builds its own.
+        ~MotionModifier() override;
 
         const ::hkClass* getClassType() const override;
         /// @brief Publishes the members (bindings copied in) as the actor's profile (tuning::Publish).
@@ -90,5 +123,8 @@ namespace CB::feature::controller {
     HKY_LAYOUT_CHECK(MotionModifier, hky::layout::CBMotionModifier);
     HKY_LAYOUT_FIELD(MotionModifier, m_values, hky::layout::CBMotionModifier, accel);
     HKY_LAYOUT_FIELD(MotionModifier, m_rules, hky::layout::CBMotionModifier, rules);
+    HKY_LAYOUT_FIELD(MotionModifier, m_brace, hky::layout::CBMotionModifier, brace);
+    HKY_LAYOUT_FIELD(MotionModifier, m_materials, hky::layout::CBMotionModifier, materials);
+    HKY_LAYOUT_FIELD(MotionModifier, m_materialGroups, hky::layout::CBMotionModifier, materialGroups);
 
 }  // namespace CB::feature::controller
