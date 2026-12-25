@@ -129,6 +129,11 @@ namespace CB::feature::controller::cells {
                 if (s >= 0 && m->slots[static_cast<std::size_t>(s)].nodes) return m->slots[static_cast<std::size_t>(s)].nodes->Blocked(a, b);
             return -1;
         };
+        /// @note Her own cell's build only: on a beam she holds nothing, so no older build is kept for her (moves' beams).
+        w.beam = [this](const ph::Vec3& at, lc::Rail& out) {
+            const int s = m->here;
+            return s >= 0 && m->slots[static_cast<std::size_t>(s)].nodes && m->slots[static_cast<std::size_t>(s)].nodes->Beam(at, out);
+        };
         return w;
     }
 
