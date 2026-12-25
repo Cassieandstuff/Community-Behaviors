@@ -733,7 +733,8 @@ namespace CB::feature::controller::travel {
         if (!g_any.load(std::memory_order_acquire)) return false;
         const bool   wants = Wants(npc);
         Traveller*   known = Known(npc.GetFormID());
-        /// @note A link of a way our router wrote: its start within reach, it is taken out, and its leg is gone here.
+        /// @note A link of a way our router wrote: its start within reach, it is looked at here, and taken out below once the traveller is
+        ///       free for it (else a way written meanwhile could land behind it: the review).
         const RE::NiPoint3     here = npc.GetPosition();
         std::optional<LinkLeg> leg;
         /// @note Not while a link's new moves go on: the next leg waits for them (the review).
@@ -743,10 +744,7 @@ namespace CB::feature::controller::travel {
             std::scoped_lock held(legs.lock);
             if (const auto it = legs.of.find(npc.GetFormID()); it != legs.of.end() && !it->second.empty()) {
                 const LinkLeg& next = it->second.front();
-                if (std::hypot(next.from.x - here.x, next.from.y - here.y) < kReach && std::fabs(next.from.z - here.z) < kUp) {
-                    leg = next;
-                    it->second.erase(it->second.begin());
-                }
+                if (std::hypot(next.from.x - here.x, next.from.y - here.y) < kReach && std::fabs(next.from.z - here.z) < kUp) leg = next;
             }
         }
         if (!wants && !known && !leg) return false;
@@ -758,13 +756,16 @@ namespace CB::feature::controller::travel {
         if (t.name.empty()) t.name = npc.GetName();
         const RE::NiPoint3 p = here;
         t.sinceStep += dt;
-        /// @note The last link not judged yet (its moves just ended): the leg waits for the next frame, so a failed one is shunned first.
-        if (leg && (t.onLink || t.newMoves)) {
+        /// @note The last link not judged yet (its moves just ended), or still on a way: the leg stays in its list for a later frame, so a
+        ///       failed link is shunned first. Free for it, it is taken out, if it is still the first.
+        if (leg && (t.onLink || t.newMoves || t.way.Going())) leg.reset();
+        if (leg) {
             Legs&            legs = L();
             std::scoped_lock held(legs.lock);
-            auto&            mine = legs.of[npc.GetFormID()];
-            mine.insert(mine.begin(), *leg);
-            leg.reset();
+            const auto       it   = legs.of.find(npc.GetFormID());
+            const bool       same = it != legs.of.end() && !it->second.empty() && it->second.front().id == leg->id && it->second.front().from == leg->from;
+            if (same) it->second.erase(it->second.begin());
+            else leg.reset();
         }
         if (leg && !t.way.Going()) {
             t.onLink = true, t.linkLost = false, t.linkId = leg->id, t.linkEnd = leg->to, t.steps = t.stepsDone = 0;
