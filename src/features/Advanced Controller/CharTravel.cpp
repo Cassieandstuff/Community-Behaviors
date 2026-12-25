@@ -101,6 +101,8 @@ namespace CB::feature::controller::travel {
             /// @brief On a link of a way our router wrote into its path (8c-3, stage c): its leg is gone here, and its end told to its graph.
             bool         onLink = false;
             bool         newMoves = false;        ///< ... and goes its moves on the player's parkour run (CharNpcMoves), not by the old hang clip
+            /// @brief A way of its own (Seek) with the new moves: the link its walk goes to, made on the parkour run once it is there.
+            std::optional<hky::nav::Link> nextLink;
             bool         linkLost = false;        ///< ... and it came off the leg: the step failed
             std::uint32_t linkId = 0;
             ph::Vec3     linkEnd;                 ///< ... where it ends: landing elsewhere is a failed step
@@ -199,6 +201,7 @@ namespace CB::feature::controller::travel {
             bool                        hanging = false;
             bool                        answered = false;   ///< our tiles held both ends: no parts is no way there, not unknown
             Why                         why = Why::On;
+            std::optional<hky::nav::Link> link;   ///< with the new moves: where its walk ends, the link to make on the parkour run
             float                       ms = 0.0f, seconds = 0.0f;
             std::string                 words;
         };
@@ -222,8 +225,9 @@ namespace CB::feature::controller::travel {
 
         /// @brief A way over our own tiles: its parts, and whether it goes all the way or to the level below the spot.
         struct OurFound {
-            lc::PathParts parts;
-            bool          all = true;
+            lc::PathParts                 parts;
+            bool                          all = true;
+            std::optional<hky::nav::Link> link;   ///< with the new moves: the parts walk to its start, and it is made on the parkour run
         };
 
         /// @brief A way over our own tiles, as parts; none when they have no tile, no way all the way or to the level below, or a link that
@@ -231,9 +235,31 @@ namespace CB::feature::controller::travel {
         /// @note  The level below (D1c, a chase): where no way lands on the spot (she hangs on a wall, stands on what our tiles don't hold),
         ///        the way goes to our floor under it, up to 400 down, when that brings them at least 64 nearer. There they wait, as near as
         ///        our tiles get, and ask again as she moves.
-        std::optional<OurFound> OurWay(const std::shared_ptr<const hky::nav::NavWorld>& own, const lc::WayAsk& ask)
+        std::optional<OurFound> OurWay(RE::FormID who, const std::shared_ptr<const hky::nav::NavWorld>& own, const lc::WayAsk& ask)
         {
             if (!own || !ask.spot) return std::nullopt;
+            /// @note A way by a link this traveller failed lately is none (LinkFailed, as the router's): else it goes back to the same link.
+            const auto failed = [&](const hky::nav::PathResult& path) {
+                return std::any_of(path.via.begin(), path.via.end(), [&](const auto& v) { return v && LinkFailed(who, v->id); });
+            };
+            /// @note With the new moves (CharNpcMoves) the way's parts walk only to its first link's start: the link is made on the parkour
+            ///       run there, and the way is asked again from where it lands.
+            const auto cut = [&](hky::nav::PathResult path, std::optional<hky::nav::Link>& link) {
+                if (!npcmoves::On()) return path;
+                for (std::size_t i = 0; i < path.via.size() && i + 1 < path.corners.size(); ++i) {
+                    if (!path.via[i]) continue;
+                    link = *path.via[i];
+                    if (i == 0) {
+                        path.corners = { ask.feet, link->from }, path.via = { std::nullopt, std::nullopt };
+                        path.on      = { path.on.empty() ? std::nullopt : path.on.front(), std::nullopt };
+                    } else {
+                        path.corners.resize(i + 1), path.via.resize(i + 1), path.on.resize(i + 1);
+                        path.via[i].reset();
+                    }
+                    break;
+                }
+                return path;
+            };
             /// @note Complete is to the polygon the spot was put on, which may be a floor under it (a roof's foot): a way counts only as far
             ///       as it ends where a landing would.
             constexpr float kAcross = 64.0f, kUpDown = 48.0f;
@@ -248,16 +274,19 @@ namespace CB::feature::controller::travel {
                 return parts;
             };
             const ph::Vec3& spot = *ask.spot;
-            if (const hky::nav::PathResult path = own->FindPath(ask.feet, spot); lands(path, spot))
-                if (auto parts = partsOf(path)) return OurFound{ std::move(*parts), true };
+            if (const hky::nav::PathResult path = own->FindPath(ask.feet, spot); lands(path, spot) && !failed(path)) {
+                std::optional<hky::nav::Link> link;
+                if (auto parts = partsOf(cut(path, link))) return OurFound{ std::move(*parts), true, link };
+            }
             constexpr float kDown = 400.0f, kAround = 96.0f, kNearer = 64.0f;
             const auto      below = own->Nearest({ spot.x, spot.y, spot.z - 150.0f }, { kAround, kAround, 250.0f });
             if (!below || below->z > spot.z + kUpDown || below->z < spot.z - kDown) return std::nullopt;
             const hky::nav::PathResult path = own->FindPath(ask.feet, *below);
-            if (!lands(path, *below)) return std::nullopt;
+            if (!lands(path, *below) || failed(path)) return std::nullopt;
             const auto off = [&](const ph::Vec3& p) { return std::hypot(p.x - spot.x, p.y - spot.y, p.z - spot.z); };
             if (off(ask.feet) - off(path.corners.back()) < kNearer) return std::nullopt;
-            if (auto parts = partsOf(path)) return OurFound{ std::move(*parts), false };
+            std::optional<hky::nav::Link> link;
+            if (auto parts = partsOf(cut(path, link))) return OurFound{ std::move(*parts), false, link };
             return std::nullopt;
         }
 
@@ -272,15 +301,16 @@ namespace CB::feature::controller::travel {
             const auto from = std::chrono::steady_clock::now();
             ask.rules.taken = &taken, ask.busy = &busy, ask.stuck = &stuck;
             const auto own = cells::RouteWorld(ask.feet, *ask.spot);
-            if (auto ours = OurWay(own, ask)) {
+            if (auto ours = OurWay(who, own, ask)) {
                 Found out;
-                out.who = who, out.goal = *ask.spot, out.all = ours->all, out.answered = true, out.hanging = ask.hanging, out.why = why;
+                out.who = who, out.goal = *ask.spot, out.all = ours->all, out.answered = true, out.hanging = ask.hanging, out.why = why, out.link = ours->link;
                 float length = 0.0f;
                 for (const lc::TravelPart& p : ours->parts.parts) {
                     for (std::size_t i = 1; i < p.line.size(); ++i) length += std::hypot(p.line[i].x - p.line[i - 1].x, p.line[i].y - p.line[i - 1].y);
                     const char* name = p.kind == lc::TravelPart::Kind::Walk ? "walk" : p.kind == lc::TravelPart::Kind::Leap ? (p.hangs ? "leap to hang" : "leap") : p.kind == lc::TravelPart::Kind::Climb ? "climb" : "drop";
                     out.words += std::format("{}{}", out.words.empty() ? "ours: " : ", ", name);
                 }
+                if (ours->link) out.words += std::format(", then our {} link {} on the new moves", hky::nav::Name(ours->link->kind), ours->link->id);
                 out.seconds = length / ask.walk + static_cast<float>(ours->parts.leaps + ours->parts.climbs + ours->parts.drops);
                 out.parts   = std::move(ours->parts.parts);
                 out.ms      = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - from).count();
@@ -324,7 +354,7 @@ namespace CB::feature::controller::travel {
                 const bool begins = idle && to->way.Airborne() == f.hanging;
                 const auto begin  = [&] {
                     if (f.why == Why::On && !f.hanging && !to->perch && !to->down && f.parts.front().kind == lc::TravelPart::Kind::Walk) to->home = to->feet;
-                    to->way.Begin(std::move(f.parts), f.hanging), to->goal = f.goal, to->foundAt = now, to->there = false, to->perch.reset();
+                    to->way.Begin(std::move(f.parts), f.hanging), to->goal = f.goal, to->foundAt = now, to->there = false, to->perch.reset(), to->nextLink = f.link;
                     to->askAt = now + kAgain, to->wait = kNoWay, to->waits = to->blocked = to->tried = to->gaveUp = false;
                 };
                 if (f.why == Why::Round) {
@@ -752,6 +782,16 @@ namespace CB::feature::controller::travel {
                         LOG_INFO("travel: {} takes our {} link {} from ({:.0f}, {:.0f}, {:.0f}) to ({:.0f}, {:.0f}, {:.0f})", t.name, hky::nav::Name(leg->kind), leg->id, leg->from.x,
                                  leg->from.y, leg->from.z, leg->to.x, leg->to.y, leg->to.z);
                 }
+            }
+        }
+        /// @note Its own way's walk has come to the link it goes to (Seek, with the new moves): that link is made on the parkour run now.
+        if (t.nextLink && !t.newMoves && !t.way.Going()) {
+            const hky::nav::Link link = *t.nextLink;
+            t.nextLink.reset();
+            constexpr float kReach = 64.0f, kUp = 96.0f;
+            if (std::hypot(link.from.x - p.x, link.from.y - p.y) < kReach && std::fabs(link.from.z - p.z) < kUp && npcmoves::Begin(npc, link)) {
+                t.onLink = true, t.linkLost = false, t.linkId = link.id, t.linkEnd = link.to, t.steps = t.stepsDone = 0, t.newMoves = true;
+                t.feet = { p.x, p.y, p.z }, t.goal = link.to, t.foundAt = now, t.there = false, t.perch.reset(), t.step = {}, t.step.heading = npc.GetAngleZ();
             }
         }
         /// @note On a link's new moves its physics step moves it, and the frame only holds the AI off.
