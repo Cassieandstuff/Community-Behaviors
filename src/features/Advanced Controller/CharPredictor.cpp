@@ -506,7 +506,7 @@ namespace CB::feature {
             const ::hkVector4& gw       = hull.world->GetGravity();
             const float          gx = gw(0) * ctrl.m_gravity, gy = gw(1) * ctrl.m_gravity, gz = gw(2) * ctrl.m_gravity;
             /// @note From a hold she goes on as she goes: along it, up over it, or not at all.
-            const bool           holding  = ch::IsPlayer(&ctrl) && ch::hang::Holding();
+            const bool           holding  = ch::IsPlayer(&ctrl) && (ch::hang::Holding() || (ch::moves::New() && ch::moves::On()));
             const float          gravity  = holding ? 0.0f : std::sqrt(gx * gx + gy * gy + gz * gz);
             static const float   fallMult = ch::IniFloat("fInAirFallingCharGravityMult:HAVOK", 1.35f);
 

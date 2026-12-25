@@ -1195,7 +1195,10 @@ namespace CB::feature {
             if (mv.stands && ch::Supported(fv)) {
                 EnterGrounded(c, t, Mode::Grounded, "off a move, on her feet", fv, 0.0f);
                 SetSupportFrom(c, fv);
-                t.vx = vx, t.vy = vy;
+                /// @note As the ground step carries them: relative to the floor's own velocity, and with springInit, or it reads the last
+                ///       catch-up velocity instead and she stops dead (the review).
+                const ::hkVector4 surf = c.m_surfaceInfo.m_surfaceVelocity;
+                t.vx = vx - surf(0), t.vy = vy - surf(1), t.ax = t.ay = 0.0f, t.springInit = true;
                 GroundStep(c, t, fv, dt);
                 return true;
             }
@@ -1229,8 +1232,18 @@ namespace CB::feature {
                     return true;
                 }
             }
-            /// @note The new parkour, next: with it chosen none of the old hang's catches below runs for her.
-            if (ch::moves::New()) return MovesStep(c, t, hull, fv, dt);
+            /// @note The new parkour, next: with it chosen none of the old hang's catches below runs for her. Chosen mid-move, the old
+            ///       rail, hang and opening let go of her once, or they went on holding her.
+            {
+                static bool wasNew = false;
+                const bool  isNew  = ch::moves::New();
+                if (isNew && !wasNew) {
+                    ch::rail::Leave("the new parkour", 0.0f), ch::hang::Leave("the new parkour"), ch::through::Leave("the new parkour");
+                    t.hanging = t.leaping = t.leapHold = false;
+                }
+                wasNew = isNew;
+                if (isNew) return MovesStep(c, t, hull, fv, dt);
+            }
             /// @note On the way down after a jump or off a wall, a hold of ours within reach is caught (traversal-cell-build.md step 4d).
             /// @note Careful off an edge (traversal-hfw.md P1.6): down to hang from it through the graph, the step she walked off on; or, the graph
             ///       not taking it, she falls and the edge is caught below (Grab, walked off included: the careful catch of the edge she left).
@@ -1803,6 +1816,12 @@ namespace CB::feature {
             if (want == ::HK_CHARACTER_CLIMBING || want == ::HK_CHARACTER_FLYING
                 || (want >= ::HK_CHARACTER_USER_STATE_0 && want < ::HK_CHARACTER_MAX_STATE_ID)) {
                 if (LogBudget()) LOG_INFO("ground states: {} -> vanilla state {} (requested)", Name(t.mode), want);
+                /// @note Nothing of ours runs in those states (water, flying), and the resync comes only once she is out: a move or a ride
+                ///       ends here, or her heading and hands stay on the hold while she swims (the review).
+                if (ch::IsPlayer(&c)) {
+                    if (ch::moves::New() && ch::moves::On()) ch::moves::Lose("a vanilla state");
+                    if (ch::dragon::On()) ch::dragon::Lose(c, "a vanilla state");
+                }
                 if (t.mode == Mode::Airborne) c.m_fallTime = 0.0f;
                 Commit(c, static_cast<::hkpCharacterStateType>(want));
                 t.lastState = want;
@@ -2028,7 +2047,7 @@ namespace CB::feature {
             if (hull.valid) t.momentum.Step({ hull.cx * kGameUnitsPerHavok, hull.cy * kGameUnitsPerHavok, hull.feetZ * kGameUnitsPerHavok }, dt);
             if (hull.valid) {
                 const auto goes = t.momentum.Velocity();
-                note.carries = true, note.inAir = t.mode != Mode::Grounded && !t.hanging;
+                note.carries = true, note.inAir = t.mode != Mode::Grounded && !t.hanging && !(ch::IsPlayer(&c) && ch::moves::New() && ch::moves::On());
                 note.goes    = { goes.x / kGameUnitsPerHavok, goes.y / kGameUnitsPerHavok, goes.z / kGameUnitsPerHavok };
             }
             ch::PublishGroundNote(c, note);
