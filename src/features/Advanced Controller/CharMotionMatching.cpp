@@ -2057,7 +2057,7 @@ namespace CB::feature {
         return false;
     }
 
-    ps::StrideShape controller::motion::StrideShapeOf(const std::string& name)
+    std::optional<hky::anim::AnimationDef> controller::motion::AnimationOf(const std::string& name)
     {
         std::optional<core::resolve::LoadOrderReader> reader;
         {
@@ -2070,15 +2070,12 @@ namespace CB::feature {
             std::replace(path.begin(), path.end(), '\\', '/');
             const auto text = reader->nativeAnimation(path);
             if (!text) {
-                LOG_WARN("slopes: CB ships no animation unit for '{}'", name);
-                return {};
+                LOG_WARN("clips: CB ships no animation unit for '{}'", name);
+                return std::nullopt;
             }
-            std::string     why;
-            ps::StrideShape out = ps::MeasureStride(ea::AnimationYamlLoader::LoadFromString(*text, path), why);
-            if (!out.strides) LOG_WARN("slopes: '{}' has no stride: {}", name, why);
-            return out;
+            return ea::AnimationYamlLoader::LoadFromString(*text, path);
         } catch (const std::exception& e) {
-            LOG_WARN("slopes: '{}' could not be read: {}", name, e.what());
+            LOG_WARN("clips: '{}' could not be read: {}", name, e.what());
         }
         return {};
     }
