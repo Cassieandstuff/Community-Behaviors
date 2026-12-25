@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CharGround.h"
+#include "CharMovementModel.h"
 
 #include <hky/locomotion/Hands.h>
 #include <hky/locomotion/Sequence.h>
@@ -47,6 +48,20 @@ namespace CB::feature::controller::moves {
     bool Heading(float& heading);
     /// @brief Where her hands go, 0 the left; a weight above 0 replaces the hand's other answers. @return false with neither hand on anything
     bool Hands(std::array<hky::locomotion::HandAnswer, 2>& out);
+
+    /// @name On a beam: a narrow top she walks on (moves' beams.md)
+    /// @note  She goes on in the ground states, and these take the old rail's three places in them. Asked for the player and with New alone; off a
+    ///        beam each returns false and touches nothing.
+    /// @{
+    /// @brief The player's frame: the stick turned into the way along the beam it means, or pushed off its side into a turn on the spot.
+    /// @pre   Not asked while an item leads her: the stick isn't hers then.
+    bool BeamSteer(const RE::NiPoint3& at, bool sprint, move::State& state, move::Input& in, move::Caps& caps);
+    /// @brief The ground step's last word: (vx, vy), her velocity (Havok units/s along the ground), kept along the beam and held to what still
+    ///        stops at its end, and (hx, hy, hz) that laid on the ground.
+    bool BeamMove(const Hull& hull, const hky::locomotion::Surface& ground, float dt, bool sprint, float& vx, float& vy, float& hx, float& hy, float& hz);
+    /// @brief The floor under her where the rays slipped past the beam, into `fv` as a ray's hit.
+    bool BeamStand(const Hull& hull, FloorVerdict& fv);
+    /// @}
 
     /// @brief A run's words (ParkourRunOut::graph, leapt) to `actor`'s graph, the player's or an NPC's: every variable, then the events. On the
     ///        game thread, in the order they were told. Any thread.

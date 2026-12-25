@@ -282,6 +282,10 @@ namespace CB::feature::controller::moves {
         }
     }  // namespace
 
+    bool BeamSteer(const RE::NiPoint3&, bool, move::State&, move::Input&, move::Caps&) { return false; }
+    bool BeamMove(const Hull&, const lc::Surface&, float, bool, float&, float&, float&, float&, float&) { return false; }
+    bool BeamStand(const Hull&, FloorVerdict&) { return false; }
+
     void TellGraph(RE::Actor& to, const lc::SeqOut& words, bool leapt)
     {
         if (words.sets.empty() && words.events.empty() && !leapt) return;
