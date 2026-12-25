@@ -20,6 +20,7 @@
 #include "features/Limb Hold/LimbHoldDriver.h"
 #include "features/Root Offset/RootOffsetDriver.h"
 #include <hky/locomotion/StepSounds.h>
+#include <platform/relay/BehaviorVariables.h>
 
 #include <core/debug/Settings.h>
 #include <core/resolve/LoadOrderReader.h>
@@ -328,15 +329,15 @@ namespace CB::feature {
             return ea::MeasureMmClip(name, path, *text, fp, needs.rig, needs.schemas);
         }
 
-        /// @brief Says once of each clip without a root track that it was measured as standing still. Right for a rider's or an arm's clip; one that should
-        ///        carry her has lost its track.
+        /// @brief Says once of each clip whose root lacks a track (its place, its turn or both) that it was measured as standing still in it. Right for a
+        ///        rider's or an arm's clip; one that should carry her has lost it.
         void TellStill(const ea::MmCachedClip& clip)
         {
             if (clip.hasRoot) return;
             static std::mutex            lock;
             static std::set<std::string> told;
             std::scoped_lock             held(lock);
-            if (told.insert(clip.name).second) LOG_WARN("motion matching: '{}' has no root track - measured as standing still", clip.name);
+            if (told.insert(clip.name).second) LOG_WARN("motion matching: '{}' lacks a track of the root's place, its turn or both - measured as standing still in what it lacks", clip.name);
         }
 
         /// @brief Every database asked for, by the selector it was built from (DatabaseSpec::Key).
@@ -573,10 +574,11 @@ namespace CB::feature {
         /// @note  Named here because moments register during static initialization. An Event channel by another name hears nothing (MatchSlot::hears).
         struct MoveEvent {
             const char*     name;
-            input::MomentId moment;
+            bool            place = true;   ///< it wants her somewhere: a channel that doesn't say where hears nothing
+            input::MomentId moment = input::kNoMoment;
         };
         const std::array<MoveEvent, 10> kMoveEvents = [] {
-            std::array<MoveEvent, 10> out{ { { "reach" }, { "leap" }, { "catch" }, { "grab" }, { "climb" }, { "vault" }, { "letGo" }, { "through" }, { "attack" }, { "powerAttack" } } };
+            std::array<MoveEvent, 10> out{ { { "reach" }, { "leap" }, { "catch" }, { "grab" }, { "climb" }, { "vault" }, { "letGo" }, { "through" }, { "attack", false }, { "powerAttack", false } } };
             for (MoveEvent& e : out) e.moment = input::RegisterMoment(e.name);
             return out;
         }();
@@ -1602,8 +1604,8 @@ namespace CB::feature {
             for (const ps::EventChannel& e : s.db->events) {
                 const auto known = std::find_if(kMoveEvents.begin(), kMoveEvents.end(), [&](const MoveEvent& m) { return e.name == m.name; });
                 const auto bind  = std::find_if(s.binds.events.begin(), s.binds.events.end(), [&](const ch::motion::EventBind& b) { return desc->spec.channels[static_cast<std::size_t>(b.channel)].name == e.name; });
-                if (known == kMoveEvents.end()) {
-                    LOG_WARN("motion matching: event channel '{}' hears nothing - no event of that name is ever asked", e.name);
+                if (const bool unknown = known == kMoveEvents.end(); unknown || (known->place && bind == s.binds.events.end())) {
+                    LOG_WARN("motion matching: event channel '{}' hears nothing - {}", e.name, unknown ? "no event of that name is ever asked" : "its query is bound to no variable");
                     continue;
                 }
                 s.hears.push_back({ ps::EventNamed(*s.db, e.name), known->moment, bind == s.binds.events.end() ? std::string() : bind->variable });
@@ -1753,7 +1755,8 @@ namespace CB::feature {
         request.reselectTime  = ReselectTimeOf(node);
         request.rules         = RulesOf(node);
         if (isPlayer && !s.part) g_searchInterval.store(static_cast<float>(request.rules.searchInterval), std::memory_order_relaxed);
-        const InputVariables vars(in);
+        const InputVariables                     worked(in);
+        const platform::relay::BehaviorVariables vars(context, &worked);
         s.ctx.Reset(actor);
         s.ctx.variables = &vars;
         /// @note The chooser's rows are its conditions, asked as Havok asks a transition's (hkbCondition::isTrue); a null

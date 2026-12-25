@@ -5,24 +5,16 @@
 #include <core/debug/Settings.h>
 #include <platform/classes/ClassRegistry.h>
 #include <platform/game/Character.h>
+#include <platform/relay/BehaviorVariables.h>
 #include <platform/relay/Relay.h>
 
-#include <Behavior/Behavior/BehaviorGraph/hkbBehaviorGraph.h>
-#include <Behavior/Behavior/BehaviorGraph/hkbBehaviorGraphData.h>
-#include <Behavior/Behavior/BehaviorGraph/hkbBehaviorGraphStringData.h>
 #include <Behavior/Behavior/Character/hkbCharacter.h>
-#include <Behavior/Behavior/Utils/hkbSymbolIdMap.h>
-#include <Behavior/Behavior/Variables/hkbVariableInfo.h>
-#include <Behavior/Behavior/Variables/hkbVariableValueSet.h>
 
-#include <bit>
 #include <cstdint>
-#include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <new>
-#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -69,67 +61,6 @@ namespace CB::feature::relay {
             return slot.get();
         }
 
-        /// @return the index of variable `name` in `strings`, -1 when it declares none; names compared exactly.
-        /// @note  Cached per (string data, interned name): a behavior's string data is its shared template, never edited
-        ///        once loaded, and GraphVar's argument is interned, so its pointer is its identity.
-        int LocalVariableIndex(const ::hkbBehaviorGraphStringData* strings, const char* name)
-        {
-            static std::shared_mutex                                                   lock;
-            static std::map<std::pair<const void*, const char*>, int>                  cache;
-            const std::pair<const void*, const char*>                                  key{ strings, name };
-            {
-                std::shared_lock guard(lock);
-                if (const auto it = cache.find(key); it != cache.end()) return it->second;
-            }
-            int index = -1;
-            for (int i = 0; i < strings->m_variableNames.getSize(); ++i) {
-                const char* declared = strings->m_variableNames[i].cString();
-                if (declared && std::strcmp(declared, name) == 0) {
-                    index = i;
-                    break;
-                }
-            }
-            std::unique_lock guard(lock);
-            cache.emplace(key, index);
-            return index;
-        }
-
-        /// @brief The variables of the behavior a condition runs in, typed as that behavior declares them and valued
-        ///        from the root graph, as Havok's own expressions read them (hkbCompiledExpressionSet's
-        ///        getVariableValueAsReal).
-        /// @note  Why not GraphVar's own path: it types a variable by the ROOT graph's declaration, so a variable only a
-        ///        referenced behavior declares would read as a float.
-        class BehaviorVariables final : public pr::VariableSource {
-        public:
-            explicit BehaviorVariables(const ::hkbContext& context) : _context(context) {}
-
-            bool Read(const char* name, pr::Value& out) const override
-            {
-                const ::hkbBehaviorGraph* behavior = _context.m_behavior;
-                const ::hkbCharacter*     character = _context.m_character;
-                const ::hkbBehaviorGraph* root = character ? character->m_behaviorGraph.val() : nullptr;
-                if (!name || !behavior || !root || !behavior->m_data || !behavior->m_data->m_stringData || !root->m_variableValueSet)
-                    return false;
-                const int local = LocalVariableIndex(behavior->m_data->m_stringData, name);
-                if (local < 0 || local >= behavior->m_data->m_variableInfos.getSize()) return false;
-                const int rootIndex = ::hkbSymbolIdMap::convertInternalId(behavior->m_variableIdMap, root->m_variableIdMap, local);
-                const auto& words = root->m_variableValueSet->m_wordVariableValues;
-                if (rootIndex < 0 || rootIndex >= words.getSize()) return false;
-                const ::hkInt32 word = words[rootIndex].m_value;
-                switch (behavior->m_data->m_variableInfos[local].m_type) {
-                    case ::hkbVariableInfo::VARIABLE_TYPE_BOOL:  out = pr::Value::Bool(word != 0); return true;
-                    case ::hkbVariableInfo::VARIABLE_TYPE_INT8:  out = pr::Value::Int(static_cast<::hkInt8>(word)); return true;
-                    case ::hkbVariableInfo::VARIABLE_TYPE_INT16: out = pr::Value::Int(static_cast<::hkInt16>(word)); return true;
-                    case ::hkbVariableInfo::VARIABLE_TYPE_INT32: out = pr::Value::Int(word); return true;
-                    case ::hkbVariableInfo::VARIABLE_TYPE_REAL:  out = pr::Value::Float(std::bit_cast<float>(word)); return true;
-                    default: return false;   ///< pointer / vector / quaternion: not a word value
-                }
-            }
-
-        private:
-            const ::hkbContext& _context;
-        };
-
         /// @brief logs.relay-conditions: log a condition's first result per character and every change after.
         void Trace(const GameRelayCondition* condition, const ::hkbCharacter* character, RE::Actor* actor, bool result)
         {
@@ -173,7 +104,7 @@ namespace CB::feature::relay {
 
         static thread_local pr::EvalContext ctx;
         ctx.Reset(actor);
-        const BehaviorVariables variables(context);
+        const pr::BehaviorVariables variables(context);
         ctx.variables = &variables;
         const bool result = expr->Evaluate(ctx).AsBool();
         ctx.variables = nullptr;
