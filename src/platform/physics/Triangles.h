@@ -17,8 +17,8 @@ class hkpWorld;
 /// @file
 /// @brief The game's collision near a point as triangles, read out of its shapes: what a ray can only be asked about, seen whole.
 /// @note  The broad phase gives the bodies in the box and each mesh's own tree its triangles in it, so a town costs what is close by, not
-///        what is loaded. Boxes and hulls are given as the triangles of their faces; round shapes (a sphere, a capsule, a cylinder) are
-///        left out, and counted.
+///        what is loaded. Boxes and hulls are given as the triangles of their faces; round shapes (a sphere, a capsule, a cylinder) as a
+///        closed twelve-sided prism when at least 10 units round, else left out and counted.
 
 namespace CB::platform::physics {
 
@@ -37,7 +37,7 @@ namespace CB::platform::physics {
     };
     struct TriangleReport {
         int   bodies = 0, triangles = 0;
-        int   round  = 0;       ///< shapes left out: round, or of a kind not known here
+        int   round  = 0;       ///< shapes left out: round and thinner than 10 units, or of a kind not known here
         bool  full   = false;   ///< stopped at its most (kMostTriangles, kMostBodyTriangles): what is read is cut
         float ms     = 0.0f;
     };
@@ -55,7 +55,7 @@ namespace CB::platform::physics {
     /// @brief One body's collision as triangles in the world (game units), under its world's read lock: what a model is made from when its
     ///        NIF has no bake (traversal's model provider).
     /// @param entity the hkpEntity (world::Body::entity, valid until its BodyRemoved); world its hkpWorld (world::Body::world)
-    /// @param closed set when every leaf was a closed solid (a box or a hull); a mesh, a round or an unread leaf leaves it false
+    /// @param closed set when every leaf was a closed solid (a box, a hull, a round one read as a prism); a mesh or an unread leaf leaves it false
     /// @pre   Not inside the physics step: the hook's delivery thread, or a character's update.
     /// @note  Every mesh is walked key by key through its container, never asked by box. The thread is given a Havok memory router first,
     ///        as for ReadTriangles. At most kMostBodyTriangles, `full` set past them.
