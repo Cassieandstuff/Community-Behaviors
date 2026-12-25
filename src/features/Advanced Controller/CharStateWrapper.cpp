@@ -2015,6 +2015,8 @@ namespace CB::feature {
             if (!pinned) return false;
             if (controller->m_flags & kChaseOrRagdoll) return false;
             if (!controller->GetHavokWorld()) return false;
+            /// @note On a dragon (CharDragon.h) she is ours, whatever the graph plays: the climb's clips, or Whirlwind Sprint's dash that pulls her on.
+            if (ch::IsPlayer(controller) && ch::dragon::On()) return true;
             /// @note While the graph moves the player, vanilla's OnGround takes the velocity the graph's motion asks for as
             ///       the step's; the Grounded spring (locomotion::kGroundHalflife) would lag it.
             const auto  actor = ch::ManagedActor(*controller);
