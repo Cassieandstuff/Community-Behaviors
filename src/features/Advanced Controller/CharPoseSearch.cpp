@@ -878,11 +878,41 @@ namespace CB::feature::controller::motion {
         return new PoseSearchGenerator(*this);
     }
 
+    /// @brief She stands in her skeleton's own pose and goes nowhere. After hkbReferencePoseGenerator::generate.
+    static void ShowReferencePose(const ::hkbContext& context, ::hkbGeneratorOutput& output)
+    {
+        using Out = ::hkbGeneratorOutput;
+        const ::hkbCharacterSetup* setup    = context.m_character ? context.m_character->m_setup.val() : nullptr;
+        const ::hkaSkeleton*       skeleton = setup ? setup->m_animationSkeleton.val() : nullptr;
+        if (skeleton && output.isValid(Out::TRACK_POSE)) {
+            Out::TrackHeader& header = output.getTrackHeader(Out::TRACK_POSE);
+            if (const int bones = header.m_numData; bones > 0 && bones <= skeleton->m_referencePose.getSize()) {
+                ::hkQsTransform* pose = output.accessPoseLocal();
+                std::memcpy(pose, skeleton->m_referencePose.begin(), bones * sizeof(::hkQsTransform));
+                std::memset(pose + bones, 0xff, (bones + 32) / 32 * sizeof(::hkUint32));   ///< the partitions sampled, a bit each and one more: all
+                header.m_onFraction = 1.0f;
+            }
+        }
+        if (context.m_character && context.m_character->m_worldFromModel) {
+            output.accessWorldFromModel()                              = *context.m_character->m_worldFromModel;
+            output.getTrackHeader(Out::TRACK_WORLD_FROM_MODEL).m_onFraction = 1.0f;
+        }
+        if (output.isValid(Out::TRACK_EXTRACTED_MOTION)) {
+            static_cast<::hkQsTransform*>(output.getTrackData(Out::TRACK_EXTRACTED_MOTION))->setIdentity();
+            output.getTrackHeader(Out::TRACK_EXTRACTED_MOTION).m_onFraction = 1.0f;
+        }
+    }
+
     void PoseSearchGenerator::generate(const ::hkbContext& context, const ::hkbGeneratorOutput** activeChildrenOutput,
                                        ::hkbGeneratorOutput& output, ::hkReal timeOffset)
     {
         CB_HITCH("PoseSearchGenerator::generate");
         CB_ZONE(zone, "MM generate");
+        /// @note A node without clips has no child whose output it could show: activeChildrenOutput holds nothing.
+        if (m_children.isEmpty()) {
+            ShowReferencePose(context, output);
+            return;
+        }
         if (&output != activeChildrenOutput[0]) ::hkbGeneratorOutputUtils::copyGeneratorOutput(*activeChildrenOutput[0], output);
         crossFade(context, activeChildrenOutput, output);
     }
