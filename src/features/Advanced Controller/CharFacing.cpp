@@ -118,7 +118,28 @@ namespace CB::feature::controller {
             bool                          lastSpinning = false;
             Slope       slope;
             EngineSpeed engineSpeed;
+            /// @brief The engine's speed for each gait once it last held steady (SettledEngine), the last frame's, and how many frames it held.
+            std::array<float, 4> engineSettled{};
+            float                engineLast   = 0.0f;
+            int                  engineSteady = 0;
         };
+
+        /// @brief The speed the engine's cap is going to: while it climbs (0.18 s from a stand to a run), the speed it last settled at for this
+        ///        gait; else where it is. For the search only (WalkAhead.h's WalkNow::caps, pose-node): told the climbing cap, it read her as
+        ///        staying slow and picked a run loop before every run start. The model still steps with the cap where it is.
+        float SettledEngine(Driven& d, Gait gait, float engine)
+        {
+            constexpr float kSteady = 0.5f;   ///< units/s a frame: no more change than this is the cap holding
+            constexpr int   kFrames = 3;
+            const auto      g       = (std::min)(static_cast<std::size_t>(gait), d.engineSettled.size() - 1);
+            const bool      rising  = engine > d.engineLast + kSteady;
+            if (std::fabs(engine - d.engineLast) <= kSteady) {
+                if (++d.engineSteady >= kFrames) d.engineSettled[g] = engine;
+            } else
+                d.engineSteady = 0;
+            d.engineLast = engine;
+            return rising && d.engineSettled[g] > engine ? d.engineSettled[g] : engine;
+        }
         /// @brief Every driven actor's state, by FormID (the player today; a ridden horse next).
         /// @note  Each actor's frame runs on one movement job at a time, so only that actor's frame touches its entry: the
         ///        lock guards the table, not the entries. Map nodes are stable, so an entry's reference outlives later
@@ -803,7 +824,12 @@ namespace CB::feature::controller {
             Face(out, heading, s.yaw, speed > 0.5f ? std::atan2(s.vx, s.vy) : kNoDirection, deltaTime);
             es = EngineSpeed{ true, engineFull, speed, engineDir, out->angles[2] };
 
-            move::Publish(player->GetFormID(), move::Snapshot{ s, in, caps, cf.profile, pos.x, pos.y });
+            /// @note The search is told the speed she is going to (SettledEngine), the model stepped with the cap where it is.
+            move::Caps aheadCaps = caps;
+            /// @note By the engine's own gait and speeds: the cap is proportional to the engine's speed whatever the intent and the rules made of
+            ///       the gait. Under a unit (a stand's first frame) it is left as it is.
+            if (const float settled = SettledEngine(d, toggle, engineFull); engineFull >= 1.0f) aheadCaps.forward = caps.forward * settled / engineFull;
+            move::Publish(player->GetFormID(), move::Snapshot{ s, in, aheadCaps, cf.profile, pos.x, pos.y });
             /// @note Diagnostic: twice a second while moving or asked to move, the model's inputs and output (a stick held
             ///       at no speed is a stall).
             static auto lastDiag = std::chrono::steady_clock::now();
