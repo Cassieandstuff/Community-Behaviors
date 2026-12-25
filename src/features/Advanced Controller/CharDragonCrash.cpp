@@ -11,6 +11,7 @@
 #include <platform/thread/Thread.h>
 
 #include <RE/F/FindTriangleForLocationFilterCheckDeltaZ.h>
+#include <RE/M/MovementControllerNPC.h>
 
 #include <algorithm>
 #include <atomic>
@@ -83,6 +84,22 @@ namespace CB::feature::controller::crash {
             using Fn = std::uint32_t (*)();
             return reinterpret_cast<Fn>(engine::Resolve(engine::FlyLandRequest_Type))();
         }
+
+        /// @brief Where `r` stands in `a`'s pathing (the review, from 1.6.1170): 0 active, 1 the current one but stopped (finished or failed),
+        ///        2 not the current one; -1 without a controller or the interface. The interface is looked up by name on every call, as the
+        ///        game does: it isn't counted.
+        int PathingState(RE::Actor& a, const Request& r)
+        {
+            /// @note Read in place, not copied: CommonLib gives MovementControllerNPC no count for a copy. The main thread holds the actor.
+            const auto& controller = a.GetActorRuntimeData().movementController;
+            if (!controller || !r) return -1;
+            static const RE::BSFixedString name{ "IMovementQueryPathingState" };
+            auto* query = controller->GetInterface2(name);
+            if (!query) return -1;
+            using Fn = std::uint32_t (*)(void*, const Request&);
+            return static_cast<int>((*reinterpret_cast<Fn**>(query))[4](query, r));
+        }
+        const char* StateName(int state) { return state == 0 ? "active" : state == 1 ? "stopped" : state == 2 ? "not current" : "unknown"; }
 
         /// @brief Why `dragon` may not be crashed, or null when it may.
         const char* Refused(RE::Actor& dragon)
@@ -170,15 +187,18 @@ namespace CB::feature::controller::crash {
             bool          injured = false;
             dragon->GetGraphVariableBool("Injured", injured);
             const RE::NiPoint3 at = dragon->GetPosition();
-            LOG_INFO("dragon crash: {:.2f} s, its request {} (fly-land {}, kind {}), the landing {}, lands at ({:.0f}, {:.0f}, {:.0f}), {:.0f} from asked; "
+            /// @note "Ours" isn't "still running": the game keeps a finished or failed request as the current one. Stopped while it still
+            ///       cruises is a landing that ended without landing it, most likely a failed path.
+            const int oursState = PathingState(*dragon, w.ours), curState = cur ? PathingState(*dragon, cur) : -1;
+            LOG_INFO("dragon crash: {:.2f} s, ours {}, the current {}; its request {} (fly-land {}, kind {}), the landing {}, lands at ({:.0f}, {:.0f}, {:.0f}), {:.0f} from asked; "
                      "fly state {}, at ({:.0f}, {:.0f}, {:.0f}), {:.0f}/s, {}in combat, package {:08X}, injured {}",
-                     now - w.started, !cur ? "none" : mine ? "ours" : "another", flyLand, kind, idle, lands.x, lands.y, lands.z, flyLand ? lands.GetDistance(w.asked) : -1.0f,
+                     now - w.started, StateName(oursState), StateName(curState), !cur ? "none" : mine ? "ours" : "another", flyLand, kind, idle, lands.x, lands.y, lands.z, flyLand ? lands.GetDistance(w.asked) : -1.0f,
                      static_cast<int>(dragon->AsActorState()->GetFlyState()), at.x, at.y, at.z, dragon->DoGetMovementSpeed(), dragon->IsInCombat() ? "" : "not ",
                      package ? package->GetFormID() : 0u, injured);
             /// @note Replaced by its AI, sent again (the game does so for the dragon you ride): a new request, at most every kResendEvery and
             ///       kResends times, only while it still cruises, may still be asked, and what replaced ours isn't a landing of its own (the
             ///       game leaves an active fly-land request alone). A landed dragon's walk or attack is never overwritten.
-            if (!mine && !flyLand && w.resends < kResends && now - w.sentAt >= kResendEvery) {
+            if (!mine && !(flyLand && curState == 0) && w.resends < kResends && now - w.sentAt >= kResendEvery) {
                 if (const char* why = Refused(*dragon)) {
                     LOG_INFO("dragon crash: its request was replaced, not sent again: {}", why);
                     w.resends = kResends;
