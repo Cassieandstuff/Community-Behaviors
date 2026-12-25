@@ -106,6 +106,9 @@ namespace CB::feature::controller::travel {
             std::atomic<float> lean{ 0.0f };      ///< Lean's last answer, for when the lock is busy
             /// @brief Links begun on the new moves, counted: a way asked before the last began is not handed to it (the review).
             std::uint32_t links = 0;
+            /// @brief The frames' time since its physics last stepped it (Steer adds, Step zeroes): a paused game counts nothing, where the
+            ///        wall clock runs on through a menu (the review).
+            float        sinceStep = 0.0f;
             bool         linkLost = false;        ///< ... and it came off the leg: the step failed
             std::uint32_t linkId = 0;
             ph::Vec3     linkEnd;                 ///< ... where it ends: landing elsewhere is a failed step
@@ -754,6 +757,15 @@ namespace CB::feature::controller::travel {
         const double     now = Now();
         if (t.name.empty()) t.name = npc.GetName();
         const RE::NiPoint3 p = here;
+        t.sinceStep += dt;
+        /// @note The last link not judged yet (its moves just ended): the leg waits for the next frame, so a failed one is shunned first.
+        if (leg && (t.onLink || t.newMoves)) {
+            Legs&            legs = L();
+            std::scoped_lock held(legs.lock);
+            auto&            mine = legs.of[npc.GetFormID()];
+            mine.insert(mine.begin(), *leg);
+            leg.reset();
+        }
         if (leg && !t.way.Going()) {
             t.onLink = true, t.linkLost = false, t.linkId = leg->id, t.linkEnd = leg->to, t.steps = t.stepsDone = 0;
             t.feet = { p.x, p.y, p.z };
@@ -803,7 +815,7 @@ namespace CB::feature::controller::travel {
             }
         }
         /// @note On a link's new moves its physics step moves it, and the frame only holds the AI off: while its body is stepped.
-        if (t.newMoves && now - t.steppedAt > 0.5 && now - t.foundAt > 0.5) {
+        if (t.newMoves && t.sinceStep > 0.5f && now - t.foundAt > 0.5) {
             npcmoves::Abort(npc);
             t.newMoves = false, t.linkLost = true;
         }
@@ -839,7 +851,7 @@ namespace CB::feature::controller::travel {
         if (t.perch && Level(t.feet, *t.perch) > kLeaves) t.perch.reset();
         /// @note Its physics is not run any more (out of sight, knocked down, another state): what the last step said is not so now.
         constexpr double kStill = 0.5;
-        if (t.way.Going() && now - t.steppedAt > kStill && now - t.foundAt > kStill) {
+        if (t.way.Going() && t.sinceStep > kStill && now - t.foundAt > kStill) {
             if (LogBudget()) LOG_INFO("travel: {}'s body is not moved any more at ({:.0f}, {:.0f}, {:.0f}), so its way is dropped", t.name, p.x, p.y, p.z);
             t.way.End(), t.perch.reset(), t.askAt = now + kNoWayMost, t.feet = { p.x, p.y, p.z };
             t.blocked = t.tried = t.gaveUp = false;
@@ -906,7 +918,7 @@ namespace CB::feature::controller::travel {
         const RE::FormID      self = actor->GetFormID();
         std::unique_lock      lock(t->lock);
         const ph::Vec3        was = t->feet;
-        t->feet = { hull.cx * k, hull.cy * k, hull.feetZ * k }, t->steppedAt = Now(), t->stepDt = dt;
+        t->feet = { hull.cx * k, hull.cy * k, hull.feetZ * k }, t->steppedAt = Now(), t->stepDt = dt, t->sinceStep = 0.0f;
         const ph::Vec3 velocity{ (t->feet.x - was.x) / (std::max)(dt, 1.0e-4f), (t->feet.y - was.y) / (std::max)(dt, 1.0e-4f), (t->feet.z - was.z) / (std::max)(dt, 1.0e-4f) };
         /// @note Flag 8 is kSupport: something under its feet holds it.
         const bool grounded = ctrl.IsFlagSet(8);

@@ -178,7 +178,12 @@ namespace CB::feature::controller::npcmoves {
         if (r->closing) return m;
         /// @note Done or given up: stepped a while more, the body its own, telling the graph.
         const auto close = [&](Motion::Do how) {
-            if (how == Motion::Do::Failed && r->taken) r->run->Cancel();
+            /// @note Given up after a move was taken: cancelled, and told now, in this step, so a link begun next cannot lose it (the review).
+            if (how == Motion::Do::Failed && r->taken) {
+                r->run->Cancel();
+                const lc::ParkourRunOut end = r->run->Update(ask, std::nullopt);
+                moves::TellGraph(npc, end.graph, end.leapt);
+            }
             r->closing = true, r->closeUntil = r->clock + kClosing;
             m.does     = how;
             return m;
