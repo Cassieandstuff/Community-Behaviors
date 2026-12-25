@@ -290,7 +290,8 @@ namespace CB::feature::controller::cells {
                     std::lock_guard lock(sh.lock);
                     const auto      f = sh.formOf.find(key);
                     if (f == sh.formOf.end()) return;
-                    old = std::exchange(sh.built[f->second], b);
+                    if (b) old = std::exchange(sh.built[f->second], b);
+                    else if (const auto it = sh.built.find(f->second); it != sh.built.end()) old = std::move(it->second), sh.built.erase(it);
                 }
             };
             sources.threadStart = [] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); };
