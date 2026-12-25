@@ -322,6 +322,31 @@ namespace CB::feature::controller::dragon {
             std::atomic<bool> m_registered{ false };
         };
 
+        /// @brief A save loaded ends a throw going on: the game clock stands still behind the loading screen, so the loaded game would carry it.
+        class LoadEnds final : public RE::BSTEventSink<RE::TESLoadGameEvent> {
+        public:
+            static LoadEnds& Get()
+            {
+                static LoadEnds l;
+                return l;
+            }
+            void Register()
+            {
+                if (m_registered.load(std::memory_order_acquire)) return;
+                auto* events   = RE::ScriptEventSourceHolder::GetSingleton();
+                bool  expected = false;
+                if (events && m_registered.compare_exchange_strong(expected, true)) events->AddEventSink<RE::TESLoadGameEvent>(this);
+            }
+            RE::BSEventNotifyControl ProcessEvent(const RE::TESLoadGameEvent*, RE::BSTEventSource<RE::TESLoadGameEvent>*) override
+            {
+                EndThrow("a save was loaded");
+                return RE::BSEventNotifyControl::kContinue;
+            }
+
+        private:
+            std::atomic<bool> m_registered{ false };
+        };
+
         /// @brief The .nif of the body `actor` is drawn with, under meshes, and where that came from (for the log).
         /// @note  First what it wears now: the biped's body object, its part model, else its addon's for its sex. Vanilla's dragon script
         ///        equips the snow, tundra, forest and boss bodies as armor (SkinDragonTundra ...), and a mod replaces those, so the race's
@@ -824,6 +849,7 @@ namespace CB::feature::controller::dragon {
         State& s = S();
         AttachKey::Get().Register();
         ShoutCast::Get().Register();
+        LoadEnds::Get().Register();
         {
             /// @note The look for a dragon runs on the game thread, every kScanEvery: the process lists are its.
             const double now = Now();
