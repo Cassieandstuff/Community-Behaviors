@@ -14,6 +14,7 @@
 #include "CharDragon.h"
 #include "CharPresses.h"
 #include "CharStick.h"
+#include "CharItemReach.h"
 #include "CharMoves.h"
 #include "CharGround.h"
 #include "CharComponents.h"
@@ -765,6 +766,10 @@ namespace CB::feature::controller {
                 if (!rail::Riding()) wall::Steer(in, caps);
                 hang::Steer(s, in);
                 through::Steer(s, in);
+            } else if (newMoves && !itemreach::Leads()) {
+                /// @note On a beam the new parkour's (CharMoves.h, beams.md): the stick a way along it or a turn on the spot. While an item leads her a
+                ///       beam gives no stick, as the rail gave none.
+                moves::BeamSteer(pos, gait == Gait::Sprint, s, in, caps);
             }
             move::Step(s, in, caps, cf.profile, pos.x, pos.y, deltaTime);
             if (rail::On() && !newMoves) hang::Face(s, heading, deltaTime), through::Face(s, heading, deltaTime);

@@ -580,6 +580,10 @@ namespace CB::feature {
             if (onRail) {
                 const auto actor = ch::ManagedActor(c);
                 ch::rail::Move(ch::GetHull(c), t.laidOn, dt, actor && actor->AsActorState()->IsSprinting(), t.vx, t.vy, hx, hy, hz);
+            } else if (ch::IsPlayer(&c) && ch::moves::New()) {
+                /// @note On a beam, the new parkour's: her velocity along it, held to what still stops at its end (beams.md). Off one it touches nothing.
+                const auto actor = ch::ManagedActor(c);
+                ch::moves::BeamMove(ch::GetHull(c), t.laidOn, dt, actor && actor->AsActorState()->IsSprinting(), t.vx, t.vy, hx, hy, hz);
             }
             t.toldX = hx, t.toldY = hy;
             /// @note Under the pogo the spring holds the height instead of gravity's press into the floor (the floating
@@ -1842,7 +1846,11 @@ namespace CB::feature {
             if (pogo && ch::RaiseLift(c, hull) != hull.lift) hull = ch::GetHull(c);
             ch::FloorVerdict fv = hull.valid ? ch::QueryFloor(kFloorTag, c, hull) : ch::FloorVerdict{};
             /// @note On a rail the rail is the floor where the rays slip past it.
-            if (fv.ground == ch::Ground::Airborne && t.mode != Mode::Airborne && ch::IsPlayer(&c)) ch::rail::Stand(hull, fv);
+            if (fv.ground == ch::Ground::Airborne && t.mode != Mode::Airborne && ch::IsPlayer(&c)) {
+                /// @note A thin top the rays miss: the new parkour's beam gives the floor while it is on (beams.md), else the rail's.
+                if (ch::moves::New()) ch::moves::BeamStand(hull, fv);
+                else ch::rail::Stand(hull, fv);
+            }
             const float        vz   = c.m_outVelocity(2);
             if (fv.ground != t.lastVerdict) {
                 if (LogBudget())
