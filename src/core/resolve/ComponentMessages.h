@@ -17,9 +17,10 @@ namespace CB::core::resolve {
     void ListenForComponents();
 
     /// @brief Closes the declarations: a message after this is LATE. Idempotent, from any thread.
-    /// @note  Called at kInputLoaded (after every plugin's kPostLoad and kPostPostLoad, the two moments plugins dispatch
-    ///        in), and by whatever first needs the declarations or the cache key, so nothing waits on a close that can't
-    ///        come. No timeout: a slow launch must not drop declarations a fast one keeps.
+    /// @note  Called by whatever first waits on Init or needs the declarations or the cache key (in a normal launch the
+    ///        archives' hook, after every plugin's kPostLoad and kPostPostLoad, the two moments plugins dispatch in), and at
+    ///        kInputLoaded as a backstop, so nothing waits on a close that can't come. No timeout: a slow launch must not
+    ///        drop declarations a fast one keeps.
     void CloseComponents();
 
     /// @brief Waits until the declarations close.

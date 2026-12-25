@@ -560,7 +560,8 @@ namespace CB {
         if (a_msg->type == SKSE::MessagingInterface::kPostPostLoad) CB::core::bootstrap::compat::CheckInjectionSites();
         if (CB::platform::hooks::StoodDown()) return;
 
-        /// @note After every plugin's kPostLoad and kPostPostLoad, the two moments plugins dispatch in.
+        /// @note The backstop: the first wait on Init (the archives' hook, after every plugin's kPostLoad and kPostPostLoad)
+        ///       normally closes the declarations first.
         if (a_msg->type == SKSE::MessagingInterface::kInputLoaded) CB::core::resolve::CloseComponents();
 
         if (a_msg->type == SKSE::MessagingInterface::kPostLoad) {
@@ -703,6 +704,8 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
             CloseHandle(reinterpret_cast<HANDLE>(h));
         } else {
             LOG_ERROR("Community Behaviors: failed to spawn Init thread — running Init synchronously (load may stall).");
+            /// @note Init waits for the components to close, and on this thread nothing later could close them: close now.
+            CB::core::resolve::CloseComponents();
             CB::InitThread(nullptr);   // fallback: correctness over responsiveness
         }
     }
