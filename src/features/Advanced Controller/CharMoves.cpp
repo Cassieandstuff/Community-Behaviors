@@ -251,22 +251,7 @@ namespace CB::feature::controller::moves {
                 }
                 s.asked = e, s.askedAt = s.clock, s.wasPlay = plays.play, s.wasClip = plays.clip;
             }
-            if (words.sets.empty() && words.events.empty() && !leapt) return;
-            platform::thread::OnGameThread([words, leapt] {
-                RE::Actor* player = RE::PlayerCharacter::GetSingleton();
-                if (!player) return;
-                for (const auto& [variable, value] : words.sets) {
-                    if (const auto* f = std::get_if<float>(&value)) SetGraphFloat(player, variable, *f);
-                    else if (const auto* i = std::get_if<std::int32_t>(&value)) SetGraphInt(player, variable, *i);
-                    else if (const auto* b = std::get_if<bool>(&value)) SetGraphBool(player, variable, *b);
-                    else if (const auto* v = std::get_if<std::array<float, 4>>(&value))
-                        platform::physics::GameGraph(player).SetVariable(variable, hky::runtime::Variable{ hky::runtime::Float4{ (*v)[0], (*v)[1], (*v)[2], (*v)[3] } });
-                }
-                platform::physics::GameGraph graph(player);
-                for (const std::string& e : words.events)
-                    if (!graph.SendEvent(e)) LOG_INFO("moves: her graph took no '{}'", e);
-                if (leapt && !graph.SendEvent("JumpStandingStart")) LOG_INFO("moves: her graph took no 'JumpStandingStart'");
-            });
+            if (RE::Actor* player = RE::PlayerCharacter::GetSingleton()) TellGraph(*player, words, leapt);
         }
 
         /// @brief Whether a clip has answered the event sent last, once.
@@ -296,6 +281,28 @@ namespace CB::feature::controller::moves {
             s.has = false, s.settle.reset(), s.stuck = 0.0f, s.asked.clear(), s.doing.clear();
         }
     }  // namespace
+
+    void TellGraph(RE::Actor& to, const lc::SeqOut& words, bool leapt)
+    {
+        if (words.sets.empty() && words.events.empty() && !leapt) return;
+        platform::thread::OnGameThread([words, leapt, handle = to.GetHandle()] {
+            const auto held  = handle.get();
+            RE::Actor* actor = held.get();
+            if (!actor) return;
+            for (const auto& [variable, value] : words.sets) {
+                if (const auto* f = std::get_if<float>(&value)) SetGraphFloat(actor, variable, *f);
+                else if (const auto* i = std::get_if<std::int32_t>(&value)) SetGraphInt(actor, variable, *i);
+                else if (const auto* b = std::get_if<bool>(&value)) SetGraphBool(actor, variable, *b);
+                else if (const auto* v = std::get_if<std::array<float, 4>>(&value))
+                    platform::physics::GameGraph(actor).SetVariable(variable, hky::runtime::Variable{ hky::runtime::Float4{ (*v)[0], (*v)[1], (*v)[2], (*v)[3] } });
+            }
+            platform::physics::GameGraph graph(actor);
+            const char* who = actor->IsPlayerRef() ? "her" : actor->GetName();
+            for (const std::string& e : words.events)
+                if (!graph.SendEvent(e)) LOG_INFO("moves: {} graph took no '{}'", who, e);
+            if (leapt && !graph.SendEvent("JumpStandingStart")) LOG_INFO("moves: {} graph took no 'JumpStandingStart'", who);
+        });
+    }
 
     bool New() { return core::debug::On("parkour.new-moves"); }
     bool On() { return g_on.load() && input::GameClock() - g_stepped.load() < kGone; }

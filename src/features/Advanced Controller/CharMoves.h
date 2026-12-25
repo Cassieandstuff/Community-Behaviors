@@ -3,6 +3,7 @@
 #include "CharGround.h"
 
 #include <hky/locomotion/Hands.h>
+#include <hky/locomotion/Sequence.h>
 #include <hky/runtime/Physics.h>
 
 #include <array>
@@ -46,5 +47,9 @@ namespace CB::feature::controller::moves {
     bool Heading(float& heading);
     /// @brief Where her hands go, 0 the left; a weight above 0 replaces the hand's other answers. @return false with neither hand on anything
     bool Hands(std::array<hky::locomotion::HandAnswer, 2>& out);
+
+    /// @brief A run's words (ParkourRunOut::graph, leapt) to `actor`'s graph, the player's or an NPC's: every variable, then the events. On the
+    ///        game thread, in the order they were told. Any thread.
+    void TellGraph(RE::Actor& actor, const hky::locomotion::SeqOut& words, bool leapt);
 
 }  // namespace CB::feature::controller::moves
