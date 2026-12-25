@@ -223,10 +223,11 @@ namespace CB::feature::input {
         template <class Hook>
         bool OnSend(typename Hook::Next next, RE::IAnimationGraphManagerHolder* holder, const RE::BSFixedString& name)
         {
-            /// @note Whirlwind Sprint onto a dragon: the pull takes the dash's place (CharDragon.h).
+            /// @note Whirlwind Sprint onto a dragon: the pull takes the dash's place (CharDragon.h). Answered as taken, so the idle tree
+            ///       tries no other release idle.
             if (holder && reinterpret_cast<const RE::TESObjectREFR*>(reinterpret_cast<const char*>(holder) - 0x38)->IsPlayerRef() &&
                 controller::dragon::TakesShout(name.c_str()))
-                return false;
+                return true;
             const bool     heard = next(holder, name);
             const MomentId id    = holder ? MoveMomentOf(name) : kNoMoment;
             if (id == kNoMoment) return heard;

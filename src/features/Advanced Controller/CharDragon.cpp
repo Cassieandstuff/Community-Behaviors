@@ -63,6 +63,10 @@ namespace CB::feature::controller::dragon {
         constexpr float kCeiling = 0.5f;
         /// @brief Her body further than this from where the climb has her for kStuckFor (units, seconds): something holds it, and she lets go.
         constexpr float kStuckOff = 150.0f, kStuckFor = 0.25f;
+        /// @brief Further than this off, she is let go in the same step: her step came back after a gap (a ragdoll, a load, a script moved
+        ///        her) and the next velocity would be the whole way at once. A flight is at most about 400 behind.
+        constexpr float kLost = 600.0f;
+        constexpr double kStopEvery = 0.15;
         constexpr std::uint32_t kNoCharacterCollisions = 1u << 27;
 
         double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -117,7 +121,7 @@ namespace CB::feature::controller::dragon {
             RE::ActorHandle                     dragon;
             RE::NiPointer<RE::NiAVObject>        root;
             std::shared_ptr<const lc::SkinHolds> holds;
-            std::vector<RE::NiAVObject*>        bones;
+            std::vector<RE::NiPointer<RE::NiAVObject>> bones;   ///< held, so one taken out of the tree is never read freed
             std::vector<hp::Transform>          pose, posePrev;
             double                              poseAt = -1.0, posePrevAt = -1.0;
             float                               frame = 1.0f / 60.0f;   ///< seconds between the last two distinct poses
@@ -136,6 +140,9 @@ namespace CB::feature::controller::dragon {
             std::array<lc::HandAnswer, 2> hands{};          ///< for CharHands, 0 the left
             bool                         putting = false;   ///< the attach key put her on, and her body isn't there yet
             float                        stuck = 0.0f;      ///< seconds her body has been far from where the climb has her: something holds it
+            /// @brief shoutStop is sent again every kStopEvery till this (steady seconds), till a traversal clip plays: a graph in a blend
+            ///        drops an event, and nothing else leaves the shout state.
+            double                       stopUntil = -1.0, stopNext = -1.0;
             double                       putAt = 0.0;
             std::uint32_t jumps = 0, sneaks = 0;
             bool     hadNoCollide = false;
@@ -344,12 +351,17 @@ namespace CB::feature::controller::dragon {
             const auto holds = m->second.holds.get();
             if (!holds || holds->holds.empty()) return false;
             if (s.dragon == s.seen->dragon && s.root.get() == root && s.holds == holds) return true;
-            if (s.root) platform::thread::OnGameThread([old = std::move(s.root)]() mutable { old.reset(); });
+            if (s.root)
+                platform::thread::OnGameThread([old = std::move(s.root), bones = std::move(s.bones)]() mutable {
+                    bones.clear();
+                    old.reset();
+                });
+            s.bones.clear();
             s.dragon = s.seen->dragon, s.root.reset(root), s.holds = holds;
-            s.bones.assign(holds->bones.size(), nullptr);
+            s.bones.assign(holds->bones.size(), RE::NiPointer<RE::NiAVObject>{});
             int missing = 0;
             for (std::size_t i = 0; i < holds->bones.size(); ++i)
-                if (!(s.bones[i] = root->GetObjectByName(holds->bones[i].c_str()))) ++missing;
+                if (s.bones[i].reset(root->GetObjectByName(holds->bones[i].c_str())), !s.bones[i]) ++missing;
             s.pose.clear(), s.posePrev.clear(), s.poseAt = s.posePrevAt = -1.0;
             LOG_INFO("dragon: bound, {} holds on {} bones ({} not in its 3D)", holds->holds.size(), holds->bones.size(), missing);
             return true;
@@ -465,6 +477,7 @@ namespace CB::feature::controller::dragon {
         const auto       dragon = s.seen ? s.seen->dragon.get() : RE::NiPointer<RE::Actor>{};
         if (s.on || !player || !dragon || !s.holds || dragon->GetPosition().GetDistance(player->GetPosition()) > PullRange()) return false;
         ShoutCast::Get().Mark(word);
+        s.stopUntil = Now() + 1.5, s.stopNext = Now() + kStopEvery;
         LOG_INFO("dragon: Whirlwind Sprint's dash ({}) is the pull onto the dragon, not vanilla's", name);
         /// @note The shout state is left only by shoutStop, which the dash clip would have sent at its end: without it her graph stays
         ///       there, beside walking and the moves, and no climbing clip shows (moves). Sent after this send, on the game thread.
@@ -520,6 +533,16 @@ namespace CB::feature::controller::dragon {
                 s.scanning.store(false);
         }
         std::scoped_lock lock(s.lock);
+        if (const double now = Now(); now < s.stopUntil && now >= s.stopNext) {
+            s.stopNext = now + kStopEvery;
+            motion::Playing p;
+            const bool      moves = motion::PlayingOf(RE::PlayerCharacter::GetSingleton()->GetFormID(), p) && p.traversal;
+            if (moves) s.stopUntil = -1.0;
+            else
+                platform::thread::OnGameThread([] {
+                    if (auto* player = RE::PlayerCharacter::GetSingleton()) platform::physics::GameGraph(player).SendEvent("shoutStop");
+                });
+        }
         const bool          attach = AttachKey::Get().Take();
         const int           word   = ShoutCast::Get().Take();
         const std::uint32_t jumps = hang::JumpPresses(), sneaks = hang::SneakPresses();
@@ -673,8 +696,9 @@ namespace CB::feature::controller::dragon {
             /// @note Flying she goes up to 4,000 units/s, and her body may follow a step or two behind: twice the play then.
             const auto  stage = s.climb->Stage();
             const float most  = stage == lc::ClimbStage::Flying || stage == lc::ClimbStage::Catching ? 2.0f * kStuckOff : kStuckOff;
-            s.stuck           = Len(Sub(o.feet, feet)) > most ? s.stuck + dt : 0.0f;
-            if (s.stuck > kStuckFor) {
+            const float off   = Len(Sub(o.feet, feet));
+            s.stuck           = off > most ? s.stuck + dt : 0.0f;
+            if (s.stuck > kStuckFor || off > kLost) {
                 LOG_INFO("dragon: something holds her {:.0f} off where the climb has her (a wall, the dragon's body?); she lets go", Len(Sub(o.feet, feet)));
                 s.climb->Cancel();
                 const lc::HoldClimbOut done = s.climb->Update({ .now = s.clock, .dt = dt });
