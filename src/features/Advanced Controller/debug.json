@@ -291,6 +291,14 @@
       "default": true,
       "label": "NPC talk",
       "help": "Logs an NPC who talks in a scene while it walks: when its body turns to its listener and back, how far, and at what speed. At most 400 lines a session. Read at launch."
+    },
+    {
+      "id": "logs.npc-people",
+      "group": "Logs",
+      "kind": "log",
+      "default": true,
+      "label": "NPCs round people",
+      "help": "Logs when the game has an NPC step round someone in its way, to which side, and when it waits for them instead. At most 400 lines a session. Read at launch."
     }
   ]
 }
