@@ -533,10 +533,11 @@ namespace CB::feature::controller::cells {
 
     std::shared_ptr<const hn::NavWorld> RouteWorld(const ph::Vec3& from, const ph::Vec3& to)
     {
-        /// @note Built with nothing placed (its sources answered none) is no graph of ours yet.
+        /// @note Built with nothing placed (its sources answered none) is no graph of ours yet. An interior has a build but no tile of ours
+        ///       (its grid is none): indoors the engine's own pathing has everyone.
         const auto built = [](const ph::Vec3& p) {
             const auto b = Built(world::CellAt(p));
-            return b && b->place && !b->place->Placed().empty();
+            return b && !b->key.interior && b->place && !b->place->Placed().empty();
         };
         auto ours = Tiles();
         return ours && built(from) && built(to) ? ours : nullptr;

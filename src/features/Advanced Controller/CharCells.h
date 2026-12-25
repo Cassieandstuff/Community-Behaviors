@@ -42,8 +42,8 @@ namespace CB::feature::controller::cells {
     /// @brief What answered later (a bake read, a cell's land) is in: the cells waiting are asked again now, not after their retry.
     void SourcesChanged();
 
-    /// @brief Our tiles (Tiles) for a way from `from` to `to` when both ends lie in cells built with something placed in them, else null:
-    ///        no way of ours there, and the engine's own pathing goes on. Any thread.
+    /// @brief Our tiles (Tiles) for a way from `from` to `to` when both ends lie in exterior cells built with something placed in them,
+    ///        else null: no way of ours there (indoors never), and the engine's own pathing goes on. Any thread.
     std::shared_ptr<const hky::nav::NavWorld> RouteWorld(const hky::physics::Vec3& from, const hky::physics::Vec3& to);
     /// @brief The built cells' fields, by point (locomotion::FieldAt): what a way's narrow tops are read on (BeamsOf). Any thread.
     /// @note  It holds each build it has read while it lives, so a cell built again meanwhile frees none: one per question, not kept.
