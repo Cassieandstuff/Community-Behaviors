@@ -44,6 +44,11 @@ namespace CB::feature::controller::motion {
     bool FreeFoot();
     void SetFreeFoot(bool on);
 
+    /// @brief How far a move's clip may be played off its own pace and way before the log says a clip is missing: everyone's, for the session.
+    /// @note  Thread-safe.
+    hky::locomotion::GapLimits GapLimits();
+    void SetGapLimits(const hky::locomotion::GapLimits& limits);
+
     /// @brief `actor`'s latest query, which its graph's query object is filled from (CharPoseQuery.h).
     /// @note  Called by the predictor each step.
     void Publish(RE::FormID actor, const Query& q);
@@ -112,6 +117,8 @@ namespace CB::feature::controller::motion {
     struct Playing {
         std::string clip;        ///< the clip generator's animationName
         double      time = 0.0;  ///< seconds of the clip's own time, carried on to now at `rate`
+        std::array<hky::locomotion::HandMarks, 2> hands;   ///< when each hand leaves its hold and takes the next, 0 the left, 1 the right (HoldInMove)
+        int         pointing = 0;        ///< the hand the clip has off its hold to point: -1 left, 1 right, 0 none (PointIn::clipHand)
         float       rate = 1.0f; ///< clip seconds a second
         double      ago  = 0.0;  ///< seconds since a node last showed it
         bool        traversal = false;   ///< it carries her body: a Traversal node shows it (a step state's), or an event picked it. Not the locomotion's search
