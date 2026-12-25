@@ -396,8 +396,11 @@ namespace CB::feature::controller::dragon {
         {
             std::vector<hp::Transform> now(s.bones.size());
             for (std::size_t i = 0; i < s.bones.size(); ++i) {
-                if (!s.bones[i]) continue;
-                const RE::NiTransform& w = s.bones[i]->world;
+                /// @note A bone her 3D lacks stands where its root is, not at the world's origin: a hold blends all its point's bones
+                ///       (PlaceSkinHold), and one at the origin would drag it across the world.
+                const RE::NiAVObject* bone = s.bones[i] ? s.bones[i].get() : s.root.get();
+                if (!bone) continue;
+                const RE::NiTransform& w = bone->world;
                 now[i]                   = { { w.translate.x, w.translate.y, w.translate.z }, QuatOf(w.rotate), w.scale };
             }
             const double t = Now();
