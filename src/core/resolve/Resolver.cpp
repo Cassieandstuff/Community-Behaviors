@@ -16,6 +16,7 @@
 #include <hky/compile/CharacterRoster.h>        // Characters\<path>.yaml -> one roster per project
 #include <hky/codec/format/AnimDataYaml.h>      // CanonicalAnimPath: the engine's reference join
 #include <hky/codec/format/AnimationYamlLoader.h>  // native animation YAML (in a .hky) -> AnimationDef
+#include <hky/codec/format/PairedAnimation.h>     // a paired animation folder -> its one animation's YAML
 #include <hky/codec/format/LoadOrderText.h>
 #include <hky/merge/LoadPlan.h>                    // hky::merge::PlanLoadOrder (the shared load-order plan)
 #include <hky/compile/AnimationCompiler.h>         // hky::anim::CompileAnimation (native anim -> loose .hkx)
@@ -187,16 +188,12 @@ namespace CB {
             const std::string  pathKey = PathKey(relOrig);
             if (!HasExt(pathKey, ".hkx")) return;
 
-            // Must live UNDER an actor's animations dir (meshes/actors/<actor>/animations/...).
-            // Belt-and-suspenders now: a ".hkx" FILE gate can no longer match the ADSF clip-generator
-            // deltas (those are "<clip>.hkx.yaml", ending in .yaml — the old BR-18 false positive that
-            // dumped ~1269 bogus .hkx into animationdatasinglefile.txt\clips\ and crashed char-setup);
-            // the guard also rejects any stray binary .hkx that shouldn't be in an .hky at all.
-            const auto ap = pathKey.find("meshes/actors/");
-            if (ap == std::string::npos) return;
-            const std::size_t as = ap + 14;
-            const auto an = pathKey.find("/animations/", as);
-            if (an == std::string::npos) return;
+            // Must live UNDER an animations dir (meshes/actors/<actor>/animations/..., or the Sequencer's
+            // meshes/common/sequencer/animations/...). Belt-and-suspenders now: a ".hkx" FILE gate can no longer
+            // match the ADSF clip-generator deltas (those are "<clip>.hkx.yaml", ending in .yaml — the old BR-18
+            // false positive that dumped ~1269 bogus .hkx into animationdatasinglefile.txt\clips\ and crashed
+            // char-setup); the guard also rejects any stray binary .hkx that shouldn't be in an .hky at all.
+            if (pathKey.rfind("meshes/", 0) != 0 || pathKey.find("/animations/") == std::string::npos) return;
 
             /// @note Collected to compile, not to roster: a project's roster is every animation under the folders its
             ///       characters' `Characters\` files name (Scan, rosters from folders), never every file found.
@@ -297,6 +294,31 @@ namespace CB {
                     if (!HasExt(unit.filename().string(), ".hkx")) continue;
                     ui.disable_recursion_pending();  // a unit is a leaf — don't descend into it
 
+                    /// @note A paired animation folder (`pair.yaml`, no `graph.yaml`) is one animation at the folder's
+                    ///       path, never a unit: compiled from its halves like a bare animation file.
+                    if (std::error_code pe; !fs::exists(unit / "graph.yaml", pe)) {
+                        const auto pair = disk::ReadFile(unit / std::string(hky::anim::kPairFileName));
+                        if (pair && pair->rfind("paired:", 0) == 0) {
+                            if (bundleCompileAnims) {
+                                std::uint64_t size = 0;
+                                std::string   in;
+                                for (fs::directory_iterator fi(unit, pe), fend; !pe && fi != fend; fi.increment(pe)) {
+                                    std::error_code fe, me;
+                                    if (!fi->is_regular_file(fe)) continue;
+                                    const auto fsz = fi->file_size(fe);
+                                    const auto mt  = fi->last_write_time(me);
+                                    if (fe || me) continue;
+                                    size += fsz;
+                                    in += fi->path().filename().generic_string() + '\t' + std::to_string(fsz) + '\t' +
+                                          std::to_string(mt.time_since_epoch().count()) + '\n';
+                                }
+                                collectNativeAnim({ unit.lexically_relative(bundle).generic_string(), nullptr, unit, size,
+                                                    CB::core::resolve::Fnv64(in), plugName });
+                            }
+                            continue;
+                        }
+                    }
+
                     // Serve key = the unit's path RELATIVE TO THE BUNDLE (its game data
                     // path + graph), e.g. "meshes/actors/character/behaviors/0_master.hkx".
                     const std::string key = NormalizeKey(unit.lexically_relative(bundle).generic_string());
@@ -391,6 +413,18 @@ namespace CB {
                     if (bundleCompileAnims)
                         for (const auto& e : arc->entriesUnder("meshes/"))
                             if (HasExt(e.path, ".hkx")) collectNativeAnim({ e.path, arc, {}, e.size, e.crc, plugName });
+                    /// @note A paired animation folder is one animation at the folder's path; its source is the folder
+                    ///       with a trailing slash (ReadNativeAnim merges its halves), its stamp every file's CRC.
+                    if (bundleCompileAnims)
+                        for (const std::string& folder : arc->pairedFolders()) {
+                            std::uint64_t size = 0;
+                            std::string   in;
+                            for (const auto& e : arc->entriesUnder(PathKey(folder) + "/")) {
+                                size += e.size;
+                                in += e.path + '\t' + std::to_string(e.size) + '\t' + std::to_string(e.crc) + '\n';
+                            }
+                            collectNativeAnim({ folder, arc, {}, size, CB::core::resolve::Fnv64(in), plugName, folder + "/" });
+                        }
 
                     /// @note The vanilla corpus holds no patches and has the one huge index: not walked.
                     if (plugName != "skyrim")
@@ -555,6 +589,8 @@ namespace CB {
                 std::unordered_map<std::string, std::vector<std::string>> foldersOf;   ///< character key -> folders, in load order
                 for (const RankedBundle& b : bundles) {
                     for (auto& f : b.reader.filesUnderOrig("meshes/", ".hkx")) files.push_back(std::move(f));
+                    /// @note A paired animation folder is one animation: its pair file names it (BundleAnimationPaths).
+                    for (auto& f : b.reader.filesUnderOrig("meshes/", std::string(hky::anim::kPairFileName))) files.push_back(std::move(f));
                     for (const std::string& f : b.reader.filesUnderOrig(std::string(hc::kRosterFolder) + "/", ".yaml")) {
                         std::string err       = "not a character's roster file (Characters\\<the character's path under meshes>.yaml)";
                         const auto  character = hc::CharacterOfRosterFile(f);
@@ -990,10 +1026,33 @@ namespace CB {
         }
     }  // namespace
 
+    /// @note A paired animation folder (K2b) reads as the one animation its halves make (hky::anim::MergePairedFolder):
+    ///       on disk `file` is the folder, packed `source` is the folder with a trailing slash. Its errors throw.
     std::optional<std::string> Resolver::ReadNativeAnim(const NativeAnim& a)
     {
-        if (!a.arc) return disk::ReadFile(a.file);
-        return a.arc->file(PathKey(a.source.empty() ? a.outKey : a.source));
+        std::vector<hky::anim::PairedFile> paired;
+        if (!a.arc) {
+            if (std::error_code ec; !fs::is_directory(a.file, ec)) return disk::ReadFile(a.file);
+            std::error_code ec;
+            for (fs::directory_iterator fi(a.file, ec), fend; !ec && fi != fend; fi.increment(ec)) {
+                std::error_code fe;
+                if (!fi->is_regular_file(fe) || !HasExt(fi->path().filename().string(), ".yaml")) continue;
+                auto text = disk::ReadFile(fi->path());
+                if (!text) return std::nullopt;
+                paired.push_back({ fi->path().filename().string(), std::move(*text) });
+            }
+        } else if (a.source.ends_with('/')) {
+            for (const auto& e : a.arc->entriesUnder(PathKey(a.source))) {
+                const std::string name = e.path.substr(e.path.find_last_of('/') + 1);
+                if (e.path.size() <= a.source.size() || e.path.find('/', a.source.size()) != std::string::npos || !HasExt(name, ".yaml")) continue;
+                auto text = a.arc->file(PathKey(e.path));
+                if (!text) return std::nullopt;
+                paired.push_back({ name, std::move(*text) });
+            }
+        } else {
+            return a.arc->file(PathKey(a.source.empty() ? a.outKey : a.source));
+        }
+        return hky::anim::MergePairedFolder(paired, a.outKey);
     }
 
     void Resolver::BindAnimationPatches(std::vector<NativeAnim> patches, const std::unordered_map<std::string, int>& rank,
