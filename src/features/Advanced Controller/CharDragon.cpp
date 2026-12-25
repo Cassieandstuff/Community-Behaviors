@@ -57,11 +57,10 @@ namespace CB::feature::controller::dragon {
         /// @brief A hold whose skin faces up at least this much is one the attach key may put her on.
         constexpr float kBack = 0.5f;
         /// @brief After she is off, the climb is updated this long still (seconds): it brings her upright and tells the graph it is over
-        ///        (TR_MovesEnd), HoldClimbTunables::release and a little.
-        constexpr double kTail = 0.8;
-        /// @brief A hold whose skin faces down more than this is a ceiling now: never caught (moving-holds.md). A hold on the far side of the
-        ///        body from her costs this much more to be pulled to (units).
-        constexpr float kCeiling = 0.5f, kFarSide = 400.0f;
+        ///        (TR_MovesEnd, sent again while a climbing clip plays on, for up to 1.5 s), HoldClimbTunables::release and that.
+        constexpr double kTail = 2.3;
+        /// @brief A hold whose skin faces down more than this is a ceiling now: never caught (moving-holds.md).
+        constexpr float kCeiling = 0.5f;
         /// @brief Her body further than this from where the climb has her for kStuckFor (units, seconds): something holds it, and she lets go.
         constexpr float kStuckOff = 150.0f, kStuckFor = 0.25f;
         constexpr std::uint32_t kNoCharacterCollisions = 1u << 27;
@@ -212,6 +211,8 @@ namespace CB::feature::controller::dragon {
                 bool  expected = false;
                 if (events && m_registered.compare_exchange_strong(expected, true)) events->AddEventSink<RE::TESSpellCastEvent>(this);
             }
+            /// @brief The dash's graph event, taken for a dragon: the pull begins at once, by `word`.
+            void Mark(int word) { m_word.store(word, std::memory_order_relaxed), m_at.store(Now(), std::memory_order_relaxed); }
             /// @return the word of a cast within the last 0.3 s, or -1; a cast is taken once
             int Take()
             {
@@ -450,6 +451,24 @@ namespace CB::feature::controller::dragon {
 
     bool On() { return g_on.load(std::memory_order_relaxed); }
 
+    bool TakesShout(const char* name)
+    {
+        /// @note The idle tree's dash events by word (re-shouts.md): the first word sends Medium, the second Long, the third Longest.
+        static const RE::BSFixedString kDash[] = { "ShoutSprintMediumStart", "ShoutSprintLongStart", "ShoutSprintLongestStart" };
+        int word = -1;
+        for (int i = 0; i < 3; ++i)
+            if (kDash[i].c_str() == name) word = i;
+        if (word < 0) return false;
+        State&           s = S();
+        std::scoped_lock lock(s.lock);
+        auto*            player = RE::PlayerCharacter::GetSingleton();
+        const auto       dragon = s.seen ? s.seen->dragon.get() : RE::NiPointer<RE::Actor>{};
+        if (s.on || !player || !dragon || !s.holds || dragon->GetPosition().GetDistance(player->GetPosition()) > PullRange()) return false;
+        ShoutCast::Get().Mark(word);
+        LOG_INFO("dragon: Whirlwind Sprint's dash ({}) is the pull onto the dragon, not vanilla's", name);
+        return true;
+    }
+
     bool Heading(float& heading)
     {
         if (!On()) return false;
@@ -511,7 +530,9 @@ namespace CB::feature::controller::dragon {
             if (attach) LOG_INFO("dragon: the attach key, but its holds aren't found yet");
             if (s.on || tail) {
                 if (s.on) s.climb->Cancel();
-                const lc::HoldClimbOut o = s.climb->Update({ .now = s.clock, .dt = dt });
+                lc::HoldClimbAsk last{ .now = s.clock, .dt = dt };
+                if (RE::Actor* player = RE::PlayerCharacter::GetSingleton()) last.plays = motion::Plays(player->GetFormID());
+                const lc::HoldClimbOut o = s.climb->Update(last);
                 Show(s, o, s.clock - s.freedAt < kTail || s.on);
                 Tell(o.graph);
             }
@@ -556,25 +577,21 @@ namespace CB::feature::controller::dragon {
                 if (best < 0) LOG_INFO("dragon: the attach key, but none of its {} holds faces up", s.holds->holds.size());
                 else a.order = lc::ClimbOrder::Put, a.to = best, put = true;
             } else if (const auto actor = s.dragon.get(); word >= 0 && actor && actor->GetPosition().GetDistance({ feet.x, feet.y, feet.z }) <= PullRange()) {
-                /// @note Whirlwind Sprint pulls her onto it (the user's, 2026-12-24): the catch, from wherever she is, over the word's time, aimed
-                ///       at the hold as it moves. The cheapest hold here: the nearest that isn't a ceiling now, one on the side she comes from first.
-                /// @note Shortcut: the nearest dragon, not the one nearest the crosshair; the cost is the distance, not traversal's search.
-                int   best = -1;
-                float cost = 1.0e9f;
-                for (int i = 0; i < static_cast<int>(s.holds->holds.size()); ++i) {
-                    const auto h = HoldNow(s, i);
-                    if (!h || h->skin.z < -kCeiling) continue;
-                    const hp::Vec3 to   = Sub(ask.hands, h->at);
-                    const float    d    = Len(to);
-                    const float    side = d > 1.0e-3f ? (h->skin.x * to.x + h->skin.y * to.y + h->skin.z * to.z) / d : 1.0f;
-                    if (const float c = d + (side < 0.0f ? kFarSide : 0.0f); c < cost) cost = c, best = i;
-                }
+                /// @note Whirlwind Sprint pulls her onto it (the user's, 2026-12-24): the climb's catch from wherever she is, over the word's time,
+                ///       to traversal's cheapest hold for it (WarpSkinHold: where it will be then, never a ceiling then, her way clear of the body).
+                /// @note Shortcut: the nearest dragon, not the one nearest the crosshair.
                 static constexpr float kPullTime[] = { 0.5f, 0.7f, 0.9f };
-                if (best < 0) LOG_INFO("dragon: Whirlwind Sprint, but none of its {} holds can be caught from here", s.holds->holds.size());
+                lc::SkinWarpAsk w;
+                w.pose = s.pose, w.posePrev = s.posePrev, w.dt = s.frame;
+                w.hands = ask.hands, w.velocity = velocity;
+                w.seconds = kPullTime[std::clamp(word, 0, 2)], w.range = PullRange();
+                const lc::SkinWarp r = lc::WarpSkinHold(*s.holds, w);
+                if (r.hold < 0) LOG_INFO("dragon: Whirlwind Sprint, but none of its {} holds can be reached from here", s.holds->holds.size());
                 else {
-                    s.climb->tunables.catches = kPullTime[std::clamp(word, 0, 2)];
-                    a.order = lc::ClimbOrder::Catch, a.to = best;
-                    LOG_INFO("dragon: Whirlwind Sprint word {} pulls her {:.0f} to hold {} in {:.1f} s", word + 1, cost, best, s.climb->tunables.catches);
+                    s.climb->tunables.catches = (std::max)(r.seconds, 0.2f);
+                    a.order = lc::ClimbOrder::Catch, a.to = r.hold;
+                    LOG_INFO("dragon: Whirlwind Sprint word {} pulls her to hold {} in {:.2f} s (cost {:.2f}), coming in along ({:.2f}, {:.2f}, {:.2f})", word + 1, r.hold,
+                             r.seconds, r.cost, r.side.x, r.side.y, r.side.z);
                 }
             } else if (falling && jump && velocity.z < 0.0f) {
                 const lc::SkinPick pick = lc::CatchSkinHold(*s.holds, ask);

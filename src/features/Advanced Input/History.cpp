@@ -2,6 +2,8 @@
 
 #include "History.h"
 
+#include "features/Advanced Controller/CharDragon.h"
+
 #include <platform/hooks/VirtualSlot.h>
 #include <platform/profile/Profile.h>
 
@@ -221,6 +223,10 @@ namespace CB::feature::input {
         template <class Hook>
         bool OnSend(typename Hook::Next next, RE::IAnimationGraphManagerHolder* holder, const RE::BSFixedString& name)
         {
+            /// @note Whirlwind Sprint onto a dragon: the pull takes the dash's place (CharDragon.h).
+            if (holder && reinterpret_cast<const RE::TESObjectREFR*>(reinterpret_cast<const char*>(holder) - 0x38)->IsPlayerRef() &&
+                controller::dragon::TakesShout(name.c_str()))
+                return false;
             const bool     heard = next(holder, name);
             const MomentId id    = holder ? MoveMomentOf(name) : kNoMoment;
             if (id == kNoMoment) return heard;

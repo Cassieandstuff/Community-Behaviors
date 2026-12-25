@@ -41,6 +41,9 @@ namespace CB::feature::controller::dragon {
 
     /// @brief Whether she is on a dragon now.
     bool On();
+    /// @brief The player's graph is sent `name`: when it is Whirlwind Sprint's dash and a dragon with its holds is within fPullRange, the pull
+    ///        onto it begins and the event is not sent (vanilla's dash would cover the climb's clips). @pre `name` is interned (BSFixedString's).
+    bool TakesShout(const char* name);
 
     /// @brief Her heading while she is on a dragon (the climb's): CharFacing's facing takes it in place of its own.
     bool Heading(float& heading);
