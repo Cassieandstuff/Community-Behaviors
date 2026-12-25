@@ -1,7 +1,7 @@
 {
   "entries": [
-    { "id": "logs.face-tracks", "group": "Logs", "kind": "log", "default": false,
+    { "id": "logs.face-tracks", "group": "Logs", "kind": "log", "default": true,
       "label": "face tracks",
-      "help": "Once a second while a clip drives a face: how many faces and passes, what our shapes cost, and the strongest shape. Read at launch." }
+      "help": "Once a second while a clip drives a face: how many faces and passes, what our shapes cost, and the strongest shape. On for now, for the face test: goes back to off before a release. Read at launch." }
   ]
 }
