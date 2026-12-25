@@ -103,14 +103,15 @@ features/                    authored FEATURE BUNDLES as data — not code (that
                              Git LFS, `git lfs pull` before building; repacked only deliberately with `hky-tool pack`,
                              never by the build), loose files shipped at their path (manifest.json, hand-authored
                              patch units), generate/ — JSON configs naming a generator hky-tool knows (today:
-                             clipSelectorBehavior, rosterPatch, motionCurves — the last measures every clip's motion
-                             curves into the clip itself) that writes files derived from a partition, so they can
+                             clipSelectorBehavior, rosterPatch, motionCurves, clipMarks — the last two write motion
+                             float tracks into the clips themselves) that writes files derived from a partition, so they can
                              never drift from it — and inject/ —
                              JSON configs {"targets": [{"path" or "under" (every animation below a prefix), "field",
                              "values"}]} keyed by a file's path inside the
                              bundle, writing the fields HKY-SDK's schema/metadata/injectables.json allows per file kind (today:
-                             animation -> curves, floatTracks, motionTarget, preload; anything else fails the build). A hand-authored
-                             curve replaces the measured curve of its name.
+                             animation -> floatTracks, motionTarget, preload; anything else fails the build). A hand-authored
+                             float track replaces the measured one of its name. A float track the skeleton has no slot for
+                             is search-only: the pose search reads it, the compiled clip leaves it out.
 include/ + API/              the public CB-API facade (<CB-API.h>) + its INTERFACE target and drift-gate
                              (cb-api-check). Consumed by Skyrim Content Tools (FetchContent, API-only, pinned by
                              commit) — a change there bumps its pin. Nothing private goes in include/.

@@ -299,6 +299,14 @@ symbols:
   # --- Misc ---
   - { name: LoadPluginBSA, kind: func, se: 13673, ae: 13786, vr: 0 }
 
+  # --- The world hook (platform/world): Havok's world listeners, ids read from both AE Address Libraries and the bodies checked in both builds ---
+  - { name: hkpWorld_AddEntityListener, kind: func, se: 0, ae: 61352, vr: 0, cpp: "hkpWorld::addEntityListener", mangled: "?addEntityListener@hkpWorld@@QEAAXPEAVhkpEntityListener@@@Z", header: "Physics/Dynamics/World/hkpWorld.h" }  # 0x140b3c150 (1.6.1170), 0x140b58e40 (1.7.104): appends to m_entityListeners (+0x1b8)
+  - { name: hkpWorld_RemoveEntityListener, kind: func, se: 0, ae: 61353, vr: 0, cpp: "hkpWorld::removeEntityListener", mangled: "?removeEntityListener@hkpWorld@@QEAAXPEAVhkpEntityListener@@@Z", header: "Physics/Dynamics/World/hkpWorld.h" }  # 0x140b3c1b0, 0x140b58ea0: nulls the listener's slot (index -1 when it was never added)
+  - { name: hkpWorld_AddIslandActivationListener, kind: func, se: 0, ae: 61359, vr: 0, cpp: "hkpWorld::addIslandActivationListener", mangled: "?addIslandActivationListener@hkpWorld@@QEAAXPEAVhkpIslandActivationListener@@@Z", header: "Physics/Dynamics/World/hkpWorld.h" }  # 0x140b3c2d0, 0x140b58fc0: appends to m_islandActivationListeners (+0x1f8)
+  - { name: hkpWorld_RemoveIslandActivationListener, kind: func, se: 0, ae: 61360, vr: 0, cpp: "hkpWorld::removeIslandActivationListener", mangled: "?removeIslandActivationListener@hkpWorld@@QEAAXPEAVhkpIslandActivationListener@@@Z", header: "Physics/Dynamics/World/hkpWorld.h" }  # 0x140b3c330, 0x140b59020: nulls the slot
+  - { name: hkpWorld_AddWorldDeletionListener, kind: func, se: 0, ae: 61388, vr: 0, cpp: "hkpWorld::addWorldDeletionListener", mangled: "?addWorldDeletionListener@hkpWorld@@QEAAXPEAVhkpWorldDeletionListener@@@Z", header: "Physics/Dynamics/World/hkpWorld.h" }  # 0x140b3c810, 0x140b59500: appends to m_worldDeletionListeners (+0x1e8)
+  - { name: hkpWorld_RemoveWorldDeletionListener, kind: func, se: 0, ae: 61389, vr: 0, cpp: "hkpWorld::removeWorldDeletionListener", mangled: "?removeWorldDeletionListener@hkpWorld@@QEAAXPEAVhkpWorldDeletionListener@@@Z", header: "Physics/Dynamics/World/hkpWorld.h" }  # 0x140b3c870, 0x140b59560: nulls the slot
+
   # --- Referenced by CB's reimplementation (schema/), checked by tools/cbmatch ---
   # Havok base library
   - { name: hkReferencedObject_AddReference, kind: func, se: 56606, ae: 57010, vr: 0, cpp: "CB::havok::hkReferencedObject::addReference", mangled: "?addReference@hkReferencedObject@havok@CB@@QEBAXXZ" }

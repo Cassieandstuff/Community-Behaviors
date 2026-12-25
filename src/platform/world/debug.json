@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "tests.world",
+      "group": "Tests",
+      "kind": "experiment",
+      "default": false,
+      "owner": "pose-search",
+      "label": "the world hook's log",
+      "help": "Logs what the world hook (contextual-traversal B2) hears: each cell attached, settled and detached, each moving body added (reference, model, part, motion), and every 5 s the bodies held, how many were added, removed, woke and slept, and up to three awake moving bodies with where they are and the gravity they feel in their own frame. Turning it on also turns the hook on when nothing else listens. Read once, at the first frame after loading.",
+      "a": "the hook on, and its log",
+      "b": "off (the hook runs only for the features that listen to it)",
+      "look": "CB's log, 'world:' lines. Near a windmill: a keyframed body for the blades, and its gravity in its own frame turning while the world's stays (0 0 -687). Cells attached and detached as you walk, with bodies settled in each; none held forever."
+    }
+  ]
+}
