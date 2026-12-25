@@ -531,15 +531,26 @@ namespace CB::feature::controller::cells {
         return Sh().tiles;
     }
 
-    std::shared_ptr<const hn::NavWorld> RouteWorld(const ph::Vec3& from, const ph::Vec3& to, std::shared_ptr<const hn::NavWorld> old)
+    std::shared_ptr<const hn::NavWorld> RouteWorld(const ph::Vec3& from, const ph::Vec3& to)
     {
-        /// @note Built with nothing placed (its sources answered none) is no graph of ours yet: the old one answers there.
+        /// @note Built with nothing placed (its sources answered none) is no graph of ours yet.
         const auto built = [](const ph::Vec3& p) {
             const auto b = Built(world::CellAt(p));
             return b && b->place && !b->place->Placed().empty();
         };
-        const auto ours = Tiles();
-        return ours && built(from) && built(to) ? ours : std::move(old);
+        auto ours = Tiles();
+        return ours && built(from) && built(to) ? ours : nullptr;
+    }
+
+    std::function<const lc::CellField*(const ph::Vec3&)> Fields()
+    {
+        auto held = std::make_shared<std::unordered_map<RE::FormID, std::shared_ptr<const lc::NavCellBuild>>>();
+        return [held](const ph::Vec3& p) -> const lc::CellField* {
+            const RE::FormID cell = world::CellAt(p);
+            auto             it   = held->find(cell);
+            if (it == held->end()) it = held->emplace(cell, Built(cell)).first;
+            return it->second && it->second->field ? it->second->field.get() : nullptr;
+        };
     }
 
     hn::CellSource NavmeshesOf(RE::TESObjectCELL& cell)
