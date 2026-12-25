@@ -62,6 +62,8 @@ namespace CB::platform::hooks {
     /// @brief CRTP chain. `Self` supplies `name` (for logs) and
     ///        `static bool Attach(void* detour, void** original, std::string& why, const char*& how)`, which routes
     ///        the hooked code to `detour` and stores what it replaced in `*original` before the route goes live.
+    /// @invariant `original` is the chain's own pointer, not a copy: another thread may be in the hooked code the moment
+    ///            the route goes live, and it ends in whatever is stored there by then. Null is a jump to 0.
     /// @note Signatures are free functions with the object first (x64 has one calling convention).
     template <class Self, class Sig>
     class Chain;
@@ -92,7 +94,7 @@ namespace CB::platform::hooks {
         }
 
         /// @return whether the chain is live (false: no subscriber left, or it could not attach).
-        [[nodiscard]] static bool Installed() noexcept { return s_original != nullptr; }
+        [[nodiscard]] static bool Installed() noexcept { return s_count != 0 && s_original != nullptr; }
 
     private:
         struct Sub {
@@ -151,19 +153,19 @@ namespace CB::platform::hooks {
             s_chain = subs.data();
             s_count = static_cast<std::uint32_t>(subs.size());
             std::string why;
-            const char* how      = "?";
-            void*       original = nullptr;
-            if (!Self::Attach(reinterpret_cast<void*>(&Detour), &original, why, how) || !original) {
+            const char* how = "?";
+            if (!Self::Attach(reinterpret_cast<void*>(&Detour), reinterpret_cast<void**>(&s_original), why, how) || !s_original) {
+                /// @note s_original stays: an Override may have one of its two routes live already, and that one runs on
+                ///       into the original, with no subscriber.
                 s_count = 0;
                 LOG_WARN("hooks: {} not attached — {}; its {} subscriber(s) stay off", Self::name, why, subs.size());
                 return false;
             }
-            s_original = reinterpret_cast<R (*)(A...)>(original);
             for (const Sub& s : subs) LOG_INFO("hooks: {} subscribed by '{}' (through {})", Self::name, s.who, how);
             return true;
         }
 
-        /// @invariant Set once at install, before the game runs the hooked code; read lock-free on every call after.
+        /// @invariant Set once at install, before the hooked code is routed here; read lock-free on every call after.
         static inline const Sub*    s_chain    = nullptr;
         static inline std::uint32_t s_count    = 0;
         static inline R (*s_original)(A...)    = nullptr;
@@ -173,7 +175,8 @@ namespace CB::platform::hooks {
 
         /// @brief An entry detour (MinHook) at `at`; `*original` gets the trampoline before the hook is enabled.
         bool AttachEntry(std::uintptr_t at, void* detour, void** original, std::string& why);
-        /// @brief A call detour (the SKSE trampoline's write_call<5>) on the CALL rel32 at `at`.
+        /// @brief A call detour (the SKSE trampoline's write_call<5>) on the CALL rel32 at `at`; `*original` gets the call's
+        ///        present target before the call is patched.
         bool AttachCall(std::uintptr_t at, void* detour, void** original, std::string& why);
 
     }  // namespace detail

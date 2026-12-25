@@ -50,6 +50,7 @@ namespace CB::core::debug {
         std::string_view owner;   ///< an experiment's: who decides it
         std::string_view a, b;    ///< an experiment's two sides
         std::string_view look;    ///< an experiment's: what to look for
+        bool             restart; ///< read once, at launch: a change shows from the next start (its help says so)
     };
 
     /// @brief The settings.ini section every entry's key is in (its key is its id). cmake/DebugList.cmake writes the same.
