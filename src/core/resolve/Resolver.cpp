@@ -690,6 +690,10 @@ namespace CB {
 
     bool Resolver::WaitReadyFor(std::chrono::milliseconds limit) const
     {
+        /// @note As WaitReady: Init waits for the components to close. Without this the archives' hook (the first to wait,
+        ///       right after kPostPostLoad) waited its 30 s for an Init that waited for kInputLoaded, and every animation
+        ///       new that launch A-posed until the next (2026-12-25 log: Init waited 45.7 s for the components).
+        CB::core::resolve::CloseComponents();
         if (m_ready.load(std::memory_order_acquire)) return true;
         std::unique_lock<std::mutex> lk(m_initMutex);
         return m_initCv.wait_for(lk, limit, [this] { return m_ready.load(std::memory_order_acquire); });

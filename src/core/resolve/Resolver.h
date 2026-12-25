@@ -100,7 +100,7 @@ namespace CB {
         // Block the caller until Ready(). The compile gate calls this before it uses the resolver, so it
         // never compiles against a half-built Init. Returns immediately once Init has completed.
         void WaitReady() const;
-        /// @brief WaitReady, giving up after `limit`. @return Ready().
+        /// @brief WaitReady, giving up after `limit`; it closes the components too. @return Ready().
         bool WaitReadyFor(std::chrono::milliseconds limit) const;
 
         /// @brief Create an empty file at the path of every animation this launch compiles that has no file there yet,
